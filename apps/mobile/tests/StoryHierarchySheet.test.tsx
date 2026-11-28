@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { StoryHierarchySheet } from '@/components/StoryHierarchySheet';
 import { ApiError } from '@/lib/api';
+import { chaptersQueryKey, episodesQueryKey } from '@/lib/queryKeys';
 import { contrastRatio, renderedColors, renderedContrast, renderedStyle } from './helpers/renderedContrast';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -181,6 +182,13 @@ const episode = (id: string, chapterId: string, order: number, title: string) =>
   updated_at: '2026-07-01T00:00:00.000Z'
 });
 
+const bootstrapResult = (id: string, title: string, mode: 'series' | 'one_shot' = 'series') => ({
+  work: work(id, title),
+  chapter: chapter(`${id}-chapter`, id, 1, ''),
+  episode: episode(`${id}-episode`, `${id}-chapter`, 1, ''),
+  mode,
+});
+
 const flushQueries = async (): Promise<void> => {
   await Promise.resolve();
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -188,6 +196,8 @@ const flushQueries = async (): Promise<void> => {
 
 describe('StoryHierarchySheet', () => {
   const onSelectEpisode = vi.fn();
+  const onBeforeWorkCreate = vi.fn<() => Promise<boolean>>();
+  const onWorkBootstrapped = vi.fn<() => Promise<boolean>>();
   const onWorkRenamed = vi.fn();
   const onBeforeWorkDelete = vi.fn<() => Promise<boolean>>();
   const onWorkDeletionAccepted = vi.fn<() => Promise<void>>();
@@ -196,12 +206,16 @@ describe('StoryHierarchySheet', () => {
     createChapter: vi.fn(),
     createEpisode: vi.fn(),
     createWork: vi.fn(),
+    bootstrapWork: vi.fn(),
+    getWorkCreationMetadata: vi.fn(),
     deleteWork: vi.fn(),
     deleteChapter: vi.fn().mockResolvedValue(undefined),
     deleteEpisode: vi.fn().mockResolvedValue(undefined),
     getChapters: vi.fn(async (workId: string) => ({
       chapters: workId === 'work-1'
         ? [chapter('chapter-1', 'work-1', 1, '第一章'), chapter('chapter-2', 'work-1', 2, '第二章')]
+        : workId === 'one-shot'
+          ? [chapter('one-shot-chapter', 'one-shot', 1, ''), chapter('legacy-added-chapter', 'one-shot', 2, '旧Mobileで追加')]
         : []
     })),
     getEpisodes: vi.fn(async (chapterId: string) => ({
@@ -209,6 +223,8 @@ describe('StoryHierarchySheet', () => {
         ? [episode('episode-1', 'chapter-1', 1, '第一話')]
         : chapterId === 'chapter-2'
           ? [episode('episode-2', 'chapter-2', 1, '第二話')]
+          : chapterId === 'one-shot-chapter'
+            ? [episode('one-shot-episode', 'one-shot-chapter', 1, ''), episode('legacy-added-episode', 'one-shot-chapter', 2, '旧Mobileで追加')]
         : []
     })),
     moveChapter: vi.fn(),
@@ -222,6 +238,9 @@ describe('StoryHierarchySheet', () => {
     vi.clearAllMocks();
     confirmDestructiveActionMock.mockImplementation(({ onConfirm }: { onConfirm: () => void }) => onConfirm());
     onBeforeWorkDelete.mockResolvedValue(true);
+    onBeforeWorkCreate.mockResolvedValue(true);
+    onWorkBootstrapped.mockResolvedValue(true);
+    api.getWorkCreationMetadata.mockResolvedValue({ metadata: [] });
     onWorkDeletionAccepted.mockResolvedValue(undefined);
     api.deleteWork.mockResolvedValue({
       deletion_id: '11111111-1111-4111-8111-111111111111',
@@ -246,9 +265,11 @@ describe('StoryHierarchySheet', () => {
       onClose={vi.fn()}
       onEpisodeDeleted={vi.fn()}
       onBeforeWorkDelete={onBeforeWorkDelete}
+      onBeforeWorkCreate={onBeforeWorkCreate}
       onSelectChapter={vi.fn()}
       onSelectEpisode={onSelectEpisode}
       onSelectWork={vi.fn()}
+      onWorkBootstrapped={onWorkBootstrapped}
       onWorkDeletionAccepted={onWorkDeletionAccepted}
       onWorkRenamed={onWorkRenamed}
       onChapterRenamed={vi.fn()}
@@ -309,6 +330,104 @@ describe('StoryHierarchySheet', () => {
     expect(api.getChapters).toHaveBeenCalledWith('work-2', null);
   });
 
+  // Creation is atomic and idempotent: resolve dirty state before the write,
+  // then select the returned complete graph without caching its partial episode.
+  it('読み切りをbootstrapしdirty確認後に返された作品・章・話を選択する', async () => {
+    api.bootstrapWork.mockResolvedValueOnce({
+      work: work('one-shot', '読み切り作品'),
+      chapter: chapter('one-shot-chapter', 'one-shot', 1, ''),
+      episode: episode('one-shot-episode', 'one-shot-chapter', 1, ''),
+      mode: 'one_shot',
+    });
+    const renderer = await renderSheet(false);
+    const cachedChapters = [
+      chapter('one-shot-chapter', 'one-shot', 1, ''),
+      chapter('legacy-added-chapter', 'one-shot', 2, '旧Mobileで追加'),
+    ];
+    const cachedEpisodes = [
+      episode('one-shot-episode', 'one-shot-chapter', 1, ''),
+      episode('legacy-added-episode', 'one-shot-chapter', 2, '旧Mobileで追加'),
+    ];
+    const createdChaptersKey = chaptersQueryKey('session-1', 'one-shot', null);
+    const createdEpisodesKey = episodesQueryKey('session-1', 'one-shot-chapter', null);
+    renderedQueryClient!.setQueryData(createdChaptersKey, { chapters: cachedChapters });
+    renderedQueryClient!.setQueryData(createdEpisodesKey, { episodes: cachedEpisodes });
+
+    await act(async () => renderer.root.findByProps({ accessibilityLabel: '読み切りを作成' }).props.onPress());
+    await act(async () => renderer.root.findByType('input').props.onChange('読み切り作品'));
+    await act(async () => {
+      renderer.root.findAllByType('button').find((button) => button.children.join('') === '追加')?.props.onClick();
+      await flushQueries();
+    });
+
+    expect(onBeforeWorkCreate).toHaveBeenCalledOnce();
+    expect(api.bootstrapWork).toHaveBeenCalledWith({
+      title: '読み切り作品', mode: 'one_shot', request_id: expect.any(String),
+    }, null);
+    expect(onWorkBootstrapped).toHaveBeenCalledWith('one-shot', 'one-shot-chapter', 'one-shot-episode');
+    expect(renderedQueryClient!.getQueryData(createdChaptersKey)).toEqual({ chapters: cachedChapters });
+    expect(renderedQueryClient!.getQueryData(createdEpisodesKey)).toEqual({ episodes: cachedEpisodes });
+    await renderedQueryClient!.fetchQuery({
+      queryKey: createdChaptersKey,
+      queryFn: () => api.getChapters('one-shot'),
+    });
+    await renderedQueryClient!.fetchQuery({
+      queryKey: createdEpisodesKey,
+      queryFn: () => api.getEpisodes('one-shot-chapter'),
+    });
+    expect(renderedQueryClient!.getQueryData(createdChaptersKey)).toEqual({ chapters: cachedChapters });
+    expect(renderedQueryClient!.getQueryData(createdEpisodesKey)).toEqual({ episodes: cachedEpisodes });
+  });
+
+  it('同じ作成内容の通信再試行ではrequest_idを再利用する', async () => {
+    api.bootstrapWork
+      .mockRejectedValueOnce(new Error('temporary'))
+      .mockResolvedValueOnce({
+        work: work('series', 'シリーズ作品'),
+        chapter: chapter('series-chapter', 'series', 1, ''),
+        episode: episode('series-episode', 'series-chapter', 1, ''),
+        mode: 'series',
+      });
+    const renderer = await renderSheet(false);
+    await act(async () => renderer.root.findByProps({ accessibilityLabel: 'シリーズを作成' }).props.onPress());
+    await act(async () => renderer.root.findByType('input').props.onChange('シリーズ作品'));
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await act(async () => {
+        renderer.root.findAllByType('button').find((button) => button.children.join('') === '追加')?.props.onClick();
+        await flushQueries();
+      });
+    }
+    expect(api.bootstrapWork).toHaveBeenCalledTimes(2);
+    expect(api.bootstrapWork.mock.calls[1]?.[0].request_id).toBe(api.bootstrapWork.mock.calls[0]?.[0].request_id);
+  });
+
+  it('metadataと唯一の章話が一致する読み切りだけを作品行へ畳み内部操作を隠す', async () => {
+    api.getWorkCreationMetadata.mockResolvedValueOnce({ metadata: [{
+      work_id: 'work-1', mode: 'one_shot', entry_chapter_id: 'chapter-1', entry_episode_id: 'episode-1',
+    }] });
+    api.getChapters.mockImplementationOnce(async (workId: string) => ({
+      chapters: workId === 'work-1' ? [chapter('chapter-1', 'work-1', 1, '内部章')] : [],
+    }));
+    const renderer = await renderSheet(false, { selectedChapterId: null, selectedEpisodeId: null });
+
+    expect(renderer.root.findAllByProps({ accessibilityLabel: '1. 内部章の操作' })).toHaveLength(0);
+    await act(async () => renderer.root.findByProps({ accessibilityLabel: '作品Aを選択' }).props.onPress());
+    expect(onSelectEpisode).toHaveBeenCalledWith('work-1', 'chapter-1', 'episode-1');
+    await act(async () => renderer.root.findByProps({ accessibilityLabel: '作品Aの操作' }).props.onPress());
+    expect(renderer.root.findAllByProps({ accessibilityLabel: '章を追加' })).toHaveLength(0);
+    expect(renderer.root.findByProps({ accessibilityLabel: '作品名を変更' })).toBeDefined();
+    expect(renderer.root.findByProps({ accessibilityLabel: '作品を永久削除' })).toBeDefined();
+  });
+
+  it('読み切りmetadataでも子が増えた場合は通常階層へ戻す', async () => {
+    api.getWorkCreationMetadata.mockResolvedValueOnce({ metadata: [{
+      work_id: 'work-1', mode: 'one_shot', entry_chapter_id: 'chapter-1', entry_episode_id: 'episode-1',
+    }] });
+    const renderer = await renderSheet();
+    expect(renderer.root.findByProps({ accessibilityLabel: 'この作品に章を追加' })).toBeDefined();
+    expect(renderer.root.findByProps({ accessibilityLabel: '1. 第一章の操作' })).toBeDefined();
+  });
+
   it('章や話の追加をキャンセルして再度開く場合にnative Modalが一枚で操作可能なままになる', async () => {
     const renderer = await renderSheet();
     for (const label of ['この作品に章を追加', 'この章に話を追加', 'この作品に章を追加']) {
@@ -363,7 +482,7 @@ describe('StoryHierarchySheet', () => {
   // Opening the creation entry point is a one-shot view intent. Tenant scope
   // changes while the sheet stays open must never replay a create operation.
   it('新規作成入口では作品追加を一度だけ開きscope変更後に再表示しない', async () => {
-    const renderer = await renderSheet(false, { initialAction: 'create-work' });
+    const renderer = await renderSheet(false, { initialAction: 'create-series' });
     expect(renderer.root.findAllByType('input')).toHaveLength(1);
 
     await act(async () => {
@@ -374,7 +493,7 @@ describe('StoryHierarchySheet', () => {
     await act(async () => {
       renderer.update(
         <QueryClientProvider client={renderedQueryClient!}>
-          {sheet({ initialAction: 'create-work', organizationId: 'org-2' })}
+          {sheet({ initialAction: 'create-series', organizationId: 'org-2' })}
         </QueryClientProvider>
       );
       await flushQueries();
@@ -383,29 +502,29 @@ describe('StoryHierarchySheet', () => {
   });
 
   it('作品追加を開いたままscopeが変わった場合は旧入力を閉じる', async () => {
-    const renderer = await renderSheet(false, { initialAction: 'create-work' });
+    const renderer = await renderSheet(false, { initialAction: 'create-series' });
     await act(async () => renderer.root.findByType('input').props.onChange('旧scopeの作品'));
 
     await act(async () => {
       renderer.update(
         <QueryClientProvider client={renderedQueryClient!}>
-          {sheet({ initialAction: 'create-work', organizationId: 'org-2' })}
+          {sheet({ initialAction: 'create-series', organizationId: 'org-2' })}
         </QueryClientProvider>
       );
       await flushQueries();
     });
 
     expect(renderer.root.findAllByType('input')).toHaveLength(0);
-    expect(api.createWork).not.toHaveBeenCalled();
+    expect(api.bootstrapWork).not.toHaveBeenCalled();
   });
 
   it('sheetを閉じた場合は作品追加の入力を次の通常表示へ持ち越さない', async () => {
-    const renderer = await renderSheet(false, { initialAction: 'create-work' });
+    const renderer = await renderSheet(false, { initialAction: 'create-series' });
     await act(async () => renderer.root.findByType('input').props.onChange('閉じる前の作品'));
     await act(async () => {
       renderer.update(
         <QueryClientProvider client={renderedQueryClient!}>
-          {sheet({ initialAction: 'create-work', visible: false })}
+          {sheet({ initialAction: 'create-series', visible: false })}
         </QueryClientProvider>
       );
       await flushQueries();
@@ -420,18 +539,18 @@ describe('StoryHierarchySheet', () => {
     });
 
     expect(renderer.root.findAllByType('input')).toHaveLength(0);
-    expect(api.createWork).not.toHaveBeenCalled();
+    expect(api.bootstrapWork).not.toHaveBeenCalled();
   });
 
   it('作品作成権限を失った場合は古い保存操作から作成しない', async () => {
-    const renderer = await renderSheet(false, { initialAction: 'create-work' });
+    const renderer = await renderSheet(false, { initialAction: 'create-series' });
     await act(async () => renderer.root.findByType('input').props.onChange('権限外の作品'));
     const staleAdd = renderer.root.findAllByType('button').find((button) => button.children.join('') === '追加')?.props.onClick as (() => void) | undefined;
 
     await act(async () => {
       renderer.update(
         <QueryClientProvider client={renderedQueryClient!}>
-          {sheet({ canCreateWork: false, initialAction: 'create-work' })}
+          {sheet({ canCreateWork: false, initialAction: 'create-series' })}
         </QueryClientProvider>
       );
       await flushQueries();
@@ -441,17 +560,16 @@ describe('StoryHierarchySheet', () => {
       await flushQueries();
     });
 
-    expect(api.createWork).not.toHaveBeenCalled();
+    expect(api.bootstrapWork).not.toHaveBeenCalled();
     expect(renderer.root.findAllByType('input')).toHaveLength(0);
   });
 
   it('旧scopeの作成待機中でも新scopeで再入力でき旧結果は選択やdialogを変更しない', async () => {
-    let resolveCreateWork: ((value: ReturnType<typeof work>) => void) | null = null;
-    api.createWork.mockImplementationOnce(() => new Promise((resolve) => {
+    let resolveCreateWork: ((value: ReturnType<typeof bootstrapResult>) => void) | null = null;
+    api.bootstrapWork.mockImplementationOnce(() => new Promise((resolve) => {
       resolveCreateWork = resolve;
     }));
-    const onSelectWork = vi.fn();
-    const renderer = await renderSheet(false, { initialAction: 'create-work', onSelectWork });
+    const renderer = await renderSheet(false, { initialAction: 'create-series' });
     await act(async () => renderer.root.findByType('input').props.onChange('旧scopeの作品'));
     await act(async () => {
       renderer.root.findAllByType('button').find((button) => button.children.join('') === '追加')?.props.onClick();
@@ -461,31 +579,30 @@ describe('StoryHierarchySheet', () => {
     await act(async () => {
       renderer.update(
         <QueryClientProvider client={renderedQueryClient!}>
-          {sheet({ initialAction: 'create-work', onSelectWork, organizationId: 'org-2' })}
+          {sheet({ initialAction: 'create-series', organizationId: 'org-2' })}
         </QueryClientProvider>
       );
       await flushQueries();
     });
     await act(async () => {
-      renderer.root.findByProps({ accessibilityLabel: '作品を追加' }).props.onPress();
+      renderer.root.findByProps({ accessibilityLabel: 'シリーズを作成' }).props.onPress();
     });
     await act(async () => renderer.root.findByType('input').props.onChange('新scopeの作品'));
     await act(async () => {
-      resolveCreateWork?.(work('old-created-work', '旧scopeの作品'));
+      resolveCreateWork?.(bootstrapResult('old-created-work', '旧scopeの作品'));
       await flushQueries();
     });
 
-    expect(onSelectWork).not.toHaveBeenCalled();
+    expect(onWorkBootstrapped).not.toHaveBeenCalled();
     expect(renderer.root.findByType('input').props.value).toBe('新scopeの作品');
   });
 
   it('同じscopeでsheetを閉じ再表示した場合も旧作成結果は新dialogを閉じない', async () => {
-    let resolveCreateWork: ((value: ReturnType<typeof work>) => void) | null = null;
-    api.createWork.mockImplementationOnce(() => new Promise((resolve) => {
+    let resolveCreateWork: ((value: ReturnType<typeof bootstrapResult>) => void) | null = null;
+    api.bootstrapWork.mockImplementationOnce(() => new Promise((resolve) => {
       resolveCreateWork = resolve;
     }));
-    const onSelectWork = vi.fn();
-    const renderer = await renderSheet(false, { initialAction: 'create-work', onSelectWork });
+    const renderer = await renderSheet(false, { initialAction: 'create-series' });
     await act(async () => renderer.root.findByType('input').props.onChange('古い作品'));
     await act(async () => {
       renderer.root.findAllByType('button').find((button) => button.children.join('') === '追加')?.props.onClick();
@@ -494,7 +611,7 @@ describe('StoryHierarchySheet', () => {
     await act(async () => {
       renderer.update(
         <QueryClientProvider client={renderedQueryClient!}>
-          {sheet({ initialAction: 'create-work', onSelectWork, visible: false })}
+          {sheet({ initialAction: 'create-series', visible: false })}
         </QueryClientProvider>
       );
       await flushQueries();
@@ -502,21 +619,21 @@ describe('StoryHierarchySheet', () => {
     await act(async () => {
       renderer.update(
         <QueryClientProvider client={renderedQueryClient!}>
-          {sheet({ initialAction: undefined, onSelectWork, visible: true })}
+          {sheet({ initialAction: undefined, visible: true })}
         </QueryClientProvider>
       );
       await flushQueries();
     });
     await act(async () => {
-      renderer.root.findByProps({ accessibilityLabel: '作品を追加' }).props.onPress();
+      renderer.root.findByProps({ accessibilityLabel: 'シリーズを作成' }).props.onPress();
     });
     await act(async () => renderer.root.findByType('input').props.onChange('新しい作品'));
     await act(async () => {
-      resolveCreateWork?.(work('old-created-work', '古い作品'));
+      resolveCreateWork?.(bootstrapResult('old-created-work', '古い作品'));
       await flushQueries();
     });
 
-    expect(onSelectWork).not.toHaveBeenCalled();
+    expect(onWorkBootstrapped).not.toHaveBeenCalled();
     expect(renderer.root.findByType('input').props.value).toBe('新しい作品');
   });
 
@@ -549,7 +666,7 @@ describe('StoryHierarchySheet', () => {
   it('作成権限がない場合は新規作成入口でも作品追加を開かない', async () => {
     const renderer = await renderSheet(false, {
       canCreateWork: false,
-      initialAction: 'create-work'
+      initialAction: 'create-series'
     });
     expect(renderer.root.findAllByType('input')).toHaveLength(0);
   });
@@ -738,11 +855,11 @@ describe('StoryHierarchySheet', () => {
     expect(api.updateWork).toHaveBeenCalledOnce();
   });
   it('作成完了後の読み込み失敗では再作成せず表示の更新だけで回復する', async () => {
-    api.createWork.mockResolvedValueOnce(work('new-work', '作成済み作品'));
+    api.bootstrapWork.mockResolvedValueOnce(bootstrapResult('new-work', '作成済み作品'));
     const renderer = await renderSheet();
     const invalidation = vi.spyOn(QueryClient.prototype, 'invalidateQueries').mockRejectedValueOnce(new Error('refresh failed'));
     try {
-      await act(async () => renderer.root.findByProps({ accessibilityLabel: '作品を追加' }).props.onPress());
+      await act(async () => renderer.root.findByProps({ accessibilityLabel: 'シリーズを作成' }).props.onPress());
       await act(async () => renderer.root.findByType('input').props.onChange('作成済み作品'));
       await act(async () => {
         renderer.root.findAllByType('button').find(button => button.children.join('') === '追加')?.props.onClick();
@@ -753,7 +870,7 @@ describe('StoryHierarchySheet', () => {
       expect(renderer.root.findAllByType('button').find(button => button.children.join('') === '追加')?.props.disabled).toBe(true);
       expect(notice.props.actionLabel).toBe('状態を更新');
       await act(async () => { notice.props.onAction(); await flushQueries(); });
-      expect(api.createWork).toHaveBeenCalledOnce();
+      expect(api.bootstrapWork).toHaveBeenCalledOnce();
       expect(renderer.root.findAllByType('input')).toHaveLength(0);
     } finally { invalidation.mockRestore(); }
   });

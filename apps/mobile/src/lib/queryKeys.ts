@@ -13,6 +13,11 @@ export const workDetailQueryKey = (
   workId: string | null,
   organizationId: string | null,
 ) => ['work-detail', sessionKey, workId ?? 'none', organizationId ?? 'personal'] as const;
+export const workCreationMetadataQueryKey = (
+  sessionKey: string,
+  organizationId: string | null,
+  workIds: readonly string[],
+) => ['work-creation-metadata', sessionKey, organizationId ?? 'personal', [...workIds].sort().join(',')] as const;
 export const chaptersQueryKey = (sessionKey: string, workId: string | null, organizationId: string | null) =>
   ['chapters', sessionKey, workId ?? 'none', organizationId ?? 'personal'] as const;
 export const episodesQueryKey = (sessionKey: string, chapterId: string | null, organizationId: string | null) =>

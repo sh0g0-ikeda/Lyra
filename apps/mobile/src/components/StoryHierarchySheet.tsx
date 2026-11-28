@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import * as Crypto from 'expo-crypto';
 import {
   ActivityIndicator,
   FlatList,
@@ -43,6 +44,7 @@ import type {
   UiLanguage,
   WorkRecord
 } from '@/domain/types';
+import { resolveOneShotEntry, type WorkCreationMetadata, type WorkCreationMode } from '@/domain/workCreation';
 import { workDeletionMessage, type WorkDeletionRecord } from '@/domain/workDeletion';
 import { ApiError, type LyraMobileApiClient } from '@/lib/api';
 import { confirmDestructiveAction } from '@/lib/confirm';
@@ -50,6 +52,7 @@ import { t } from '@/lib/i18n';
 import {
   chaptersQueryKey,
   episodesQueryKey,
+  workCreationMetadataQueryKey,
   workDetailQueryKey,
   worksQueryKey
 } from '@/lib/queryKeys';
@@ -65,12 +68,14 @@ type StoryHierarchyApi = Pick<
   | 'createChapter'
   | 'createEpisode'
   | 'createWork'
+  | 'bootstrapWork'
   | 'deleteChapter'
   | 'deleteEpisode'
   | 'deleteWork'
    | 'getChapters'
    | 'getEpisodes'
    | 'getWork'
+  | 'getWorkCreationMetadata'
   | 'moveChapter'
   | 'moveEpisode'
   | 'updateChapter'
@@ -86,7 +91,7 @@ interface StoryHierarchySheetProps {
   isFetchingNextWorks?: boolean;
   isLoadingWorks?: boolean;
   hierarchyError?: unknown;
-  initialAction?: 'create-work';
+  initialAction?: 'create-series' | 'create-one-shot';
   onRetryHierarchy?: () => void;
   onEndReachedWorks?: () => void;
   selectedWorkId: string | null;
@@ -105,8 +110,10 @@ interface StoryHierarchySheetProps {
   onChapterDeleted: (chapterId: string) => void;
   onEpisodeDeleted: (episodeId: string) => void;
   onBeforeWorkDelete: (workId: string) => Promise<boolean>;
+  onBeforeWorkCreate: () => Promise<boolean>;
   onWorkRenamed: (workId: string, title: string) => void;
   onWorkDeletionAccepted: (deletion: WorkDeletionRecord) => Promise<void>;
+  onWorkBootstrapped: (workId: string, chapterId: string, episodeId: string) => Promise<boolean>;
   onChapterRenamed: (chapterId: string, title: string) => void;
   onEpisodeRenamed: (episodeId: string, title: string) => void;
 }
@@ -115,6 +122,7 @@ type MenuTarget =
   | {
       kind: 'work';
       work: WorkRecord;
+      oneShot: boolean;
     }
   | {
       kind: 'chapter';
@@ -135,7 +143,7 @@ type MenuTarget =
     };
 
 type TitleIntent =
-  | { kind: 'create-work' }
+  | { kind: 'create-work'; mode: WorkCreationMode }
   | { kind: 'rename-work'; work: WorkRecord }
   | { kind: 'create-chapter'; work: WorkRecord }
   | { kind: 'rename-chapter'; work: WorkRecord; chapter: ChapterRecord }
@@ -162,6 +170,7 @@ interface WorkNodeProps {
   organizationId: string | null;
   language: UiLanguage;
   canEdit: boolean;
+  creationMetadata?: WorkCreationMetadata;
   expandedChapterIds: Set<string>;
   onToggleWork: (workId: string) => void;
   onToggleChapter: (chapterId: string) => void;
@@ -416,6 +425,7 @@ function WorkNode({
   organizationId,
   language,
   canEdit,
+  creationMetadata,
   expandedChapterIds,
   onToggleWork,
   onToggleChapter,
@@ -426,7 +436,10 @@ function WorkNode({
   onCreateEpisode,
   onOpenMenu
 }: WorkNodeProps): React.JSX.Element {
-  const queryEnabled = visible && expanded;
+  const oneShotCandidate = creationMetadata?.mode === 'one_shot'
+    && creationMetadata.entry_chapter_id !== null
+    && creationMetadata.entry_episode_id !== null;
+  const queryEnabled = visible && (expanded || selectedWorkId === work.id || oneShotCandidate);
   const chaptersQuery = useQuery({
     enabled: queryEnabled,
     queryKey: chaptersQueryKey(sessionKey, work.id, organizationId),
@@ -438,22 +451,37 @@ function WorkNode({
     enabled: queryEnabled,
     error: chaptersQuery.error
   });
+  const oneShotChapter = chaptersQuery.isSuccess && !chaptersQuery.isFetching && chaptersQuery.error === null && chapters.length === 1
+    && chapters[0]?.id === creationMetadata?.entry_chapter_id
+    && chapters[0]?.work_id === work.id
+    ? chapters[0]
+    : null;
+  const oneShotEpisodesQuery = useQuery({
+    enabled: visible && oneShotCandidate && oneShotChapter !== null,
+    queryKey: episodesQueryKey(sessionKey, oneShotChapter?.id ?? null, organizationId),
+    queryFn: () => api.getEpisodes(oneShotChapter?.id ?? '', organizationId),
+  });
+  const oneShotEntry = oneShotEpisodesQuery.isSuccess && !oneShotEpisodesQuery.isFetching && oneShotEpisodesQuery.error === null
+    ? resolveOneShotEntry(creationMetadata, chapters, oneShotEpisodesQuery.data.episodes)
+    : null;
 
   return (
     <View style={styles.branch}>
       <TreeRow
         canEdit={canEdit}
         depth={0}
-        expanded={expanded}
+        expanded={oneShotEntry === null ? expanded : undefined}
         kind="work"
         language={language}
-        onMenu={() => onOpenMenu({ kind: 'work', work })}
-        onSelect={() => onSelectWork(work.id)}
-        onToggle={() => onToggleWork(work.id)}
+        onMenu={() => onOpenMenu({ kind: 'work', work, oneShot: oneShotEntry !== null })}
+        onSelect={() => oneShotEntry === null
+          ? onSelectWork(work.id)
+          : onSelectEpisode(work.id, oneShotEntry.chapterId, oneShotEntry.episodeId)}
+        onToggle={oneShotEntry === null ? () => onToggleWork(work.id) : undefined}
         selected={selectedWorkId === work.id}
         title={work.title}
       />
-      {!expanded ? null : (
+      {!expanded || oneShotEntry !== null ? null : (
         <View style={styles.childBranch}>
           {chaptersQuery.isLoading ? (
             <View style={styles.loadingRow}>
@@ -538,9 +566,11 @@ export function StoryHierarchySheet({
   onSelectEpisode,
   onChapterDeleted,
   onEpisodeDeleted,
+  onBeforeWorkCreate,
   onBeforeWorkDelete,
   onWorkRenamed,
   onWorkDeletionAccepted,
+  onWorkBootstrapped,
   onChapterRenamed,
   onEpisodeRenamed
 }: StoryHierarchySheetProps): React.JSX.Element {
@@ -553,6 +583,7 @@ export function StoryHierarchySheet({
   const [titleValue, setTitleValue] = useState('');
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<(OperationFailure & { scope: string; titleIntent: TitleIntent | null }) | null>(null);
+  const workBootstrapRequestRef = useRef<{ fingerprint: string; requestId: string } | null>(null);
   const wasVisibleRef = useRef(false);
   const errorScope = JSON.stringify([sessionKey, userId, organizationId]);
   const titleScopeRef = useRef(errorScope);
@@ -629,6 +660,18 @@ export function StoryHierarchySheet({
   ]);
 
   const sortedWorks = useMemo(() => [...works], [works]);
+  const workIds = useMemo(() => sortedWorks.map((work) => work.id), [sortedWorks]);
+  const creationMetadataQuery = useQuery({
+    enabled: visible && workIds.length > 0,
+    queryKey: workCreationMetadataQueryKey(sessionKey, organizationId, workIds),
+    queryFn: () => api.getWorkCreationMetadata(workIds, organizationId),
+    retry: false,
+  });
+  const creationMetadataByWork = useMemo(() => new Map(
+    (creationMetadataQuery.isSuccess && !creationMetadataQuery.isFetching && creationMetadataQuery.error === null
+      ? creationMetadataQuery.data.metadata
+      : []).map((metadata) => [metadata.work_id, metadata]),
+  ), [creationMetadataQuery.data, creationMetadataQuery.error, creationMetadataQuery.isFetching, creationMetadataQuery.isSuccess]);
   const titleValid = titleValue.trim().length >= 1 && titleValue.trim().length <= 200;
 
   const updateExpansionId = (
@@ -738,7 +781,7 @@ export function StoryHierarchySheet({
   useEffect(() => {
     const becameVisible = visible && !wasVisibleRef.current;
     wasVisibleRef.current = visible;
-    if (!becameVisible || initialAction !== 'create-work' || !canCreateWork) {
+    if (!becameVisible || initialAction === undefined || !canCreateWork) {
       return;
     }
     // The entry action belongs to this visibility edge only. A tenant/capability
@@ -746,7 +789,7 @@ export function StoryHierarchySheet({
     setMenuTarget(null);
     setFailure(null);
     setTitleValue('');
-    setTitleIntent({ kind: 'create-work' });
+    setTitleIntent({ kind: 'create-work', mode: initialAction === 'create-one-shot' ? 'one_shot' : 'series' });
   }, [canCreateWork, initialAction, visible]);
 
   const titleHasStaleConflict = error instanceof ApiError && error.code === 'RESOURCE_STALE';
@@ -817,26 +860,46 @@ export function StoryHierarchySheet({
     setFailure(null);
     try {
       if (titleIntent.kind === 'create-work') {
-        const created = await api.createWork({
+        if (!await onBeforeWorkCreate() || !isCurrentTitleOperation()) return;
+        const fingerprint = JSON.stringify([operationScope, titleIntent.mode, title]);
+        if (workBootstrapRequestRef.current?.fingerprint !== fingerprint) {
+          workBootstrapRequestRef.current = { fingerprint, requestId: Crypto.randomUUID() };
+        }
+        const bootstrapRequest = workBootstrapRequestRef.current;
+        const created = await api.bootstrapWork({
           title,
-          genre: null,
-          world_setting: null,
-          theme: null,
-          main_entity_ids: [],
-          starting_point: null,
-          ending_point: null,
-          overall_flow: null
+          mode: titleIntent.mode,
+          request_id: bootstrapRequest.requestId,
         }, organizationId);
         confirmed = true;
         if (!isCurrentTitleOperation()) {
           return;
         }
-        updateExpansionId(setWorkExpansion, created.id, true);
-        await invalidateWorks();
+        queryClient.setQueryData(workDetailQueryKey(sessionKey, created.work.id, organizationId), created.work);
+        // A bootstrap response proves only its entry graph, not that legacy
+        // clients have not since added siblings. Preserve cached collections
+        // and mark them stale so the normal hierarchy GET establishes sole-graph
+        // completeness before any one-shot flattening.
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: chaptersQueryKey(sessionKey, created.work.id, organizationId),
+          }),
+          queryClient.invalidateQueries({
+            queryKey: episodesQueryKey(sessionKey, created.chapter.id, organizationId),
+          }),
+        ]);
+        const selected = await onWorkBootstrapped(created.work.id, created.chapter.id, created.episode.id);
         if (!isCurrentTitleOperation()) {
           return;
         }
-        onSelectWork(created.id);
+        if (!selected) {
+          throw new Error('Created work could not be selected in the active workspace');
+        }
+        await Promise.all([
+          invalidateWorks(),
+          queryClient.invalidateQueries({ queryKey: ['work-creation-metadata', sessionKey, organizationId ?? 'personal'] }),
+        ]);
+        if (workBootstrapRequestRef.current === bootstrapRequest) workBootstrapRequestRef.current = null;
       } else if (titleIntent.kind === 'rename-work') {
         await api.updateWork(titleIntent.work.id, { title, expected_updated_at: titleIntent.work.updated_at }, organizationId);
         confirmed = true;
@@ -1116,12 +1179,14 @@ export function StoryHierarchySheet({
         <Pencil color={colors.ink} size={19} />,
         () => openTitleIntent({ kind: 'rename-work', work: menuTarget.work }, menuTarget.work.title)
       );
-      item(
-        'add',
-        t(language, "generated.components.StoryHierarchySheet.add.chapter.774ad8c0"),
-        <Plus color={colors.primary} size={19} />,
-        () => openTitleIntent({ kind: 'create-chapter', work: menuTarget.work })
-      );
+      if (!menuTarget.oneShot) {
+        item(
+          'add',
+          t(language, "generated.components.StoryHierarchySheet.add.chapter.774ad8c0"),
+          <Plus color={colors.primary} size={19} />,
+          () => openTitleIntent({ kind: 'create-chapter', work: menuTarget.work })
+        );
+      }
       item(
         'delete',
         workDeletionMessage(language, 'deleteMenu'),
@@ -1298,17 +1363,19 @@ export function StoryHierarchySheet({
               <Text style={styles.sheetTitle}>{t(language, "generated.components.StoryHierarchySheet.works.chapters.and.episodes.c73674e6")}</Text>
             </View>
             <View style={styles.headerActions}>
-              {canCreateWork ? (
+              {canCreateWork ? (['one_shot', 'series'] as const).map((mode) => (
                 <Pressable
-                  accessibilityLabel={t(language, "generated.components.StoryHierarchySheet.add.work.3c9ddf25")}
+                  accessibilityLabel={t(language, mode === 'one_shot' ? 'navigation.createOneShot' : 'navigation.createSeries')}
                   accessibilityRole="button"
                   disabled={pending}
-                  onPress={() => openTitleIntent({ kind: 'create-work' })}
-                  style={styles.headerIconButton}
+                  key={mode}
+                  onPress={() => openTitleIntent({ kind: 'create-work', mode })}
+                  style={styles.headerCreateButton}
                 >
-                  <Plus color={colors.primary} size={23} strokeWidth={2.2} />
+                  <Plus color={colors.primary} size={17} strokeWidth={2.2} />
+                  <Text style={styles.headerCreateLabel}>{t(language, mode === 'one_shot' ? 'navigation.createOneShot' : 'navigation.createSeries')}</Text>
                 </Pressable>
-              ) : null}
+              )) : null}
               <Pressable
                 accessibilityLabel={t(language, "generated.components.StoryHierarchySheet.close.603bc62f")}
                 accessibilityRole="button"
@@ -1376,6 +1443,7 @@ export function StoryHierarchySheet({
               <WorkNode
                 api={api}
                 canEdit={canEdit}
+                creationMetadata={creationMetadataByWork.get(work.id)}
                 expanded={effectiveExpandedWorkIds.has(work.id)}
                 expandedChapterIds={effectiveExpandedChapterIds}
                 key={work.id}
@@ -1590,8 +1658,24 @@ const styles = StyleSheet.create({
     letterSpacing: 0
   },
   headerActions: {
+    alignItems: 'center',
     flexDirection: 'row',
     gap: spacing.xs
+  },
+  headerCreateButton: {
+    alignItems: 'center',
+    borderColor: colors.border,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 3,
+    minHeight: 44,
+    paddingHorizontal: spacing.xs,
+  },
+  headerCreateLabel: {
+    ...textStyles.caption,
+    color: colors.primary,
+    fontWeight: '700',
   },
   headerIconButton: {
     alignItems: 'center',

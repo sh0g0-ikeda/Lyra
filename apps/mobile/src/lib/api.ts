@@ -13,6 +13,10 @@ import {
 import type { GenerationQuote, GenerationQuoteReceipt, GenerationQuoteAcceptance, GenerationQuoteRequest } from '@/domain/pageGenerationQuote';
 import { googleAuthCapabilitiesSchema, googleLinkStartBodySchema, googleLinkStartSchema, googleLinkStatusSchema, type GoogleAuthCapabilities, type GoogleLinkStart, type GoogleLinkStartBody, type GoogleLinkStatus } from '@/domain/googleAuth';
 import { z, type ZodType } from 'zod';
+import {
+  bootstrapWorkBodySchema, workBootstrapResultSchema, workCreationMetadataResponseSchema,
+  type WorkBootstrapPayload, type WorkBootstrapResult, type WorkCreationMetadata,
+} from '@/domain/workCreation';
 import type { EditableEntityState, NamedEntityStatePayload } from '@/domain/entityStateEditor';
 import type { InsertPanelAfterPayload, PanelStructurePayload, PanelStructureResult } from '@/domain/panelInsertion';
 import type { EpisodeStateAutofillRequestOptions } from '@/domain/episodeStateAutofillPolicy';
@@ -851,6 +855,36 @@ export class LyraMobileApiClient {
       `/api/works/${encodeURIComponent(workId)}${organizationQuery(organizationId)}`,
       workSchema
     );
+  }
+
+  public async bootstrapWork(body: WorkBootstrapPayload, organizationId?: string | null): Promise<WorkBootstrapResult> {
+    const payload = bootstrapWorkBodySchema.parse(body);
+    return this.request(
+      `/api/work-bootstraps${organizationQuery(organizationId)}`,
+      workBootstrapResultSchema.refine(result => result.mode === payload.mode, 'Bootstrap mode does not match'),
+      { method: 'POST', body: payload },
+      201,
+    );
+  }
+
+  public async getWorkCreationMetadata(
+    workIds: readonly string[],
+    organizationId?: string | null,
+  ): Promise<{ metadata: WorkCreationMetadata[] }> {
+    const ids = [...new Set(z.array(z.uuid()).parse([...workIds]))];
+    const metadata: WorkCreationMetadata[] = [];
+    const maxIdsPerRequest = 100;
+    for (let index = 0; index < ids.length; index += maxIdsPerRequest) {
+      const batch = ids.slice(index, index + maxIdsPerRequest);
+      const query = new URLSearchParams({ work_ids: batch.join(',') });
+      if (organizationId) query.set('organization_id', organizationId);
+      const response = await this.request(
+        `/api/work-creation-metadata?${query.toString()}`,
+        workCreationMetadataResponseSchema.refine(result => result.metadata.every(item => batch.includes(item.work_id)), 'Unexpected work metadata'),
+      );
+      metadata.push(...response.metadata);
+    }
+    return { metadata };
   }
 
   public createWork(body: CreateWorkPayload, organizationId?: string | null): Promise<WorkRecord> {

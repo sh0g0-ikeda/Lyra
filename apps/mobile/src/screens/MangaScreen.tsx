@@ -99,6 +99,32 @@ export function MangaScreen(): React.JSX.Element {
     return true;
   }, [api, focused, language, resolveDirtyEditors, scopeKey, selection.organizationId, selection.workId, updateSelection]);
 
+  const openCreatedEpisode = useCallback(async (
+    workId: string,
+    chapterId: string,
+    episodeId: string
+  ): Promise<boolean> => {
+    // The hierarchy resolves dirty editors before bootstrap. Skip only that
+    // duplicate prompt; AppState still fences session/revision changes while
+    // persisting the complete returned selection.
+    const changed = await updateSelection(
+      { workId, chapterId, episodeId, pageId: null, entityId: null },
+      { skipDirtyCheck: true }
+    );
+    if (!changed) return false;
+    const nextSelection = {
+      ...selection,
+      workId,
+      chapterId,
+      episodeId,
+      pageId: null,
+      entityId: null
+    };
+    const nextScopeKey = mangaWorkflowScopeKey(sessionKey, nextSelection);
+    setWorkflow({ scopeKey: nextScopeKey, step: 'story', visited: ['story'] });
+    return true;
+  }, [selection, sessionKey, updateSelection]);
+
   useEffect(() => {
     const requested = route.params;
     if (!focused || requested === undefined) return;
@@ -131,6 +157,7 @@ export function MangaScreen(): React.JSX.Element {
         <MangaLibrary
           context={context}
           loadingProgress={episode !== undefined && pagesQuery.isPending && pagesQuery.isFetching}
+          onCreatedEpisode={openCreatedEpisode}
           onResume={() => void openStep(resumeStep)}
           onRetryProgress={() => { void pagesQuery.refetch(); }}
           progressError={pagesQuery.error}

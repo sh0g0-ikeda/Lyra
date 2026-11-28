@@ -144,6 +144,26 @@ describe('漫画制作ナビゲーション', () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
+  // Bootstrap already passed the dirty guard. The returned graph is selected
+  // atomically, then the workflow is opened against the future selection scope.
+  it('作成済みの作品・章・話を選択して通常取得のストーリー編集へ直行する', async () => {
+    await render();
+    const library = root?.root.findByType('library');
+
+    await act(async () => {
+      expect(await library?.props.onCreatedEpisode('new-work', 'new-chapter', 'new-episode')).toBe(true);
+    });
+
+    expect(updateSelection).toHaveBeenCalledWith(
+      { workId: 'new-work', chapterId: 'new-chapter', episodeId: 'new-episode', pageId: null, entityId: null },
+      { skipDirtyCheck: true }
+    );
+    selection = { ...selection, workId: 'new-work', chapterId: 'new-chapter', episodeId: 'new-episode', pageId: null, entityId: null };
+    episode = { ...makeEpisode(), id: 'new-episode', chapter_id: 'new-chapter' };
+    await render();
+    expect(activeStep()).toBe('manga-step-story');
+  });
+
   it('保存済み本文があればキャラクター、保存済みページがあればページから再開する', async () => {
     episode.story_full_draft = '保存済み本文';
     await render(); await resume();

@@ -17,6 +17,7 @@ import { useDirtyState } from '@/state/dirtyState';
 
 interface MangaLibraryProps {
   context: WorkspaceContextData;
+  onCreatedEpisode: (workId: string, chapterId: string, episodeId: string) => Promise<boolean>;
   onResume: () => void;
   resumeStep: MangaCreationStep;
   loadingProgress: boolean;
@@ -27,18 +28,19 @@ interface MangaLibraryProps {
 // Reuse the established hierarchy CRUD and its authorization/dirty selection path.
 // The library only chooses context; opening a work never generates or saves it.
 export function MangaLibrary({
-  context, onResume, resumeStep, loadingProgress, progressError, onRetryProgress
+  context, onCreatedEpisode, onResume, resumeStep, loadingProgress, progressError, onRetryProgress
 }: MangaLibraryProps): React.JSX.Element {
   const { api, hasCapability, language, logout, selection, session, sessionKey, updateSelection } = useAppState();
   const { resolveDirtyEditors } = useDirtyState();
-  const [hierarchyEntry, setHierarchyEntry] = useState<'browse' | 'create-work' | null>(null);
+  const [hierarchyEntry, setHierarchyEntry] = useState<'browse' | 'create-series' | 'create-one-shot' | null>(null);
   const canEdit = hasCapability('edit_work');
+  const canCreateWork = hasCapability('create_work');
   const deletionScope = JSON.stringify([sessionKey, selection.organizationId]);
   const deletionVisible = hierarchyEntry !== null;
-  const liveDeletionContext = useRef({ canEdit, scope: deletionScope, selectedWorkId: selection.workId, visible: deletionVisible });
+  const liveDeletionContext = useRef({ canCreateWork, canEdit, scope: deletionScope, selectedWorkId: selection.workId, visible: deletionVisible });
   useLayoutEffect(() => {
-    liveDeletionContext.current = { canEdit, scope: deletionScope, selectedWorkId: selection.workId, visible: deletionVisible };
-  }, [canEdit, deletionScope, deletionVisible, selection.workId]);
+    liveDeletionContext.current = { canCreateWork, canEdit, scope: deletionScope, selectedWorkId: selection.workId, visible: deletionVisible };
+  }, [canCreateWork, canEdit, deletionScope, deletionVisible, selection.workId]);
   useEffect(() => () => {
     liveDeletionContext.current = { ...liveDeletionContext.current, visible: false };
   }, []);
@@ -56,11 +58,14 @@ export function MangaLibrary({
       {context.error === null ? null : (
         <ActionableErrorNotice context={{ operation: 'loadHierarchy' }} retryMode="refresh" error={context.error} language={language} actions={{ retry: context.retry, login: () => void logout() }} />
       )}
-      <PrimaryButton
-        label={t(language, hasCapability('create_work') ? 'navigation.createManga' : 'navigation.chooseWork')}
-        onPress={() => setHierarchyEntry(hasCapability('create_work') ? 'create-work' : 'browse')}
-        testID="manga-create"
-      />
+      {canCreateWork ? (
+        <View style={styles.creationActions}>
+          <PrimaryButton label={t(language, 'navigation.createOneShot')} onPress={() => setHierarchyEntry('create-one-shot')} testID="manga-create-one-shot" />
+          <PrimaryButton label={t(language, 'navigation.createSeries')} onPress={() => setHierarchyEntry('create-series')} testID="manga-create-series" variant="secondary" />
+        </View>
+      ) : (
+        <PrimaryButton label={t(language, 'navigation.chooseWork')} onPress={() => setHierarchyEntry('browse')} testID="manga-create" />
+      )}
       <MangaTutorial firstRun />
       <View>
         <Text accessibilityRole="header" style={styles.title}>{t(language, 'navigation.library')}</Text>
@@ -103,14 +108,14 @@ export function MangaLibrary({
       )}
       <StoryHierarchySheet
         api={api}
-        canCreateWork={hasCapability('create_work')}
+        canCreateWork={canCreateWork}
         canEdit={canEdit}
         hasNextWorks={context.hasMoreWorks}
         isFetchingNextWorks={context.isFetchingMoreWorks}
         isLoadingWorks={context.isLoadingWorks}
         hierarchyError={context.error}
         onRetryHierarchy={context.retry}
-        initialAction={hierarchyEntry === 'create-work' ? 'create-work' : undefined}
+        initialAction={hierarchyEntry === 'create-one-shot' || hierarchyEntry === 'create-series' ? hierarchyEntry : undefined}
         language={language}
         onChapterDeleted={(chapterId) => {
           if (selection.chapterId === chapterId) void updateSelection({ chapterId: null, episodeId: null, pageId: null }, { skipDirtyCheck: true });
@@ -122,6 +127,12 @@ export function MangaLibrary({
           const allowed = await resolveDirtyEditors(language);
           const live = liveDeletionContext.current;
           return allowed && live.visible && live.canEdit && live.scope === scope;
+        }}
+        onBeforeWorkCreate={async () => {
+          const scope = deletionScope;
+          if (!liveDeletionContext.current.visible || !liveDeletionContext.current.canCreateWork || liveDeletionContext.current.scope !== scope) return false;
+          const allowed = await resolveDirtyEditors(language);
+          return allowed && liveDeletionContext.current.visible && liveDeletionContext.current.canCreateWork && liveDeletionContext.current.scope === scope;
         }}
         onClose={() => setHierarchyEntry(null)}
         onEndReachedWorks={context.loadMoreWorks}
@@ -144,6 +155,7 @@ export function MangaLibrary({
             { skipDirtyCheck: true }
           );
         }}
+        onWorkBootstrapped={onCreatedEpisode}
         onWorkRenamed={() => undefined}
         organizationId={selection.organizationId}
         selectedChapterId={context.selectedChapterId}
@@ -159,6 +171,7 @@ export function MangaLibrary({
 }
 
 const styles = StyleSheet.create({
+  creationActions: { gap: spacing.sm },
   help: { ...textStyles.body, color: colors.muted },
   resume: { gap: spacing.sm, paddingVertical: spacing.md },
   selectedWork: { borderColor: colors.primary, backgroundColor: colors.primary },

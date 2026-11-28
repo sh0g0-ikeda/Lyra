@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { BookOpen, ChevronRight } from 'lucide-react-native';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
@@ -7,7 +8,9 @@ import { StoryHierarchySheet } from '@/components/StoryHierarchySheet';
 import type { WorkspaceContextData } from '@/components/WorkspaceContextPicker';
 import { colors, radius, spacing, textStyles } from '@/constants/theme';
 import type { WorkDeletionRecord } from '@/domain/workDeletion';
+import { resolveOneShotEntry } from '@/domain/workCreation';
 import { t } from '@/lib/i18n';
+import { workCreationMetadataQueryKey } from '@/lib/queryKeys';
 import { navigationRef } from '@/navigation/navigationRef';
 import { useAppState } from '@/state/appState';
 import { useDirtyState } from '@/state/dirtyState';
@@ -32,11 +35,12 @@ export function WorkspaceHierarchyNavigator({
   const { resolveDirtyEditors } = useDirtyState();
   const [visible, setVisible] = useState(false);
   const canEdit = hasCapability('edit_work');
+  const canCreateWork = hasCapability('create_work');
   const deletionScope = JSON.stringify([sessionKey, selection.organizationId]);
-  const liveDeletionContext = useRef({ canEdit, scope: deletionScope, selectedWorkId: selection.workId, visible });
+  const liveDeletionContext = useRef({ canCreateWork, canEdit, scope: deletionScope, selectedWorkId: selection.workId, visible });
   useLayoutEffect(() => {
-    liveDeletionContext.current = { canEdit, scope: deletionScope, selectedWorkId: selection.workId, visible };
-  }, [canEdit, deletionScope, selection.workId, visible]);
+    liveDeletionContext.current = { canCreateWork, canEdit, scope: deletionScope, selectedWorkId: selection.workId, visible };
+  }, [canCreateWork, canEdit, deletionScope, selection.workId, visible]);
   useEffect(() => () => {
     liveDeletionContext.current = { ...liveDeletionContext.current, visible: false };
   }, []);
@@ -51,6 +55,24 @@ export function WorkspaceHierarchyNavigator({
     context.episodes.find(
       (candidate) => candidate.id === context.selectedEpisodeId
     ) ?? null;
+  const creationMetadataQuery = useQuery({
+    enabled: work !== null,
+    queryKey: workCreationMetadataQueryKey(
+      sessionKey,
+      selection.organizationId,
+      work === null ? [] : [work.id]
+    ),
+    queryFn: () => api.getWorkCreationMetadata(work === null ? [] : [work.id], selection.organizationId),
+  });
+  const creationMetadata = creationMetadataQuery.isSuccess
+    && !creationMetadataQuery.isFetching
+    && creationMetadataQuery.error === null
+    ? creationMetadataQuery.data.metadata.find((candidate) => candidate.work_id === work?.id)
+    : undefined;
+  const oneShotEntry = resolveOneShotEntry(creationMetadata, context.chapters, context.episodes);
+  const oneShotSelected = oneShotEntry !== null
+    && oneShotEntry.chapterId === context.selectedChapterId
+    && oneShotEntry.episodeId === context.selectedEpisodeId;
   const chapterTitle = chapter === null
     ? null
     : chapter.title?.trim() || t(language, 'component.storyHierarchySheet.chapterFallbackTitle', {
@@ -61,9 +83,10 @@ export function WorkspaceHierarchyNavigator({
     : episode.title?.trim() || t(language, 'component.storyHierarchySheet.episodeFallbackTitle', {
       order: episode.order
     });
-  const workChapterContext = work === null || chapterTitle === null
+  const workChapterContext = oneShotSelected || work === null || chapterTitle === null
     ? null
     : `${work.title} / ${chapterTitle}`;
+  const primaryTitle = oneShotSelected && work !== null ? work.title : episodeTitle;
 
   const selectEpisode = (
     workId: string,
@@ -102,7 +125,7 @@ export function WorkspaceHierarchyNavigator({
             {t(language, 'component.workspaceHierarchy.title')}
           </Text>
           <Text numberOfLines={1} style={styles.episode} testID="workspace-current-episode">
-            {episodeTitle}
+            {primaryTitle}
           </Text>
           {workChapterContext === null ? null : (
             <Text numberOfLines={1} style={styles.current} testID="workspace-current-context">
@@ -135,7 +158,7 @@ export function WorkspaceHierarchyNavigator({
       )}
       <StoryHierarchySheet
         api={api}
-        canCreateWork={hasCapability('create_work')}
+        canCreateWork={canCreateWork}
         canEdit={canEdit}
         hasNextWorks={context.hasMoreWorks}
         isFetchingNextWorks={context.isFetchingMoreWorks}
@@ -158,6 +181,13 @@ export function WorkspaceHierarchyNavigator({
           const allowed = await resolveDirtyEditors(language);
           const live = liveDeletionContext.current;
           return allowed && live.visible && live.canEdit && live.scope === scope;
+        }}
+        onBeforeWorkCreate={async () => {
+          const scope = deletionScope;
+          if (!liveDeletionContext.current.visible || !liveDeletionContext.current.canCreateWork || liveDeletionContext.current.scope !== scope) return false;
+          const allowed = await resolveDirtyEditors(language);
+          const live = liveDeletionContext.current;
+          return allowed && live.visible && live.canCreateWork && live.scope === scope;
         }}
         onClose={() => setVisible(false)}
         onEndReachedWorks={context.loadMoreWorks}
@@ -196,6 +226,14 @@ export function WorkspaceHierarchyNavigator({
             { workId: null, chapterId: null, episodeId: null, pageId: null, entityId: null },
             { skipDirtyCheck: true }
           );
+        }}
+        onWorkBootstrapped={async (workId, chapterId, episodeId) => {
+          const changed = await updateSelection(
+            { workId, chapterId, episodeId, pageId: null, entityId: null },
+            { skipDirtyCheck: true }
+          );
+          if (changed) setVisible(false);
+          return changed;
         }}
         onWorkRenamed={() => undefined}
         organizationId={selection.organizationId}
