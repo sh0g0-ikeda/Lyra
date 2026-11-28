@@ -445,6 +445,89 @@ describe('useWorkspaceContextSelection', () => {
     expect(mocks.updateSelection).not.toHaveBeenCalled();
   });
 
+  // A successful stale cache remains non-authoritative while its invalidation
+  // refetch is running; only the completed latest result may clear selection.
+  it('章の再取得中は成功済み空cacheでも作成直後の章話選択を解除しない', async () => {
+    mocks.selection.chapterId = 'chapter-1';
+    mocks.selection.episodeId = 'episode-1';
+    mocks.useInfiniteQuery.mockReturnValue({
+      data: { pages: [{ works: [selectedWork], next_cursor: null }] },
+      error: null,
+      fetchNextPage: vi.fn(),
+      hasNextPage: false,
+      isFetchingNextPage: false,
+      isSuccess: true,
+      refetch: vi.fn()
+    });
+    mocks.useQuery.mockImplementation((options: { queryKey: readonly unknown[] }) => {
+      if (options.queryKey[0] === 'chapters') {
+        return { data: { chapters: [] }, error: null, isFetching: true, isSuccess: true, refetch: vi.fn() };
+      }
+      return { data: undefined, error: null, isFetching: false, isSuccess: false, refetch: vi.fn() };
+    });
+
+    await act(async () => { create(<SelectionProbe onValue={() => undefined} />); });
+
+    expect(mocks.updateSelection).not.toHaveBeenCalled();
+  });
+
+  it('話の再取得中は成功済み空cacheでも作成直後の話選択を解除しない', async () => {
+    mocks.selection.chapterId = 'chapter-1';
+    mocks.selection.episodeId = 'episode-1';
+    mocks.useInfiniteQuery.mockReturnValue({
+      data: { pages: [{ works: [selectedWork], next_cursor: null }] },
+      error: null,
+      fetchNextPage: vi.fn(),
+      hasNextPage: false,
+      isFetchingNextPage: false,
+      isSuccess: true,
+      refetch: vi.fn()
+    });
+    mocks.useQuery.mockImplementation((options: { queryKey: readonly unknown[] }) => {
+      if (options.queryKey[0] === 'chapters') {
+        return { data: { chapters: [{ id: 'chapter-1', work_id: 'work-1' }] }, error: null, isFetching: false, isSuccess: true, refetch: vi.fn() };
+      }
+      if (options.queryKey[0] === 'episodes') {
+        return { data: { episodes: [] }, error: null, isFetching: true, isSuccess: true, refetch: vi.fn() };
+      }
+      return { data: undefined, error: null, isFetching: false, isSuccess: false, refetch: vi.fn() };
+    });
+
+    await act(async () => { create(<SelectionProbe onValue={() => undefined} />); });
+
+    expect(mocks.updateSelection).not.toHaveBeenCalled();
+  });
+
+  it('話の再取得完了後に不在が確定した場合は古い話選択を解除する', async () => {
+    mocks.selection.chapterId = 'chapter-1';
+    mocks.selection.episodeId = 'deleted-episode';
+    mocks.useInfiniteQuery.mockReturnValue({
+      data: { pages: [{ works: [selectedWork], next_cursor: null }] },
+      error: null,
+      fetchNextPage: vi.fn(),
+      hasNextPage: false,
+      isFetchingNextPage: false,
+      isSuccess: true,
+      refetch: vi.fn()
+    });
+    mocks.useQuery.mockImplementation((options: { queryKey: readonly unknown[] }) => {
+      if (options.queryKey[0] === 'chapters') {
+        return { data: { chapters: [{ id: 'chapter-1', work_id: 'work-1' }] }, error: null, isFetching: false, isSuccess: true, refetch: vi.fn() };
+      }
+      if (options.queryKey[0] === 'episodes') {
+        return { data: { episodes: [] }, error: null, isFetching: false, isSuccess: true, refetch: vi.fn() };
+      }
+      return { data: undefined, error: null, isFetching: false, isSuccess: false, refetch: vi.fn() };
+    });
+
+    await act(async () => { create(<SelectionProbe onValue={() => undefined} />); });
+
+    expect(mocks.updateSelection).toHaveBeenCalledWith(
+      { episodeId: null, pageId: null },
+      { skipDirtyCheck: true }
+    );
+  });
+
   it('一覧にも詳細にも選択作品がない場合は選択を解除する', async () => {
     const detailNotFound = new ApiError('missing work', 404, 'NOT_FOUND');
     mocks.useInfiniteQuery.mockReturnValue({

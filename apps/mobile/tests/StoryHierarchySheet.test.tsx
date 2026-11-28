@@ -194,6 +194,11 @@ const flushQueries = async (): Promise<void> => {
   await new Promise((resolve) => setTimeout(resolve, 0));
 };
 
+function ResolveOnLayout({ children, resolve }: { children: React.ReactNode; resolve: () => void }): React.JSX.Element {
+  React.useLayoutEffect(resolve, [resolve]);
+  return <>{children}</>;
+}
+
 describe('StoryHierarchySheet', () => {
   const onSelectEpisode = vi.fn();
   const onBeforeWorkCreate = vi.fn<() => Promise<boolean>>();
@@ -595,6 +600,32 @@ describe('StoryHierarchySheet', () => {
 
     expect(onWorkBootstrapped).not.toHaveBeenCalled();
     expect(renderer.root.findByType('input').props.value).toBe('新scopeの作品');
+  });
+
+  it('scope変更commit直後に旧bootstrapが完了しても選択へ渡さない', async () => {
+    let resolveCreateWork: ((value: ReturnType<typeof bootstrapResult>) => void) | null = null;
+    api.bootstrapWork.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveCreateWork = resolve;
+    }));
+    const renderer = await renderSheet(false, { initialAction: 'create-series' });
+    await act(async () => renderer.root.findByType('input').props.onChange('旧scopeの作品'));
+    await act(async () => {
+      renderer.root.findAllByType('button').find((button) => button.children.join('') === '追加')?.props.onClick();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      renderer.update(
+        <QueryClientProvider client={renderedQueryClient!}>
+          <ResolveOnLayout resolve={() => resolveCreateWork?.(bootstrapResult('old-created-work', '旧scopeの作品'))}>
+            {sheet({ initialAction: 'create-series', organizationId: 'org-2' })}
+          </ResolveOnLayout>
+        </QueryClientProvider>
+      );
+      await Promise.resolve();
+    });
+
+    expect(onWorkBootstrapped).not.toHaveBeenCalled();
   });
 
   it('同じscopeでsheetを閉じ再表示した場合も旧作成結果は新dialogを閉じない', async () => {

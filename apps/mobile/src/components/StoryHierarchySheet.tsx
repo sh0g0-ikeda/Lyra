@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as Crypto from 'expo-crypto';
 import {
   ActivityIndicator,
@@ -748,7 +748,7 @@ export function StoryHierarchySheet({
     setTitleIntent(intent);
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const scopeChanged = titleScopeRef.current !== errorScope;
     titleScopeRef.current = errorScope;
     liveTitleContextRef.current = { canCreateWork, canEdit, intent: titleIntent, scope: errorScope, visible };
@@ -1358,12 +1358,24 @@ export function StoryHierarchySheet({
         <View style={styles.sheetViewport}>
         <View collapsable={false} accessibilityElementsHidden={overlayVisible} importantForAccessibility={overlayVisible ? 'no-hide-descendants' : 'auto'} pointerEvents={overlayVisible ? 'none' : 'auto'} style={styles.sheetBody}>
           <View style={styles.sheetHeader}>
-            <View style={styles.sheetHeading}>
-              <Text style={styles.eyebrow}>{t(language, "generated.components.StoryHierarchySheet.story.hierarchy.28f3f754")}</Text>
-              <Text style={styles.sheetTitle}>{t(language, "generated.components.StoryHierarchySheet.works.chapters.and.episodes.c73674e6")}</Text>
+            <View style={styles.sheetHeaderTop}>
+              <View style={styles.sheetHeading}>
+                <Text style={styles.eyebrow}>{t(language, "generated.components.StoryHierarchySheet.story.hierarchy.28f3f754")}</Text>
+                <Text style={styles.sheetTitle}>{t(language, "generated.components.StoryHierarchySheet.works.chapters.and.episodes.c73674e6")}</Text>
+              </View>
+              <Pressable
+                accessibilityLabel={t(language, "generated.components.StoryHierarchySheet.close.603bc62f")}
+                accessibilityRole="button"
+                disabled={pending}
+                onPress={closeTopmostOverlay}
+                style={styles.headerIconButton}
+              >
+                <X color={colors.ink} size={23} strokeWidth={2.2} />
+              </Pressable>
             </View>
-            <View style={styles.headerActions}>
-              {canCreateWork ? (['one_shot', 'series'] as const).map((mode) => (
+            {canCreateWork ? (
+              <View style={styles.headerCreateActions}>
+                {(['one_shot', 'series'] as const).map((mode) => (
                 <Pressable
                   accessibilityLabel={t(language, mode === 'one_shot' ? 'navigation.createOneShot' : 'navigation.createSeries')}
                   accessibilityRole="button"
@@ -1375,17 +1387,9 @@ export function StoryHierarchySheet({
                   <Plus color={colors.primary} size={17} strokeWidth={2.2} />
                   <Text style={styles.headerCreateLabel}>{t(language, mode === 'one_shot' ? 'navigation.createOneShot' : 'navigation.createSeries')}</Text>
                 </Pressable>
-              )) : null}
-              <Pressable
-                accessibilityLabel={t(language, "generated.components.StoryHierarchySheet.close.603bc62f")}
-                accessibilityRole="button"
-                disabled={pending}
-                onPress={closeTopmostOverlay}
-                style={styles.headerIconButton}
-              >
-                <X color={colors.ink} size={23} strokeWidth={2.2} />
-              </Pressable>
-            </View>
+                ))}
+              </View>
+            ) : null}
           </View>
           {titleIntent === null ? errorNotice : null}
           {!canEdit ? (
@@ -1657,9 +1661,10 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: 0
   },
-  headerActions: {
+  headerCreateActions: {
     alignItems: 'center',
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: spacing.xs
   },
   headerCreateButton: {
@@ -1668,8 +1673,11 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
     borderWidth: 1,
     flexDirection: 'row',
+    flexGrow: 1,
     gap: 3,
+    justifyContent: 'center',
     minHeight: 44,
+    minWidth: 132,
     paddingHorizontal: spacing.xs,
   },
   headerCreateLabel: {
@@ -1758,13 +1766,16 @@ const styles = StyleSheet.create({
     paddingTop: spacing.md
   },
   sheetHeader: {
-    alignItems: 'center',
     borderBottomColor: colors.borderStrong,
     borderBottomWidth: 1,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
+    gap: spacing.xs,
     paddingBottom: spacing.md,
     paddingHorizontal: spacing.md
+  },
+  sheetHeaderTop: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    justifyContent: 'space-between'
   },
   sheetHeading: {
     flex: 1,
