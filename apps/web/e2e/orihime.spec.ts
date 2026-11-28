@@ -1,0 +1,104 @@
+import {test,expect} from '@playwright/test';
+import {updatePageSettingsBodySchema} from '../../../src/lib/validators/page.schema';
+import {updatePanelBodySchema} from '../../../src/lib/validators/panel.schema';
+import {replacePanelFramesBodySchema} from '../../../src/lib/validators/panelFrame.schema';
+import {replacePanelEntityAssignmentsBodySchema} from '../../../src/lib/validators/panelEntityAssignment.schema';
+import {createEpisodeExportBodySchema} from '../../../src/lib/validators/episodeExport.schema';
+const stamp='2026-11-29T00:00:00.000Z';
+const ids={work:'11111111-1111-4111-8111-111111111111',chapter:'22222222-2222-4222-8222-222222222222',episode:'33333333-3333-4333-8333-333333333333',entity:'44444444-4444-4444-8444-444444444444',batch:'55555555-5555-4555-8555-555555555555'};
+const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7ZkAAAAASUVORK5CYII=','base64');
+test('新規作成から4ページ生成まで進み終了すると過去の作品へ戻らない',async({page},info)=>{
+  const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
+  const calls:string[]=[];let extracted=false;let ready=false;let designed=false;let generated=false;let kind='character_references';let bootstrap=0;let failSave=false;let regenerations=0;
+  const episode={id:ids.episode,chapter_id:ids.chapter,order:1,title:'織姫 001',version:1,updated_at:stamp,estimated_pages:4,story_full_draft:'',page_skeleton_generated:false};
+  const entity={id:ids.entity,work_id:ids.work,entity_type:'character',name:'春',free_description:'黒髪の学生',structured_fields:{},prompt_supplement:null,speech_profile:{},status:'ready',created_at:stamp,updated_at:stamp};
+  const pages=()=>Array.from({length:4},(_,i)=>({id:`66666666-6666-4666-8666-66666666666${i}`,episode_id:ids.episode,page_number:i+1,layout_config:{},story_source_scene_ids:[],story_page_purpose:null,story_continuity_note:null,dialogue_mode:'image_baked',page_dialogue_toggle:true,generation_mode:'standard',generated_image:generated?{generated_at:stamp,generation_mode:'standard'}:null,status:generated?'generated':'draft',panel_count:1,frame_count:1,balloon_count:0,created_at:stamp,updated_at:stamp}));
+  const batch=(status='quoted')=>({batch_id:ids.batch,work_id:ids.work,kind,episode_id:kind==='pages'?ids.episode:null,status,selection:'missing_only',render_style:'color',image_model:'gpt-image-2.5-sunburst',pricing_version:'v1',maximum_credits:1,auto_confirm:status==='completed',expires_at:'2099-01-01T00:00:00.000Z',accepted_at:status==='completed'?stamp:null,created_at:stamp,updated_at:stamp,progress:{total:0,completed:0,skipped:0,failed:0,active:0,pending:0},items:[],blockers:[],active_job_ids:[]});
+  const panel={id:'77777777-7777-4777-8777-777777777777',page_id:'66666666-6666-4666-8666-666666666660',order:1,panel_role:'action',panel_size:'standard',situation_text:'教室で振り返る',composition:{source:'custom',gallery_item_id:null,composition_prompt:'教室',shot_type:'half_body',angle:'front',custom_note:null},dialogue_in_panel:true,dialogue:[{entity_id:ids.entity,text:'こんにちは',type:'speech',position:'top'}],sfx_text:null,background_note:'教室',panel_notes:null,entities:[{entity_id:ids.entity,role:'primary',expression:'calm',custom_expression:null,action:'standing_firm',custom_action:null,position:'center',facing_direction:'front',effect_note:null,state_id:null}]};
+  const frame={id:'88888888-8888-4888-8888-888888888888',page_id:panel.page_id,panel_id:panel.id,vertices:[{x:0,y:0},{x:1,y:0},{x:1,y:1},{x:0,y:1}],border_style:'solid',border_width:3,border_color:'#000000',z_index:1,reading_order:1};
+  await page.route('**/api/**',async route=>{
+    const path=new URL(route.request().url()).pathname;const method=route.request().method();calls.push(method+' '+path);
+    if(path==='/api/work-bootstraps'){bootstrap++;return route.fulfill({json:{work:{id:ids.work,title:'織姫 '+bootstrap},chapter:{id:ids.chapter},episode,mode:'one_shot'}});}
+    if(path===`/api/chapters/${ids.chapter}/episodes`)return route.fulfill({json:{episodes:[episode]}});
+    if(path===`/api/episodes/${ids.episode}`)return route.fulfill({json:episode});
+    if(path===`/api/works/${ids.work}/entities`)return route.fulfill({json:{entities:extracted?[entity]:[]}});
+    if(path===`/api/episodes/${ids.episode}/pages`)return route.fulfill({json:{pages:designed?pages():[]}});
+    if(path===`/api/episodes/${ids.episode}/character-autofill`){extracted=true;return route.fulfill({json:{version:1,characters:[{entity_id:ids.entity,name:'春',created:true,states_added:0}],skipped_names:[]}});}
+    if(path==='/api/generation-batches')return route.fulfill({json:{batches:[]}});
+    if(path==='/api/generation-batch-quotes'){kind=route.request().postDataJSON().kind;return route.fulfill({json:batch()});}
+    if(path.endsWith('/accept')){if(kind==='pages')generated=true;else ready=true;return route.fulfill({json:batch('completed')});}
+    if(path.endsWith('/reference-set'))return route.fulfill({json:{entity_id:ids.entity,primary_ref_id:ready?'ref-1':null,status:ready?'ready':'empty',updated_at:stamp,reference_images:[]}});
+    if(path.endsWith('/states'))return route.fulfill({json:{entity_states:[]}});
+    if(path.endsWith('/image')||path.endsWith('/export-image'))return route.fulfill({contentType:'image/png',body:pixel});
+    if(path.endsWith('/generate-page-skeleton')){designed=true;return route.fulfill({json:{pages_created:4,panels_created:4,story_plan_applied:false}});}
+    if(path.endsWith('/autofill-pages-from-story'))return route.fulfill({json:{job_id:'job-1'}});
+    if(path==='/api/jobs/job-1')return route.fulfill({json:{id:'job-1',status:'completed',result:{}}});
+    if(path==='/api/compositions')return route.fulfill({json:{compositions:[]}});
+    if(path===`/api/web/episodes/${ids.episode}/exports`){createEpisodeExportBodySchema.parse(route.request().postDataJSON());expect(route.request().headers().authorization).toBeTruthy();return route.fulfill({status:202,json:{job_id:ids.batch,status:'queued'}});}
+    if(path===`/api/web/exports/${ids.batch}`)return route.fulfill({json:{status:'completed',download_url:'https://downloads.example.test/comic.pdf?signature=test'}});
+    if(path.endsWith('/panels'))return route.fulfill({json:{panels:[panel]}});
+    if(path.endsWith('/frames')){if(method==='PUT')replacePanelFramesBodySchema.parse(route.request().postDataJSON());return route.fulfill({json:{frames:[frame]}});}
+    if(path.startsWith('/api/panels/')){if(method==='PUT'){if(path.endsWith('/entities'))replacePanelEntityAssignmentsBodySchema.parse(route.request().postDataJSON());else updatePanelBodySchema.parse(route.request().postDataJSON());}return route.fulfill({json:path.endsWith('/entities')?{entities:panel.entities}:panel});}
+    if(path.endsWith('/panels/order'))return route.fulfill({json:{panels:[panel]}});
+    if(path.endsWith('/generate')){regenerations++;return route.fulfill({json:{job_id:'job-1'}});}
+    if(/^\/api\/pages\/[^/]+$/u.test(path)){if(method==='PUT'){updatePageSettingsBodySchema.parse(route.request().postDataJSON());if(failSave)return route.fulfill({status:400,json:{error:{code:'VALIDATION_ERROR',message:'保存できません'}}});}return route.fulfill({json:pages()[0]});}
+    return route.fulfill({status:404,json:{error:{code:'NOT_FOUND',message:'not mocked: '+path}}});
+  });
+  await page.goto('/');
+  await expect(page.getByRole('heading',{name:/あなたの物語を、.*4ページの漫画に。/})).toBeVisible();
+  await expect(page.getByText('クレジット',{exact:true})).toHaveCount(0);
+  await page.screenshot({path:info.outputPath('orihime-start.png'),fullPage:true});
+  await page.getByRole('button',{name:'新規作成',exact:true}).click();
+  await page.getByRole('textbox',{name:'漫画4ページ分のストーリー'}).fill('春が放課後の教室で友人と出会う。');
+  await page.getByRole('button',{name:'次へ',exact:true}).click();
+  await page.getByRole('button',{name:'キャラを自動で作成する',exact:true}).click();
+  await expect(page.getByRole('button',{name:'次へ',exact:true})).toBeEnabled();
+  await page.getByRole('button',{name:'次へ',exact:true}).click();
+  await expect(page.getByRole('button',{name:'保存して再生成',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'次へ',exact:true}).click();
+  await page.getByRole('button',{name:'漫画を生成',exact:true}).click();
+  await expect(page.getByRole('button',{name:'漫画PDFを保存',exact:true})).toBeVisible();
+  await expect(page.locator('.ori-page-card')).toHaveCount(4);
+  await expect(page.getByRole('textbox',{name:'状況',exact:true})).toBeVisible();
+  failSave=true;await page.getByRole('textbox',{name:'状況',exact:true}).fill('廊下で友人を呼ぶ');
+  await page.getByRole('button',{name:'保存してカラーで再生成',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('保存できません');expect(regenerations).toBe(0);
+  failSave=false;await page.getByRole('button',{name:'保存してカラーで再生成',exact:true}).click();
+  await expect.poll(()=>regenerations).toBe(1);
+  await page.screenshot({path:info.outputPath('orihime-pages.png'),fullPage:true});
+  await page.getByRole('button',{name:'スマホ受取QRを表示',exact:true}).click();
+  await expect(page.getByAltText('漫画PDFを受け取るQRコード')).toBeVisible();
+  expect(calls.some(c=>c==='GET /api/works')).toBe(false);
+  page.on('dialog',d=>d.accept());await page.getByRole('button',{name:'終了',exact:true}).first().click();
+  await page.reload();await expect(page.getByRole('button',{name:'新規作成',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'新規作成',exact:true}).click();expect(bootstrap).toBe(2);
+  expect(errors).toEqual([]);
+});
+
+test('QRの受取画面はログイン不要でストアとPDFの両方を開く',async({page})=>{
+  let apiCalls=0;await page.route('**/api/**',async route=>{apiCalls++;await route.abort();});
+  await page.goto('/?receive=1#'+new URLSearchParams({url:'https://downloads.example.test/comic.pdf?signature=test'}).toString());
+  await expect(page.getByRole('heading',{name:'漫画を持ち帰ろう。'})).toBeVisible();
+  await page.evaluate(()=>{const opened:string[]=[];Object.assign(window,{__opened:opened});window.open=(url)=>{opened.push(String(url));return null;};document.addEventListener('click',event=>{const link=(event.target as Element).closest('a');if(link){opened.push(link.href);event.preventDefault();}},true);});
+  await page.getByLabel('Android',{exact:true}).check();
+  await page.getByRole('button',{name:'Lyraアプリをダウンロードして漫画を受け取る'}).click();
+  expect(await page.evaluate(()=>(window as unknown as {__opened:string[]}).__opened)).toEqual(['https://play.google.com/store/apps/details?id=com.lyra.mobile','https://downloads.example.test/comic.pdf?signature=test']);
+  expect(apiCalls).toBe(0);
+  await page.goto('/?receive=1#'+new URLSearchParams({url:'https://attacker.example.test/comic.pdf'}).toString());
+  await expect(page.getByRole('heading',{name:'受取リンクを確認できません'})).toBeVisible();
+});
+
+test('長い脚本を縮小してA4の裏面1面に全文配置する',async({page})=>{
+  await page.goto('/');
+  const script='放課後の教室で、春は友人を待っていた。友人が入ってくると二人は笑い合った。\n'.repeat(85);
+  const result=await page.evaluate(async({script,png})=>{
+    let captured:{text:string;font:number;overflow:boolean;sides:number}|null=null;
+    const observer=new MutationObserver(()=>{const frame=document.querySelector('iframe');if(frame?.contentWindow)frame.contentWindow.print=()=>{const doc=frame.contentDocument!;const text=doc.querySelector<HTMLElement>('.orihime-script-content')!;captured={text:text.textContent??'',font:parseFloat(text.style.fontSize),overflow:text.scrollHeight>text.clientHeight+1,sides:doc.querySelectorAll('.orihime-sheet').length};};});
+    observer.observe(document.body,{childList:true});
+    const mod=await import('/src/orihime/print.ts');
+    await mod.printOrihimeFourUp({title:'印刷確認',script,imageUrls:Array(4).fill(png)});
+    observer.disconnect();return captured;
+  },{script,png:'data:image/png;base64,'+pixel.toString('base64')});
+  expect(result).toMatchObject({text:script,overflow:false,sides:2});
+  expect(result!.font).toBeLessThan(10);
+});

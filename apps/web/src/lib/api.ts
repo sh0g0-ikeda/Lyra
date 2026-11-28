@@ -617,6 +617,35 @@ export class LyraApiClient {
     return this.request(`/api/entities/${entityId}/states${organizationQuery(organizationId)}`);
   }
 
+  public generateEntityStateReference(
+    entityId: string,
+    stateId: string,
+    organizationId?: string | null,
+  ): Promise<{ job_id: string; state_revision: string }> {
+    return this.request(
+      `/api/entities/${entityId}/states/${stateId}/generate-reference${organizationQuery(organizationId)}`,
+      { method: 'POST' },
+    );
+  }
+
+  public async exportEntityStateReferenceImage(entityId: string, stateId: string): Promise<BlobResponse> {
+    const response = await fetch(this.toUrl(`/api/web/entities/${entityId}/states/${stateId}/reference-image`), this.buildRequest({ method: 'GET' }));
+    if (!response.ok) throw await this.toApiError(response);
+    return { blob: await response.blob(), contentType: response.headers.get('Content-Type') };
+  }
+
+  public confirmEntityStateReference(
+    entityId: string,
+    stateId: string,
+    body: { candidate_token: string; expected_state_revision: string },
+    organizationId?: string | null,
+  ): Promise<{ entity_id: string; state_id: string; state_revision: string }> {
+    return this.request(
+      `/api/entities/${entityId}/states/${stateId}/reference/confirm${organizationQuery(organizationId)}`,
+      { method: 'POST', body },
+    );
+  }
+
   public saveNamedEntityState(
     entityId: string,
     stateId: string | null,
@@ -643,6 +672,10 @@ export class LyraApiClient {
 
   public getPages(episodeId: string, organizationId?: string | null): Promise<{ pages: PageRecord[] }> {
     return this.request(`/api/episodes/${episodeId}/pages${organizationQuery(organizationId)}`);
+  }
+
+  public getPage(pageId: string, organizationId?: string | null): Promise<PageRecord> {
+    return this.request(`/api/pages/${pageId}${organizationQuery(organizationId)}`);
   }
 
   public async getGenerationBatchCapabilities(organizationId?: string | null): Promise<GenerationBatchCapabilities | null> {
@@ -805,6 +838,10 @@ export class LyraApiClient {
 
   public getPanels(pageId: string, organizationId?: string | null): Promise<{ panels: PanelRecord[] }> {
     return this.request(`/api/pages/${pageId}/panels${organizationQuery(organizationId)}`);
+  }
+
+  public updatePanelStructure(pageId: string, body: Record<string, unknown>, organizationId?: string | null): Promise<{ panel_ids: string[]; created_panel_id: string | null; frames: PanelFrameRecord[] }> {
+    return this.request(`/api/pages/${pageId}/panel-structure${organizationQuery(organizationId)}`, { method: 'PUT', body });
   }
 
   public createPanel(pageId: string, body: Record<string, unknown>, organizationId?: string | null): Promise<PanelRecord> {

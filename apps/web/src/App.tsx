@@ -1,4 +1,5 @@
 import { isOlderEditorRevision, reconcileSavedEditorDraft } from './domain/editorDraftSave';
+import { OrihimeStudio } from './orihime/OrihimeStudio';
 import { MAX_NEW_EPISODE_PAGES, editableEpisodePageLimit } from '../../../packages/api-contract/src/episodePageLimits.js';
 import type { CharacterAppearanceSuggestion, CharacterAutofillResult } from '../../../packages/api-contract/src/characterAutofill.ts';
 import { humanAppearanceChoices } from '../../../packages/api-contract/src/characterAppearanceCatalog.ts';
@@ -2000,6 +2001,10 @@ export default function App() {
         onLogin={async () => undefined}
       />,
     );
+  }
+
+  if (import.meta.env.VITE_ORIHIME === 'true') {
+    return <OrihimeStudio key={authSessionKey} token={accessToken} sessionKey={authSessionKey} />;
   }
 
   return renderWithSplash(
