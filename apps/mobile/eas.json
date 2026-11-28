@@ -110,6 +110,18 @@
         "buildType": "apk"
       }
     },
+    "production-apk": {
+      "extends": "production",
+      "distribution": "internal",
+      "channel": "oneshot-apk-20261128",
+      "env": {
+        "EXPO_PUBLIC_APP_VARIANT": "default",
+        "EXPO_PUBLIC_MOBILE_SMOKE_TEST": "0"
+      },
+      "android": {
+        "buildType": "apk"
+      }
+    },
     "production": {
       "environment": "production",
       "channel": "production",

@@ -1667,6 +1667,12 @@ call, including nonempty outer sections. The manual result displays page count
 only; its legacy panel_count is the authored lower bound. Without page boundaries,
 Luna counts readable compositions rather than each action or dialogue turn (§6).
 
+Mobile one-shot creation follows Unified Spec §2: use the atomic bootstrap and
+scoped metadata APIs, guard unsaved drafts before writes, preserve retry request
+IDs, and open the new story directly. Flatten only the verified sole entry graph.
+Hydrate episode editors through the normal v2 GET; never seed from partial
+bootstrap data. Production-connected internal APKs use a separate update channel.
+
 Editor action placement follows Unified Spec §6: character autofill uses the
 ordinary portrait list, with actionable appearance suggestions in initially collapsed details.
 Unresolved diagnostic quotations stay internal; the released API returns an empty

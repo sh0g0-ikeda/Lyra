@@ -33,22 +33,37 @@ The primary user flows are:
 6. Generate a page image from the current saved inputs.
 7. Export selected pages as images, PDF, or ZIP.
 
-### Web work creation and mobile compatibility
+### Web and Mobile work creation and legacy compatibility
 
-Web offers separate series and one-shot creation actions. Both create a work and
-its first chapter and episode atomically, then open the story editor. The former
-library selection screen is replaced by the editor and the existing sidebar.
+Web and updated Mobile offer separate series and one-shot creation actions. Both
+create a work and its first chapter and episode atomically, then open the story
+editor. Web replaces its former library selection screen with the editor and
+existing sidebar. Mobile retains its library for choosing works, while successful
+creation selects the complete entry graph and opens the story step directly.
 One-shot chapters and episodes are hidden only while the saved entry IDs still
 identify the work's sole chapter and sole episode. Changes made by older clients
 that break this condition restore the ordinary hierarchy without blocking them.
 
-Creation uses additive, authenticated Web bootstrap and metadata endpoints and a
+Creation uses additive, authenticated bootstrap and metadata endpoints and a
 separate metadata table. Existing Work/Chapter/Episode APIs, response contracts,
-mobile behavior, ownership, credits and generation jobs remain unchanged. A
+released Mobile behavior, ownership, credits and generation jobs remain unchanged. A
 scoped request ID makes retries idempotent; different inputs with the same ID
 conflict. Partial creation must roll back. Verify legacy response contracts,
 authorization, concurrent retries, rollback and legacy child deletion against
 PostgreSQL, plus Web creation/navigation and unsaved-draft browser regressions.
+Mobile checks unsaved drafts before creating, reuses a scoped request ID after
+network failures, and ignores late completions after session, organization,
+permission or visibility changes. Do not seed a v2 episode editor query from the
+partial bootstrap response; hydrate it through the ordinary episode API so saved
+production notes remain intact. Flatten a Mobile one-shot only after its sole
+chapter and episode match the saved entry graph; preserve legacy hierarchy
+editing as the fallback and retain work-level rename/deletion.
+
+The production-connected internal Android APK profile inherits production
+environment settings but uses a separate update channel. It produces an APK with
+the existing application identity and remote version-code increment, without
+publishing store or production OTA updates. Do not use the suspended staging
+environment for this build.
 
 Migrations 056–058 preserve the original request scope even after organization
 deletion, and retain a request tombstone after work deletion. Enable the new API

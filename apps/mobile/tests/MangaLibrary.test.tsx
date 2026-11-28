@@ -14,6 +14,7 @@ let canCreate = true;
 let language: 'en' | 'ja' = 'ja';
 let selection = { ...defaultSelection, organizationId: 'org', workId: 'old-work' };
 const updateSelection = vi.fn<() => Promise<boolean>>();
+const onCreatedEpisode = vi.fn<() => Promise<boolean>>();
 const onResume = vi.fn();
 let root: ReactTestRenderer | undefined;
 const { resolveDirtyEditors } = vi.hoisted(() => ({ resolveDirtyEditors: vi.fn() }));
@@ -39,7 +40,7 @@ function context(works: WorkRecord[] = []): WorkspaceContextData {
   return { works, chapters: [], episodes: [], selectedWorkId: null, selectedChapterId: null, selectedEpisodeId: null, error: null, isLoadingWorks: false, isLoadingChapters: false, isLoadingEpisodes: false, hasMoreWorks: false, isFetchingMoreWorks: false, loadMoreWorks: vi.fn(), retry: vi.fn() };
 }
 async function render(value = context()): Promise<void> {
-  await act(async () => { root = create(<MangaLibrary context={value} onResume={onResume} resumeStep="story" loadingProgress={false} progressError={null} onRetryProgress={vi.fn()} />); });
+  await act(async () => { root = create(<MangaLibrary context={value} onCreatedEpisode={onCreatedEpisode} onResume={onResume} resumeStep="story" loadingProgress={false} progressError={null} onRetryProgress={vi.fn()} />); });
 }
 async function press(id: string): Promise<void> {
   await act(async () => { root?.root.findAll((node) => node.type === 'button' && node.props.testID === id)[0].props.onPress(); });
@@ -48,15 +49,21 @@ async function press(id: string): Promise<void> {
 // Spec §10 Mobile: one-tap creation reuses authorized hierarchy CRUD; browsing
 // never creates. Pending hierarchy is not empty and selection stays legible.
 describe('漫画一覧と既存階層の保持', () => {
-  beforeEach(() => { canCreate = true; language = 'ja'; selection = { ...defaultSelection, organizationId: 'org', workId: 'old-work' }; updateSelection.mockReset().mockResolvedValue(true); resolveDirtyEditors.mockReset().mockResolvedValue(true); onResume.mockReset(); });
+  beforeEach(() => { canCreate = true; language = 'ja'; selection = { ...defaultSelection, organizationId: 'org', workId: 'old-work' }; updateSelection.mockReset().mockResolvedValue(true); onCreatedEpisode.mockReset().mockResolvedValue(true); resolveDirtyEditors.mockReset().mockResolvedValue(true); onResume.mockReset(); });
   afterEach(async () => { await act(async () => { root?.unmount(); }); root = undefined; });
 
-  it.each([[], [work]])('空一覧と既存一覧の両方で作成CTAが既存階層UIを開く', async (item) => {
+  it.each([[], [work]])('空一覧と既存一覧の両方で読み切り作成CTAが既存階層UIを開く', async (item) => {
     await render(context(item === undefined ? [] : [item]));
-    await press('manga-create');
+    await press('manga-create-one-shot');
     expect(root?.root.findByType('hierarchy').props.visible).toBe(true);
-    expect(root?.root.findByType('hierarchy').props.initialAction).toBe('create-work');
+    expect(root?.root.findByType('hierarchy').props.initialAction).toBe('create-one-shot');
     expect(updateSelection).not.toHaveBeenCalled();
+  });
+
+  it('シリーズ作成CTAはseries bootstrap入口を開く', async () => {
+    await render();
+    await press('manga-create-series');
+    expect(root?.root.findByType('hierarchy').props.initialAction).toBe('create-series');
   });
 
   it('作品を選ぶと法人を変えず階層の古い子選択だけを解除する', async () => {
@@ -105,14 +112,15 @@ describe('漫画一覧と既存階層の保持', () => {
     await render(context(works));
 
     const expected = [
-      t(locale, 'navigation.createManga'),
+      t(locale, 'navigation.createOneShot'),
+      t(locale, 'navigation.createSeries'),
       'tutorial',
       t(locale, 'navigation.library'),
       t(locale, 'navigation.libraryHelp'),
       ...works.map((item) => item.title)
     ];
     const visibleOrder = root!.root.findByProps({ testID: 'manga-library' }).findAll((node) => (
-      (node.type === 'button' && node.props.testID === 'manga-create')
+      (node.type === 'button' && (node.props.testID === 'manga-create-one-shot' || node.props.testID === 'manga-create-series'))
       || node.type === 'tutorial'
       || (node.type === 'text' && typeof node.props.children === 'string' && expected.includes(node.props.children))
     )).map((node) => node.type === 'tutorial' ? 'tutorial' : node.type === 'button' ? node.props.label : node.props.children);
@@ -121,7 +129,7 @@ describe('漫画一覧と既存階層の保持', () => {
   });
 
   it('新規作成を閉じてから作品を開く場合に作成ポップアップを再表示しない', async () => {
-    await render(context([work])); await press('manga-create');
+    await render(context([work])); await press('manga-create-one-shot');
     await act(async () => { root?.root.findByType('hierarchy').props.onClose(); });
     await press('manga-work-work');
     expect(root?.root.findByType('hierarchy').props.visible).toBe(true);
@@ -161,7 +169,7 @@ describe('漫画一覧と既存階層の保持', () => {
   it('削除受付前にdirty確認し、受付後は選択中作品を再確認なしで解除する', async () => {
     const selected = { ...work, id: 'old-work' };
     await render({ ...context([selected]), selectedWorkId: selected.id });
-    await press('manga-create');
+    await press('manga-create-one-shot');
     const hierarchy = root!.root.findByType('hierarchy');
 
     await expect(hierarchy.props.onBeforeWorkDelete(selected.id)).resolves.toBe(true);
@@ -180,7 +188,7 @@ describe('漫画一覧と既存階層の保持', () => {
 
   it('別作品の削除受付では現在の選択を変更しない', async () => {
     await render(context([work]));
-    await press('manga-create');
+    await press('manga-create-one-shot');
     await act(async () => root!.root.findByType('hierarchy').props.onWorkDeletionAccepted({
       deletion_id: '11111111-1111-4111-8111-111111111111',
       work_id: 'other-work',
@@ -194,6 +202,14 @@ describe('漫画一覧と既存階層の保持', () => {
     await render(context([work]));
     expect(root?.root.findByType('work-deletions').props.organizationId).toBe('org');
     expect(root?.root.findByType('hierarchy').props.visible).toBe(false);
+  });
+
+  it('bootstrap後は返された話をMangaScreenへ引き渡す', async () => {
+    await render();
+    await press('manga-create-one-shot');
+    const hierarchy = root!.root.findByType('hierarchy');
+    await expect(hierarchy.props.onWorkBootstrapped('new-work', 'new-chapter', 'new-episode')).resolves.toBe(true);
+    expect(onCreatedEpisode).toHaveBeenCalledWith('new-work', 'new-chapter', 'new-episode');
   });
 
 });

@@ -191,14 +191,14 @@ export function useWorkspaceContextSelection(): WorkspaceContextData {
       );
       return;
     }
-    if (selectedWork !== null && chaptersQuery.isSuccess && selection.chapterId !== null && selectedChapter === null) {
+    if (selectedWork !== null && chaptersQuery.isSuccess && !chaptersQuery.isFetching && selection.chapterId !== null && selectedChapter === null) {
       void updateSelection(
         { chapterId: null, episodeId: null, pageId: null },
         { skipDirtyCheck: true }
       );
       return;
     }
-    if (selectedChapter !== null && episodesQuery.isSuccess && selection.episodeId !== null && selectedEpisode === null) {
+    if (selectedChapter !== null && episodesQuery.isSuccess && !episodesQuery.isFetching && selection.episodeId !== null && selectedEpisode === null) {
       void updateSelection(
         { episodeId: null, pageId: null },
         { skipDirtyCheck: true }
@@ -206,7 +206,9 @@ export function useWorkspaceContextSelection(): WorkspaceContextData {
     }
   }, [
     chaptersQuery.isSuccess,
+    chaptersQuery.isFetching,
     episodesQuery.isSuccess,
+    episodesQuery.isFetching,
     selectedChapter,
     selectedEpisode,
     selectedWork,
