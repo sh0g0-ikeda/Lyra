@@ -205,7 +205,8 @@ test('縦書き脚本全文と右開きの漫画4ページをA4両面に配置�
   expect(result!.positions[2].y).toBeGreaterThan(result!.positions[0].y);
   expect(result!.html).not.toContain('織姫001');
   await page.setViewportSize({width:1200,height:900});
-  await page.setContent(result!.html);
+  await page.setContent('<!doctype html>'+result!.html);
+  expect(await page.evaluate(()=>document.compatMode)).toBe('CSS1Compat');
   const pdf=await page.pdf({path:info.outputPath('orihime-print.pdf'),printBackground:true,preferCSSPageSize:true,displayHeaderFooter:false});
   expect(pdf.toString('latin1').match(/\/Type\s*\/Page\b/g)).toHaveLength(2);
   await page.locator('.orihime-back').screenshot({path:info.outputPath('orihime-print-back.png')});
