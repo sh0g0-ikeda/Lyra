@@ -187,7 +187,7 @@ test('QRの受取画面はログイン不要でAppleとAndroidそれぞれのス
 
 test('縦書き脚本全文と右開きの漫画4ページをA4両面に配置する',async({page},info)=>{
   await page.goto('/');
-  const body='○ミレイの家・屋根裏の物置部屋（夜）\n古い箒、空の瓶、積み上がった木箱。天窓から月の光。\nソウタ「……ミレイさん、ここ、上がっていいって言ってたよな」\nソウタ、木箱をひとつ開ける。中に、古びた布の人形。\nポポ「ひみつだよ、ひみつ」\nソウタ「しゃ、しゃべった……」\nミレイ、はしごから顔を出す。\nミレイ「ソウタくん？　ココア、冷めちゃう……」\n'.repeat(10);
+  const body='○ミレイの家・屋根裏の物置部屋（夜）\n古い箒、空の瓶、積み上がった木箱。天窓から月の光。\nソウタ「……ミレイさん、ここ、上がっていいって言ってたよな」\nソウタ、木箱をひとつ開ける。中に、古びた布の人形。\nポポ「ひみつだよ、ひみつ」\nソウタ「しゃ、しゃべった……」\nミレイ、はしごから顔を出す。\nミレイ「ソウタくん？　ココア、冷めちゃう……」\n'.repeat(40);
   const script='タイトル：屋根裏の、ひみつ\n'+body;
   const result=await page.evaluate(async({script,png})=>{
     let captured:{text:string;font:number;overflow:boolean;sides:number;writing:string;title:string;positions:Array<{x:number;y:number}>;html:string}|null=null;
@@ -209,4 +209,11 @@ test('縦書き脚本全文と右開きの漫画4ページをA4両面に配置�
   const pdf=await page.pdf({path:info.outputPath('orihime-print.pdf'),printBackground:true,preferCSSPageSize:true,displayHeaderFooter:false});
   expect(pdf.toString('latin1').match(/\/Type\s*\/Page\b/g)).toHaveLength(2);
   await page.locator('.orihime-back').screenshot({path:info.outputPath('orihime-print-back.png')});
+  const sampleHtml=await page.evaluate(async({script,png})=>{
+    const mod=await import('/src/orihime/print.ts');
+    return mod.createOrihimePrintHtml({title:'織姫001',script,imageUrls:Array(4).fill(png)});
+  },{script:'タイトル：屋根裏の、ひみつ\n'+body.slice(0,body.length/10),png:'data:image/png;base64,'+pixel.toString('base64')});
+  await page.setContent(sampleHtml);
+  await page.evaluate(()=>document.fonts.ready);
+  await page.locator('.orihime-back').screenshot({path:info.outputPath('orihime-print-sample-back.png')});
 });

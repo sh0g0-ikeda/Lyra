@@ -170,6 +170,20 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+      - name: Build Orihime without shared PDF receipt
+        env:
+          ORIHIME_PUBLIC_ORIGIN: https://df7vyg7vsoo4d.cloudfront.net
+          ORIHIME_QR_ENABLED: 'false'
+        run: npm --prefix apps/web run build:orihime
+
+      - name: Upload Orihime print-only frontend
+        uses: actions/upload-artifact@v4
+        with:
+          name: orihime-frontend-print-only-${{ github.sha }}
+          path: apps/web/dist-orihime/
+          retention-days: 3
+          if-no-files-found: error
+
       - name: Upload Orihime browser results
         if: always()
         uses: actions/upload-artifact@v4
