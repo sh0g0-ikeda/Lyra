@@ -39,7 +39,7 @@ export class OrihimePdfExporter {
 
   public constructor(options: OrihimePdfExporterOptions = {}) {
     this.storage = options.storage ?? (typeof sessionStorage === 'undefined' ? undefined : sessionStorage);
-    this.fetcher = options.fetch ?? fetch;
+    this.fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.maxPolls = positive(options.maxPolls, 900);
     this.pollMs = positive(options.pollMs, 1_000);

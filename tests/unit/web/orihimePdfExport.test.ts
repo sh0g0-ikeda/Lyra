@@ -8,6 +8,19 @@ const pageIds = [
 ];
 
 describe('OrihimePdfExporter', () => {
+  it('標準fetchをブラウザのグローバルオブジェクトに結び付けて呼び出す', async () => {
+    const originalFetch = globalThis.fetch;
+    const scripted = scriptedFetch([accepted('job-1'), completed()]);
+    globalThis.fetch = function(this: unknown, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+      if (this !== globalThis) throw new TypeError('Illegal invocation');
+      return scripted.fetch(input, init);
+    };
+    try {
+      const subject = new OrihimePdfExporter({ storage: new MemoryStorage(), sleep: async () => undefined, maxPolls: 3 });
+      await expect(subject.prepare(request())).resolves.toBe('job-1');
+    } finally { globalThis.fetch = originalFetch; }
+  });
+
   it('POST前に受付キーを保存し、再読込後は受付済みjobを再開する', async () => {
     const storage = new MemoryStorage();
     const firstFetch = scriptedFetch([
