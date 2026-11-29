@@ -24,7 +24,9 @@ export function parseOrihimeScreenplay(script: string): OrihimeScreenplay {
   let titleIndex = -1;
 
   if (firstContentIndex >= 0) {
-    const first = lines[firstContentIndex]!.trim();
+    const rawFirst = lines[firstContentIndex]!.trim();
+    const isMarkdownHeading = /^#{1,6}\s+/u.test(rawFirst);
+    const first = rawFirst.replace(/^#{1,6}\s+/u, '').replace(/^\*\*(.+)\*\*$/u, '$1').replace(/^\*\*(タイトル|題名|作品名)\*\*\s*[:：]/u, '$1：').trim();
     const heading = TITLE_HEADING.exec(first);
     if (heading?.[1] !== undefined) {
       title = heading[1].trim();
@@ -34,7 +36,7 @@ export function parseOrihimeScreenplay(script: string): OrihimeScreenplay {
       const isPlainTitle = first.length > 0
         && first.length <= MAX_TITLE_LENGTH
         && !isLikelyNarrativeOrSceneLine(first)
-        && (next === '' || AUTHOR_CREDIT.test(next) || lines[firstContentIndex + 1]?.trim() === '');
+        && (isMarkdownHeading || next === '' || AUTHOR_CREDIT.test(next) || lines[firstContentIndex + 1]?.trim() === '');
       if (isPlainTitle) {
         title = first;
         titleIndex = firstContentIndex;

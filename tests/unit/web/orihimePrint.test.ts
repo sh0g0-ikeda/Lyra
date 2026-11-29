@@ -16,6 +16,8 @@ describe('Orihime exhibition printing', () => {
     expect(parseOrihimeScreenplay('タイトル：星の旅\n\n地の文 <b>そのまま</b>\n台詞「&」')).toMatchObject({
       title: '星の旅', body: '\n地の文 <b>そのまま</b>\n台詞「&」',
     });
+    expect(parseOrihimeScreenplay('# 屋根裏の、ひみつ\n○屋根裏（夜）')).toMatchObject({title:'屋根裏の、ひみつ',body:'○屋根裏（夜）'});
+    expect(parseOrihimeScreenplay('**タイトル**：屋根裏の、ひみつ\n\n本文。')).toMatchObject({title:'屋根裏の、ひみつ',body:'\n本文。'});
   });
 
   it('地の文・役名・場面見出しを題名として補わない', () => {
@@ -28,10 +30,10 @@ describe('Orihime exhibition printing', () => {
     const html = createOrihimePrintHtml({ title: '織姫001', script: 'タイトル：本当の題名\n\n本文', imageUrls: images });
     expect(html).toContain('@page { size: A4 landscape; margin: 10mm; }');
     expect(html).toContain('data-page-number="1"');
-    expect(html).toContain('.orihime-front .page-1 { grid-column:2; grid-row:1; }');
-    expect(html).toContain('.orihime-front .page-2 { grid-column:1; grid-row:1; }');
-    expect(html).toContain('.orihime-front .page-3 { grid-column:2; grid-row:2; }');
-    expect(html).toContain('.orihime-front .page-4 { grid-column:1; grid-row:2; }');
+    expect(html).toContain('.orihime-front .page-1 { right:0; top:0; }');
+    expect(html).toContain('.orihime-front .page-2 { left:0; top:0; }');
+    expect(html).toContain('.orihime-front .page-3 { right:0; bottom:0; }');
+    expect(html).toContain('.orihime-front .page-4 { left:0; bottom:0; }');
     expect(html).toContain('writing-mode:vertical-rl');
     expect(html).toContain('orihime-script-band');
     expect(html).toContain('本当の題名');
