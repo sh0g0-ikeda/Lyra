@@ -20,7 +20,7 @@ test.beforeEach(async({context})=>{
 for(const entityType of ['character','nonhuman','object'] as const){
 test(`新規作成からキャラ修正と4ページ生成を完了し終了で履歴を消す（${entityType}）`,async({page},info)=>{
   const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
-  const calls:string[]=[];let extracted=false;let ready=false;let designed=false;let generated=false;let kind='character_references';let bootstrap=0;let failSave=false;let regenerations=0;
+  const calls:string[]=[];let extracted=false;let ready=false;let designed=false;let generated=false;let kind='character_references';let bootstrap=0;let failSave=false;let regenerations=0;let exportAdmissions=0;let exportPolls=0;
   const episode={id:ids.episode,chapter_id:ids.chapter,order:1,title:'織姫 001',version:1,updated_at:stamp,estimated_pages:4,story_full_draft:'',page_skeleton_generated:false};
   const entity={id:ids.entity,work_id:ids.work,entity_type:entityType,name:'春',free_description:'外見の説明',structured_fields:entityType==='nonhuman'?{base_form:'wolf',size:'human_scale'}:entityType==='object'?{category:'tool',material:'metal'}:{hair:{color:'brown'},first_impression:'bright_friendly',face_detail:{mouth_default:'closed'},clothing:{category:'school_uniform',impression:'neat'}},prompt_supplement:null,speech_profile:{},status:'ready',created_at:stamp,updated_at:stamp};
   const entityUpdates:Record<string,unknown>[]=[];let referenceConfirmations=0;
@@ -66,8 +66,8 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
     if(path.endsWith('/autofill-pages-from-story'))return route.fulfill({json:{job_id:'job-1'}});
     if(path==='/api/jobs/job-1')return route.fulfill({json:{id:'job-1',status:'completed',result:{}}});
     if(path==='/api/compositions')return route.fulfill({json:{compositions:[]}});
-    if(path===`/api/web/episodes/${ids.episode}/exports`){createEpisodeExportBodySchema.parse(route.request().postDataJSON());expect(route.request().headers().authorization).toBeTruthy();return route.fulfill({status:202,json:{job_id:ids.batch,status:'queued'}});}
-    if(path===`/api/web/exports/${ids.batch}`)return route.fulfill({json:{status:'completed',download_url:'https://downloads.example.test/comic.pdf?signature=test'}});
+    if(path===`/api/web/episodes/${ids.episode}/exports`){exportAdmissions++;createEpisodeExportBodySchema.parse(route.request().postDataJSON());expect(route.request().headers().authorization).toBeTruthy();expect(route.request().headers()['idempotency-key']).toBeTruthy();return route.fulfill({status:202,json:{job_id:ids.batch,status:'queued'}});}
+    if(path===`/api/web/exports/${ids.batch}`){exportPolls++;if(entityType==='character'&&exportPolls===1)return route.fulfill({status:503,json:{error:{code:'SERVICE_UNAVAILABLE',message:'temporary interruption'}}});return route.fulfill({json:{status:'completed',download_url:'https://downloads.example.test/comic.pdf?signature=test'}});}
     if(path.endsWith('/panels'))return route.fulfill({json:{panels:[panel,secondPanel]}});
     if(path.endsWith('/layout-template')){
       const body=applyPageLayoutTemplateBodySchema.parse(route.request().postDataJSON());expect(body.allow_panel_truncation).toBe(false);appliedTemplates.push(body.template_id);
@@ -173,8 +173,16 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   expect(layoutSaved).toBeLessThan(calls.indexOf(`POST /api/pages/${panel.page_id}/generate`));
   await page.screenshot({path:info.outputPath('orihime-pages.png'),fullPage:true});
   await page.getByRole('button',{name:'スマホ受取QRを表示',exact:true}).click();
+  if(entityType==='character'){
+    await expect(page.locator('.ori-delivery [role="alert"]')).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole('button',{name:'スマホ受取QRを表示',exact:true})).toBeVisible();
+    await page.getByRole('button',{name:'スマホ受取QRを表示',exact:true}).click();
+  }
   const qrImage=page.getByAltText('漫画PDFを受け取るQRコード');
   await expect(qrImage).toBeVisible();
+  expect(exportAdmissions).toBe(1);
+  expect(await page.evaluate(()=>Object.keys(sessionStorage).some(key=>key.startsWith('orihime.pdf-export.')))).toBe(true);
   expect((await qrImage.boundingBox())!.width).toBeGreaterThanOrEqual(440);
   expect(await qrImage.evaluate(element=>(element as HTMLImageElement).naturalWidth)).toBeGreaterThanOrEqual(600);
   const shortLink=buildReceiptLandingUrl('https://df7vyg7vsoo4d.cloudfront.net',receiptToken);
@@ -183,6 +191,7 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   await page.locator('.ori-receipt-qr').screenshot({path:info.outputPath('orihime-readable-qr.png')});
   expect(calls.some(c=>c==='GET /api/works')).toBe(false);
   page.on('dialog',d=>d.accept());await page.getByRole('button',{name:'終了',exact:true}).first().click();
+  expect(await page.evaluate(()=>Object.keys(sessionStorage).some(key=>key.startsWith('orihime.pdf-export.')))).toBe(false);
   await page.reload();await expect(page.getByRole('button',{name:'新規作成',exact:true})).toBeVisible();
   await page.getByRole('button',{name:'新規作成',exact:true}).click();expect(bootstrap).toBe(2);
   expect(errors).toEqual([]);
@@ -218,7 +227,7 @@ test('QRの受取画面はログイン不要でAppleとAndroidそれぞれのス
   await expect(page.getByRole('heading',{name:'受取リンクの有効期限が切れています'})).toBeVisible();
 });
 
-test('縦書き脚本全文と右開きの漫画4ページをA4両面に配置する',async({page},info)=>{
+test('縦書き脚本全文と右開きの漫画4ページをA4縦の両面に配置する',async({page},info)=>{
   await page.goto('/');
   const body='○ミレイの家・屋根裏の物置部屋（夜）\n古い箒、空の瓶、積み上がった木箱。天窓から月の光。\nソウタ「……ミレイさん、ここ、上がっていいって言ってたよな」\nソウタ、木箱をひとつ開ける。中に、古びた布の人形。\nポポ「ひみつだよ、ひみつ」\nソウタ「しゃ、しゃべった……」\nミレイ、はしごから顔を出す。\nミレイ「ソウタくん？　ココア、冷めちゃう……」\n'.repeat(40);
   const script='タイトル：屋根裏の、ひみつ\n'+body;
@@ -236,6 +245,7 @@ test('縦書き脚本全文と右開きの漫画4ページをA4両面に配置�
   expect(result!.positions[2].x).toBeGreaterThan(result!.positions[3].x);
   expect(result!.positions[0].y).toBe(result!.positions[1].y);
   expect(result!.positions[2].y).toBeGreaterThan(result!.positions[0].y);
+  expect(result!.html).toContain('@page { size: A4 portrait;');
   expect(result!.html).not.toContain('織姫001');
   const printPage=await page.context().newPage();
   await printPage.setViewportSize({width:1200,height:900});
@@ -244,6 +254,14 @@ test('縦書き脚本全文と右開きの漫画4ページをA4両面に配置�
   const pdf=await printPage.pdf({path:info.outputPath('orihime-print.pdf'),printBackground:true,preferCSSPageSize:true,displayHeaderFooter:false});
   if(pdf.toString('latin1').match(/\/Type\s*\/Page\b/g)?.length!==2)console.info('ORI_PRINT_DIMENSIONS',await printPage.evaluate(()=>[document.documentElement,document.body,...document.querySelectorAll('main,.orihime-sheet')].map(element=>{const rect=element.getBoundingClientRect(),style=getComputedStyle(element);return{tag:element.tagName,class:element.className,height:rect.height,width:rect.width,bottom:rect.bottom,scrollHeight:element.scrollHeight,minHeight:style.minHeight,overflow:style.overflow,breakBefore:style.breakBefore,breakAfter:style.breakAfter};})));
   expect(pdf.toString('latin1').match(/\/Type\s*\/Page\b/g)).toHaveLength(2);
+  const pdfInfo=execFileSync('pdfinfo',[info.outputPath('orihime-print.pdf')],{encoding:'utf8'});
+  const pdfSize=pdfInfo.match(/Page size:\s+([\d.]+) x ([\d.]+) pts/u);
+  expect(pdfSize).not.toBeNull();
+  expect(Math.abs(Number(pdfSize![1])-595.28)).toBeLessThan(2);
+  expect(Math.abs(Number(pdfSize![2])-841.89)).toBeLessThan(2);
+  const cells=await printPage.locator('.orihime-front figure').evaluateAll(figures=>figures.map(figure=>({width:figure.getBoundingClientRect().width,height:figure.getBoundingClientRect().height})));
+  for(const cell of cells)expect(cell.height).toBeGreaterThan(cell.width);
+  await printPage.locator('.orihime-front').screenshot({path:info.outputPath('orihime-print-front-portrait.png')});
   const extracted=execFileSync('pdftotext',['-enc','UTF-8',info.outputPath('orihime-print.pdf'),'-'],{encoding:'utf8'});
   const counts=(value:string):Map<string,number>=>{const result=new Map<string,number>();for(const character of value.replace(/\s+/gu,''))result.set(character,(result.get(character)??0)+1);return result;};
   const expectedCounts=counts(body+'屋根裏の、ひみつ'),actualCounts=counts(extracted);

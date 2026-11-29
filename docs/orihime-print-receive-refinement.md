@@ -8,7 +8,7 @@ Spec basis: Unified Spec §§2–5 (product, architecture, authentication, image
 
 ## Print design
 
-- Manga front is A4, with page 1 upper right, 2 upper left, 3 lower right, 4 lower left. Preserve portrait image proportions.
+- The physical sheet is A4 portrait on both sides. Manga front uses four portrait cells, with page 1 upper right, 2 upper left, 3 lower right, 4 lower left. Preserve portrait image proportions and maximize the image within each cell.
 - Screenplay back uses Japanese vertical writing, a large title at the right, a vertical divider, and two horizontal bands of right-to-left columns like the supplied reference. Fit all authored text into the one back side by reducing font size, never silently clipping it.
 - Derive the visible title from a manuscript title heading/first title line, never the internal numbered session name. Do not invent or rewrite a title or screenplay with a model. Avoid duplicating an extracted title in the body; omit a standalone author credit when recognized. Preserve all narrative text and dialogue.
 - Escape authored HTML and retain existing safe image URL checks. Wait for images and fonts before measuring/printing.

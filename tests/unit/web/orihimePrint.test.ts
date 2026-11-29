@@ -26,9 +26,11 @@ describe('Orihime exhibition printing', () => {
     expect(parseOrihimeScreenplay('太郎：\n「行こう」').title).toBe('');
   });
 
-  it('表面を右開きの順序で配置し、裏面を縦書き二段構成にする', () => {
+  it('A4縦の表面を縦長4枠の右開きで配置し、裏面を縦書き二段構成にする', () => {
     const html = createOrihimePrintHtml({ title: '織姫001', script: 'タイトル：本当の題名\n\n本文', imageUrls: images });
-    expect(html).toContain('@page { size: A4 landscape; margin: 10mm; }');
+    expect(html).toContain('@page { size: A4 portrait; margin: 10mm; }');
+    expect(html).toContain('width:190mm; height:276mm;');
+    expect(html).toContain('width:93mm; height:136mm;');
     expect(html).toContain('data-page-number="1"');
     expect(html).toContain('.orihime-front .page-1 { right:0; top:0; }');
     expect(html).toContain('.orihime-front .page-2 { left:0; top:0; }');
