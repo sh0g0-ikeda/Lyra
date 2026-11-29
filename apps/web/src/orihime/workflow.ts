@@ -3,14 +3,15 @@ import { LyraApiClient } from '../lib/api.js';
 import type { EpisodeRecord, GenerationJobRecord, PageRecord } from '../types/api.js';
 
 export interface OrihimeSession { workId: string; chapterId: string; episodeId: string; title: string; }
-export interface OrihimeWorkflowOptions { signal?: AbortSignal; onProgress?: (message: string) => void; storage?: Storage; }
+type WorkflowStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+export interface OrihimeWorkflowOptions { signal?: AbortSignal; onProgress?: (message: string) => void; storage?: WorkflowStorage; }
 const SESSION_KEY = 'orihime.active-session'; const COUNTER_KEY = 'orihime.title-counter'; const CREATE_KEY = 'orihime.create-request-id';
 const BATCH_KEY = 'orihime.batch.'; const PAGE_STAGE_KEY = 'orihime.pages.'; const MAX_POLLS = 900; const POLL_MS = 1_000;
 class TerminalJobError extends Error {}
 
 /** Orchestrates public API contracts only; it neither calls providers nor stores credentials. */
 export class OrihimeWorkflow {
-  private readonly storage: Storage | undefined;
+  private readonly storage: WorkflowStorage | undefined;
   private readonly api: LyraApiClient;
   private readonly options: OrihimeWorkflowOptions;
   private visit = 0;

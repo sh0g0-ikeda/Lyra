@@ -110,6 +110,10 @@ jobs:
       - name: Run browser smoke tests
         run: npm --prefix apps/web run e2e
 
+      - name: Run Orihime browser workflow
+        working-directory: apps/web
+        run: npx playwright test --config playwright.orihime.config.ts
+
       - name: Upload story page estimate visual checks
         if: always()
         uses: actions/upload-artifact@v4
