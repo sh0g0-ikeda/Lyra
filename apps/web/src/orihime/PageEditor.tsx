@@ -38,8 +38,6 @@ export function PageEditor(props: Props): React.JSX.Element {
   const [frames, setFrames] = useState<PanelFrameRecord[]>([]);
   const [selectedPanelId, setSelectedPanelId] = useState('');
   const [pendingTemplateId, setPendingTemplateId] = useState<string | null>(null);
-  const [dialogueMode, setDialogueMode] = useState<PageRecord['dialogue_mode']>(props.page.dialogue_mode);
-  const [dialogueToggle, setDialogueToggle] = useState(props.page.page_dialogue_toggle);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -65,8 +63,6 @@ export function PageEditor(props: Props): React.JSX.Element {
         setFrames([...nextFrames.frames].sort((left, right) => left.reading_order - right.reading_order));
         setSelectedPanelId((current) => sorted.some((panel) => panel.id === current) ? current : (sorted[0]?.id ?? ''));
         setPendingTemplateId(null);
-        setDialogueMode(props.page.dialogue_mode);
-        setDialogueToggle(props.page.page_dialogue_toggle);
         setStates(Object.fromEntries(nextStates));
         setCompositions(nextCompositions.compositions);
       } catch (cause: unknown) {
@@ -94,7 +90,7 @@ export function PageEditor(props: Props): React.JSX.Element {
     try {
       if (pendingTemplateId !== null && pendingTemplate === undefined) throw new Error('現在のコマ数に対応するコマ割りを選択してください。');
       if (props.page.status === 'confirmed') await props.api.reopenPage(props.page.id, props.organizationId);
-      await props.api.updatePage(props.page.id, { dialogue_mode: dialogueMode, page_dialogue_toggle: dialogueToggle }, props.organizationId);
+      await props.api.updatePage(props.page.id, { dialogue_mode: props.page.dialogue_mode, page_dialogue_toggle: props.page.page_dialogue_toggle }, props.organizationId);
       const ordered = [...panels].sort((left, right) => left.order - right.order);
       await props.api.reorderPanels(props.page.id, ordered.map((panel) => panel.id), props.organizationId);
       for (const panel of ordered) {
@@ -139,13 +135,6 @@ export function PageEditor(props: Props): React.JSX.Element {
         </div>
         {pendingTemplate !== undefined && <p className="ori-layout-pending" role="status">選択中：{pendingTemplate.label}（未保存）</p>}
       </section>
-      <details className="ori-page-dialogue-options">
-        <summary>ページ全体のセリフ設定</summary>
-        <div className="ori-page-fields-grid">
-          <label><span>セリフの表示方法</span><Select label="セリフの表示方法" value={dialogueMode} values={['image_baked', 'balloon_only', 'mixed']} labels={['画像に含める', '吹き出しのみ', '混在']} onChange={(value) => setDialogueMode(value as PageRecord['dialogue_mode'])} /></label>
-          <label className="ori-checkbox-label"><input type="checkbox" checked={dialogueToggle} onChange={(event) => setDialogueToggle(event.target.checked)} /> ページ全体にセリフを表示する</label>
-        </div>
-      </details>
       <section className="ori-panel-selection" aria-label="コマの選択">
         <h3>コマを選ぶ</h3>
         <div className="ori-panel-tabs">{panels.map((panel) => <button key={panel.id} type="button" onClick={() => setSelectedPanelId(panel.id)} aria-pressed={selectedPanelId === panel.id}>{panel.order}コマ目</button>)}</div>
@@ -155,7 +144,7 @@ export function PageEditor(props: Props): React.JSX.Element {
         <PanelForm panel={selected} entities={props.entities} states={states} compositions={compositions} disabled={disabled} onChange={updateSelected} />
       </section> : <p>コマがありません。</p>}
     </fieldset>
-    <button className="ori-primary" type="button" disabled={disabled || panels.length === 0 || !hasLayout} onClick={() => void saveAndRegenerate()}>保存してカラーで再生成</button>
+    <div className="ori-page-editor-actions"><button className="ori-primary" type="button" disabled={disabled || panels.length === 0 || !hasLayout} onClick={() => void saveAndRegenerate()}>保存してカラーで再生成</button></div>
   </section>;
 }
 

@@ -45,3 +45,4 @@
   .orihime .ori-dialogue-card { padding: 16px; }
 }
 
+.ori-page-editor-actions { display:flex; justify-content:flex-end; margin-top:24px; }

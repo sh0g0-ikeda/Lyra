@@ -3,3 +3,15 @@
 @media(max-width:760px){.ori-header{padding:0 20px;height:72px;gap:12px}.ori-event{display:none}.ori-wordmark{font-size:24px}.ori-wordmark span{font-size:18px}.ori-steps{padding:18px 12px 0;gap:0;overflow:auto}.ori-steps button{padding:8px;font-size:12px;white-space:nowrap;gap:5px}.ori-main{padding:30px 20px 48px}.orihime h1{font-size:26px}.ori-start{padding-left:24px;margin-top:16px}.ori-start h1{font-size:34px}.ori-heading{align-items:flex-start;flex-direction:column}.ori-character-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.ori-character-picture{height:260px}.ori-card-select strong{font-size:16px}.ori-card-select span{display:none}.ori-page-grid{gap:12px}.ori-footer{padding:20px;flex-direction:column}.ori-progress{padding:12px;font-size:14px}.ori-progress small{margin-left:0}.orihime .form-grid,.ori-form-grid{grid-template-columns:1fr}}
 @media print{.ori-header,.ori-steps,.ori-footer,.ori-bottom{display:none}}
 .orihime-character-appearance-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.orihime-page-editor>fieldset{display:grid;gap:12px}.orihime-panel-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.orihime-panel-form>h3{grid-column:1/-1}.orihime-panel-form>div{grid-column:1/-1;display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:12px;background:#eff5f4}.orihime-panel-form>div select{max-width:200px}.ori-receive .ori-primary{display:block;width:100%;margin-top:24px}@media(max-width:760px){.orihime-character-appearance-fields,.orihime-panel-form{grid-template-columns:1fr}}
+.ori-receipt-qr { display:flex; gap:24px; align-items:center; margin-top:24px; flex-wrap:wrap; }
+.ori-receipt-qr img { width:280px; height:280px; max-width:100%; }
+.ori-receive .ori-receive-lead { font-size:25px; line-height:1.65; font-weight:700; margin:28px 0 18px; }
+.ori-store-buttons { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin:32px 0 24px; }
+.orihime .ori-store-button { display:flex; align-items:center; justify-content:center; gap:16px; padding:24px 16px; border:2px solid var(--ori-ink); text-align:left; }
+.ori-store-button strong,.ori-store-button small { display:block; }
+.ori-store-button strong { font-size:18px; }
+.ori-store-button small { font-size:12px; font-weight:400; margin-top:4px; }
+.ori-store-button:hover { background:var(--ori-wash); }
+.ori-receive-status { border-left:4px solid var(--ori-accent); padding:16px; background:var(--ori-wash); }
+.ori-receive-note { font-size:13px; color:#526b72; margin-top:28px; }
+@media(max-width:480px){.ori-store-buttons{grid-template-columns:1fr}.ori-receive{padding-top:36px}}

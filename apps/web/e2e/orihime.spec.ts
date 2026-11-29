@@ -107,7 +107,8 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   await expect(page.getByRole('button',{name:'次へ',exact:true})).toBeEnabled();
   await page.getByRole('button',{name:'次へ',exact:true}).click();
   await page.getByRole('button',{name:'漫画を生成',exact:true}).click();
-  await expect(page.getByRole('button',{name:'漫画PDFを保存',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'A4両面を印刷',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'漫画PDFを保存',exact:true})).toHaveCount(0);
   await expect(page.locator('.ori-page-card')).toHaveCount(4);
   await expect(page.getByRole('textbox',{name:'状況',exact:true})).toBeVisible();
   const pageStrip=page.getByRole('region',{name:'漫画ページ一覧（右から左）'});
@@ -135,6 +136,13 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   expect(appliedTemplates).toHaveLength(0);
   await expect(page.getByRole('textbox',{name:'状況',exact:true})).toHaveValue('廊下で友人を呼ぶ');
   await expect(page.getByRole('checkbox',{name:/コマ内に.*含める/})).toHaveCount(0);
+  await expect(page.getByText('ページ全体のセリフ設定',{exact:true})).toHaveCount(0);
+  await expect(page.getByLabel('セリフの表示方法',{exact:true})).toHaveCount(0);
+  await expect(page.getByRole('checkbox',{name:'ページ全体にセリフを表示する'})).toHaveCount(0);
+  const regenerationButton=page.getByRole('button',{name:'保存してカラーで再生成',exact:true});
+  const actionsBounds=await page.locator('.ori-page-editor-actions').boundingBox();
+  const regenerationBounds=await regenerationButton.boundingBox();
+  expect(regenerationBounds!.x+regenerationBounds!.width).toBeCloseTo(actionsBounds!.x+actionsBounds!.width,0);
   await expect(page.getByText('コマ枠の配置を調整する',{exact:true})).toHaveCount(0);
   const assignments=page.getByRole('heading',{name:'キャラ割り当て',exact:true});
   const dialogue=page.getByRole('heading',{name:'セリフ',exact:true});
@@ -162,30 +170,43 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
 });
 }
 
-test('QRの受取画面はログイン不要でストアとPDFの両方を開く',async({page})=>{
+test('QRの受取画面はログイン不要でAppleとAndroidそれぞれのストアとPDFの両方を開く',async({page},info)=>{
   let apiCalls=0;await page.route('**/api/**',async route=>{apiCalls++;await route.abort();});
   await page.goto('/?receive=1#'+new URLSearchParams({url:'https://downloads.example.test/comic.pdf?signature=test'}).toString());
-  await expect(page.getByRole('heading',{name:'漫画を持ち帰ろう。'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'作った漫画を、スマホへ。'})).toBeVisible();
   await page.evaluate(()=>{const opened:string[]=[];Object.assign(window,{__opened:opened});window.open=(url)=>{opened.push(String(url));return null;};document.addEventListener('click',event=>{const link=(event.target as Element).closest('a');if(link){opened.push(link.href);event.preventDefault();}},true);});
-  await page.getByLabel('Android',{exact:true}).check();
-  await page.getByRole('button',{name:'Lyraアプリをダウンロードして漫画を受け取る'}).click();
-  expect(await page.evaluate(()=>(window as unknown as {__opened:string[]}).__opened)).toEqual(['https://play.google.com/store/apps/details?id=com.lyra.mobile','https://downloads.example.test/comic.pdf?signature=test']);
+  await page.getByRole('button',{name:'Apple：ストアを開いて漫画PDFをダウンロード',exact:true}).click();
+  await page.getByRole('button',{name:'Android：ストアを開いて漫画PDFをダウンロード',exact:true}).click();
+  expect(await page.evaluate(()=>(window as unknown as {__opened:string[]}).__opened)).toEqual(['https://apps.apple.com/jp/app/lyra-mobile/id6797564060','https://downloads.example.test/comic.pdf?signature=test','https://play.google.com/store/apps/details?id=com.lyra.mobile','https://downloads.example.test/comic.pdf?signature=test']);
+  await expect(page.getByRole('button',{name:'漫画PDFをもう一度保存',exact:true})).toHaveCount(0);
+  await page.screenshot({path:info.outputPath('orihime-receive.png'),fullPage:true});
   expect(apiCalls).toBe(0);
   await page.goto('/?receive=1#'+new URLSearchParams({url:'https://attacker.example.test/comic.pdf'}).toString());
   await expect(page.getByRole('heading',{name:'受取リンクを確認できません'})).toBeVisible();
 });
 
-test('長い脚本を縮小してA4の裏面1面に全文配置する',async({page})=>{
+test('縦書き脚本全文と右開きの漫画4ページをA4両面に配置する',async({page},info)=>{
   await page.goto('/');
-  const script='放課後の教室で、春は友人を待っていた。友人が入ってくると二人は笑い合った。\n'.repeat(85);
+  const body='○ミレイの家・屋根裏の物置部屋（夜）\n古い箒、空の瓶、積み上がった木箱。天窓から月の光。\nソウタ「……ミレイさん、ここ、上がっていいって言ってたよな」\nソウタ、木箱をひとつ開ける。中に、古びた布の人形。\nポポ「ひみつだよ、ひみつ」\nソウタ「しゃ、しゃべった……」\nミレイ、はしごから顔を出す。\nミレイ「ソウタくん？　ココア、冷めちゃう……」\n'.repeat(10);
+  const script='タイトル：屋根裏の、ひみつ\n'+body;
   const result=await page.evaluate(async({script,png})=>{
-    let captured:{text:string;font:number;overflow:boolean;sides:number}|null=null;
-    const observer=new MutationObserver(()=>{const frame=document.querySelector('iframe');if(frame?.contentWindow)frame.contentWindow.print=()=>{const doc=frame.contentDocument!;const text=doc.querySelector<HTMLElement>('.orihime-script-content')!;captured={text:text.textContent??'',font:parseFloat(text.style.fontSize),overflow:text.scrollHeight>text.clientHeight+1,sides:doc.querySelectorAll('.orihime-sheet').length};};});
+    let captured:{text:string;font:number;overflow:boolean;sides:number;writing:string;title:string;positions:Array<{x:number;y:number}>;html:string}|null=null;
+    const observer=new MutationObserver(()=>{const frame=document.querySelector('iframe');if(frame?.contentWindow)frame.contentWindow.print=()=>{const doc=frame.contentDocument!;const bands=Array.from(doc.querySelectorAll<HTMLElement>('.orihime-script-band'));captured={text:bands.map(band=>band.textContent??'').join(''),font:parseFloat(bands[0].style.fontSize),overflow:bands.some(band=>band.scrollHeight>band.clientHeight||band.scrollWidth>band.clientWidth),sides:doc.querySelectorAll('.orihime-sheet').length,writing:frame.contentWindow!.getComputedStyle(bands[0]).writingMode,title:doc.querySelector('.orihime-title-column')?.textContent??'',positions:Array.from(doc.querySelectorAll('figure')).map(figure=>({x:figure.getBoundingClientRect().x,y:figure.getBoundingClientRect().y})),html:doc.documentElement.outerHTML};};});
     observer.observe(document.body,{childList:true});
     const mod=await import('/src/orihime/print.ts');
-    await mod.printOrihimeFourUp({title:'印刷確認',script,imageUrls:Array(4).fill(png)});
+    await mod.printOrihimeFourUp({title:'織姫001',script,imageUrls:Array(4).fill(png)});
     observer.disconnect();return captured;
   },{script,png:'data:image/png;base64,'+pixel.toString('base64')});
-  expect(result).toMatchObject({text:script,overflow:false,sides:2});
+  expect(result).toMatchObject({text:body,overflow:false,sides:2,writing:'vertical-rl',title:'屋根裏の、ひみつ'});
   expect(result!.font).toBeLessThan(10);
+  expect(result!.positions[0].x).toBeGreaterThan(result!.positions[1].x);
+  expect(result!.positions[2].x).toBeGreaterThan(result!.positions[3].x);
+  expect(result!.positions[0].y).toBe(result!.positions[1].y);
+  expect(result!.positions[2].y).toBeGreaterThan(result!.positions[0].y);
+  expect(result!.html).not.toContain('織姫001');
+  await page.setViewportSize({width:1200,height:900});
+  await page.setContent(result!.html);
+  const pdf=await page.pdf({path:info.outputPath('orihime-print.pdf'),printBackground:true,preferCSSPageSize:true,displayHeaderFooter:false});
+  expect(pdf.toString('latin1').match(/\/Type\s*\/Page\b/g)).toHaveLength(2);
+  await page.locator('.orihime-back').screenshot({path:info.outputPath('orihime-print-back.png')});
 });

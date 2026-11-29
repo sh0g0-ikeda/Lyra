@@ -11,7 +11,7 @@ const env = {
   ...process.env,
   VITE_ORIHIME: 'true',
   VITE_DEV_AUTH_BYPASS: 'false',
-  VITE_ORIHIME_QR_ENABLED: process.env.ORIHIME_QR_ENABLED ?? 'false',
+  VITE_ORIHIME_QR_ENABLED: process.env.ORIHIME_QR_ENABLED ?? 'true',
   VITE_API_BASE_URL: process.env.ORIHIME_API_BASE_URL ?? '',
   VITE_COGNITO_DOMAIN: 'https://ap-northeast-1wizlzlgmm.auth.ap-northeast-1.amazoncognito.com',
   VITE_COGNITO_CLIENT_ID: '6b2h941o888u2l7ejhv5jog94',
