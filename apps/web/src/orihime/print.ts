@@ -40,6 +40,9 @@ export async function printOrihimeFourUp(input: OrihimePrintInput): Promise<void
     await waitForImages(frameDocument);
     await waitForFonts(frameDocument);
     fitScriptToOnePage(frameDocument);
+    // Contain vertical-text paint overflow only after every title/body box fits.
+    // Chromium otherwise reserves an additional blank print page for that paint.
+    for (const sheet of frameDocument.querySelectorAll<HTMLElement>('.orihime-sheet')) sheet.style.overflow = 'hidden';
     await new Promise<void>((resolve) => frameWindow.requestAnimationFrame(() => resolve()));
     frameWindow.focus(); frameWindow.print();
   } finally {
