@@ -5,7 +5,9 @@ import { buildReceiptLandingUrl, createShortReceipt, parseReceiptLocation, Recei
 const token = 'a'.repeat(22);
 const jobId = '55555555-5555-4555-8555-555555555555';
 const expires = '2099-01-01T00:00:00.000Z';
-afterEach(() => vi.unstubAllGlobals());
+const originalFetch = globalThis.fetch;
+const stubFetch = (fetcher: unknown) => { globalThis.fetch = fetcher as typeof fetch; };
+afterEach(() => { globalThis.fetch = originalFetch; });
 
 describe('Orihime short receipt', () => {
   it('QRには100文字未満の受取番号だけを入れ、署名URLや認証情報を含めない', () => {
@@ -35,13 +37,13 @@ describe('Orihime short receipt', () => {
       expect(headers.get('x-amz-content-sha256')).toBe(createHash('sha256').update(String(request.body)).digest('hex'));
       return new Response(JSON.stringify({ receipt_token: token, expires_at: expires }), { status: 201 });
     });
-    vi.stubGlobal('fetch', fetcher);
+    stubFetch(fetcher);
     await expect(createShortReceipt('operator-token', jobId)).resolves.toEqual({ receipt_token: token, expires_at: expires });
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
   it('スマホの受取では展示アカウントの認証情報を送らない', async () => {
-    vi.stubGlobal('fetch', vi.fn(async (path: string, request: RequestInit) => {
+    stubFetch(vi.fn(async (path: string, request: RequestInit) => {
       expect(path).toBe('/orihime-receipts/resolve');
       expect(JSON.parse(String(request.body))).toEqual({ receipt_token: token });
       const headers = new Headers(request.headers);
@@ -53,9 +55,9 @@ describe('Orihime short receipt', () => {
   });
 
   it('期限切れや不正な応答を安全な受取エラーにする', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 410 })));
+    stubFetch(vi.fn(async () => new Response('{}', { status: 410 })));
     await expect(resolveShortReceipt(token)).rejects.toMatchObject({ kind: 'expired' });
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ download_url: 42, expires_at: expires }))));
+    stubFetch(vi.fn(async () => new Response(JSON.stringify({ download_url: 42, expires_at: expires }))));
     await expect(resolveShortReceipt(token)).rejects.toMatchObject({ kind: 'invalid' });
   });
 });
