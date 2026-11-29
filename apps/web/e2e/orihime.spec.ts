@@ -4,14 +4,20 @@ import {updatePanelBodySchema} from '../../../src/lib/validators/panel.schema';
 import {replacePanelFramesBodySchema} from '../../../src/lib/validators/panelFrame.schema';
 import {replacePanelEntityAssignmentsBodySchema} from '../../../src/lib/validators/panelEntityAssignment.schema';
 import {createEpisodeExportBodySchema} from '../../../src/lib/validators/episodeExport.schema';
+import {updateEntityBodySchema,parseStructuredFields,confirmEntityReferenceBodySchema} from '../../../src/lib/validators/entity.schema';
 const stamp='2026-11-29T00:00:00.000Z';
 const ids={work:'11111111-1111-4111-8111-111111111111',chapter:'22222222-2222-4222-8222-222222222222',episode:'33333333-3333-4333-8333-333333333333',entity:'44444444-4444-4444-8444-444444444444',batch:'55555555-5555-4555-8555-555555555555'};
 const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7ZkAAAAASUVORK5CYII=','base64');
-test('新規作成から4ページ生成まで進み終了すると過去の作品へ戻らない',async({page},info)=>{
+test.beforeEach(async({context})=>{
+  await context.route('**/*',route=>{const url=new URL(route.request().url());return url.hostname==='127.0.0.1'||url.hostname==='localhost'?route.continue():route.abort();});
+});
+for(const entityType of ['character','nonhuman','object'] as const){
+test(`新規作成からキャラ修正と4ページ生成を完了し終了で履歴を消す（${entityType}）`,async({page},info)=>{
   const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
   const calls:string[]=[];let extracted=false;let ready=false;let designed=false;let generated=false;let kind='character_references';let bootstrap=0;let failSave=false;let regenerations=0;
   const episode={id:ids.episode,chapter_id:ids.chapter,order:1,title:'織姫 001',version:1,updated_at:stamp,estimated_pages:4,story_full_draft:'',page_skeleton_generated:false};
-  const entity={id:ids.entity,work_id:ids.work,entity_type:'character',name:'春',free_description:'黒髪の学生',structured_fields:{},prompt_supplement:null,speech_profile:{},status:'ready',created_at:stamp,updated_at:stamp};
+  const entity={id:ids.entity,work_id:ids.work,entity_type:entityType,name:'春',free_description:'外見の説明',structured_fields:entityType==='nonhuman'?{base_form:'wolf',size:'human_scale'}:entityType==='object'?{category:'tool',material:'metal'}:{hair:{color:'brown'}},prompt_supplement:null,speech_profile:{},status:'ready',created_at:stamp,updated_at:stamp};
+  const entityUpdates:Record<string,unknown>[]=[];let referenceConfirmations=0;
   const pages=()=>Array.from({length:4},(_,i)=>({id:`66666666-6666-4666-8666-66666666666${i}`,episode_id:ids.episode,page_number:i+1,layout_config:{},story_source_scene_ids:[],story_page_purpose:null,story_continuity_note:null,dialogue_mode:'image_baked',page_dialogue_toggle:true,generation_mode:'standard',generated_image:generated?{generated_at:stamp,generation_mode:'standard'}:null,status:generated?'generated':'draft',panel_count:1,frame_count:1,balloon_count:0,created_at:stamp,updated_at:stamp}));
   const batch=(status='quoted')=>({batch_id:ids.batch,work_id:ids.work,kind,episode_id:kind==='pages'?ids.episode:null,status,selection:'missing_only',render_style:'color',image_model:'gpt-image-2.5-sunburst',pricing_version:'v1',maximum_credits:1,auto_confirm:status==='completed',expires_at:'2099-01-01T00:00:00.000Z',accepted_at:status==='completed'?stamp:null,created_at:stamp,updated_at:stamp,progress:{total:0,completed:0,skipped:0,failed:0,active:0,pending:0},items:[],blockers:[],active_job_ids:[]});
   const panel={id:'77777777-7777-4777-8777-777777777777',page_id:'66666666-6666-4666-8666-666666666660',order:1,panel_role:'action',panel_size:'standard',situation_text:'教室で振り返る',composition:{source:'custom',gallery_item_id:null,composition_prompt:'教室',shot_type:'half_body',angle:'front',custom_note:null},dialogue_in_panel:true,dialogue:[{entity_id:ids.entity,text:'こんにちは',type:'speech',position:'top'}],sfx_text:null,background_note:'教室',panel_notes:null,entities:[{entity_id:ids.entity,role:'primary',expression:'calm',custom_expression:null,action:'standing_firm',custom_action:null,position:'center',facing_direction:'front',effect_note:null,state_id:null}]};
@@ -22,6 +28,15 @@ test('新規作成から4ページ生成まで進み終了すると過去の作�
     if(path===`/api/chapters/${ids.chapter}/episodes`)return route.fulfill({json:{episodes:[episode]}});
     if(path===`/api/episodes/${ids.episode}`)return route.fulfill({json:episode});
     if(path===`/api/works/${ids.work}/entities`)return route.fulfill({json:{entities:extracted?[entity]:[]}});
+    if(path===`/api/entities/${ids.entity}` && method==='PUT'){
+      const body=route.request().postDataJSON();
+      try{const parsed=updateEntityBodySchema.parse(body);parseStructuredFields(parsed.entity_type??entity.entity_type,parsed.structured_fields??{});if(parsed.expected_updated_at!==entity.updated_at)throw new Error('Revision missing');}
+      catch{return route.fulfill({status:422,json:{error:{code:'VALIDATION_ERROR',message:'見た目と種類が一致しません'}}});}
+      entityUpdates.push(body);Object.assign(entity,body);return route.fulfill({json:entity});
+    }
+    if(path===`/api/entities/${ids.entity}/generate-reference`)return route.fulfill({json:{job_id:'entity-job'}});
+    if(path==='/api/jobs/entity-job')return route.fulfill({json:{id:'entity-job',status:'completed',result:{candidates:[{candidate_token:'test-new-reference'}]}}});
+    if(path===`/api/entities/${ids.entity}/reference/confirm`){confirmEntityReferenceBodySchema.parse(route.request().postDataJSON());referenceConfirmations++;return route.fulfill({json:{entity_id:ids.entity,primary_ref_id:'ref-1',status:'ready',updated_at:stamp,reference_images:[]}});}
     if(path===`/api/episodes/${ids.episode}/pages`)return route.fulfill({json:{pages:designed?pages():[]}});
     if(path===`/api/episodes/${ids.episode}/character-autofill`){extracted=true;return route.fulfill({json:{version:1,characters:[{entity_id:ids.entity,name:'春',created:true,states_added:0}],skipped_names:[]}});}
     if(path==='/api/generation-batches')return route.fulfill({json:{batches:[]}});
@@ -55,6 +70,26 @@ test('新規作成から4ページ生成まで進み終了すると過去の作�
   await expect(page.getByRole('button',{name:'次へ',exact:true})).toBeEnabled();
   await page.getByRole('button',{name:'次へ',exact:true}).click();
   await expect(page.getByRole('button',{name:'保存して再生成',exact:true})).toBeVisible();
+  if(entityType==='character')await page.getByLabel('髪色',{exact:true}).selectOption('black');
+  else{
+    await expect(page.getByLabel('髪色',{exact:true})).toHaveCount(0);
+    if(entityType==='nonhuman')await page.getByLabel('基本の姿',{exact:true}).selectOption('dragon');
+    else await page.getByLabel('素材',{exact:true}).selectOption('wood');
+  }
+  await page.getByRole('button',{name:'保存して再生成',exact:true}).click();
+  await expect.poll(()=>referenceConfirmations).toBe(1);
+  expect(entityUpdates).toHaveLength(1);
+  if(entityType==='nonhuman'){
+    await page.getByLabel('キャラの種類',{exact:true}).selectOption('character');
+    await page.getByLabel('髪色',{exact:true}).selectOption('black');
+    await page.getByRole('button',{name:'保存して再生成',exact:true}).click();
+    await expect.poll(()=>referenceConfirmations).toBe(2);
+    expect(entityUpdates[1]?.entity_type).toBe('character');
+    expect(entityUpdates[1]?.structured_fields).not.toHaveProperty('base_form');
+  }
+  const savedAt=calls.indexOf(`PUT /api/entities/${ids.entity}`),generatedAt=calls.indexOf(`POST /api/entities/${ids.entity}/generate-reference`),confirmedAt=calls.indexOf(`POST /api/entities/${ids.entity}/reference/confirm`);
+  expect(savedAt).toBeLessThan(generatedAt);expect(generatedAt).toBeLessThan(confirmedAt);
+  await expect(page.getByRole('button',{name:'次へ',exact:true})).toBeEnabled();
   await page.getByRole('button',{name:'次へ',exact:true}).click();
   await page.getByRole('button',{name:'漫画を生成',exact:true}).click();
   await expect(page.getByRole('button',{name:'漫画PDFを保存',exact:true})).toBeVisible();
@@ -74,6 +109,7 @@ test('新規作成から4ページ生成まで進み終了すると過去の作�
   await page.getByRole('button',{name:'新規作成',exact:true}).click();expect(bootstrap).toBe(2);
   expect(errors).toEqual([]);
 });
+}
 
 test('QRの受取画面はログイン不要でストアとPDFの両方を開く',async({page})=>{
   let apiCalls=0;await page.route('**/api/**',async route=>{apiCalls++;await route.abort();});

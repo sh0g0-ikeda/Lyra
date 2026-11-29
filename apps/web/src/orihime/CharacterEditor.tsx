@@ -3,6 +3,7 @@ import { useState } from 'react';
 
 import { humanAppearanceChoices } from '../../../../packages/api-contract/src/characterAppearanceCatalog.js';
 import type { EntityRecord } from '../types/api.js';
+import { buildCharacterUpdatePayload } from './characterDraft';
 
 /** The state fields accepted by the existing entity-state save endpoint. */
 export interface EntityStateEditorRecord {
@@ -21,16 +22,32 @@ export interface CharacterEditorProps {
 }
 
 type Draft = {
+  entityType: EntityRecord['entity_type'];
   name: string;
   freeDescription: string;
-  structuredFields: Record<string, unknown>;
+  fieldsByType: Partial<Record<EntityRecord['entity_type'], Record<string, unknown>>>;
   promptSupplement: string;
 };
 
 type StateDraft = { name: string; description: string };
 
-type AppearanceChoice = { value: string; labelJa: string; labelEn: string };
-const appearanceChoices = humanAppearanceChoices as Record<string, readonly AppearanceChoice[]>;
+type AppearanceChoice = { value: string; labelJa: string };
+const choices = (values: Record<string,string>): readonly AppearanceChoice[] => Object.entries(values).map(([value,labelJa])=>({value,labelJa}));
+const appearanceByType: Record<EntityRecord['entity_type'], Record<string, readonly AppearanceChoice[]>> = {
+  character: humanAppearanceChoices,
+  nonhuman: {
+    base_form: choices({dragon:'ドラゴン',wolf:'オオカミ',spirit:'精霊',robot:'ロボット',zombie:'ゾンビ',deity:'神',custom:'その他'}),
+    size: choices({tiny:'極小',small:'小型',human_scale:'人間くらい',large:'大型',enormous:'巨大'}),
+    movement: choices({bipedal:'二足歩行',quadruped:'四足歩行',flying:'飛行',floating:'浮遊',slithering:'這う',custom:'その他'}),
+    threat_level: choices({harmless:'無害',low:'低い',medium:'中程度',high:'高い',catastrophic:'壊滅的'}),
+    art_style: choices({anime:'アニメ',semi_realistic:'半写実',manga:'漫画',painterly:'絵画風'}),
+  },
+  object: {
+    category: choices({weapon:'武器',tool:'道具',vehicle:'乗り物',structure:'建造物',consumable:'消耗品',magical:'魔法の品',custom:'その他'}),
+    material: choices({metal:'金属',wood:'木',stone:'石',crystal:'結晶',organic:'有機物',energy:'エネルギー',custom:'その他'}),
+    size: choices({small:'小型',medium:'中型',large:'大型',enormous:'巨大'}),
+  },
+};
 
 const FIELD_LABELS: Record<string, string> = {
   gender_expression: '性別表現', age_range: '年齢層', skin_tone: '肌の色',
@@ -46,13 +63,15 @@ const FIELD_LABELS: Record<string, string> = {
   'outfit_detail.collar_shape': '襟', 'outfit_detail.sleeve_length': '袖',
   'outfit_detail.skirt_or_pants_shape': 'ボトムス', 'outfit_detail.shoes': '靴',
   'outfit_detail.socks_or_legwear': '靴下・脚まわり',
+  base_form:'基本の姿',size:'大きさ',movement:'動き方',threat_level:'脅威度',category:'分類',material:'素材',
 };
 
 function createDraft(entity: EntityRecord): Draft {
   return {
+    entityType: entity.entity_type,
     name: entity.name,
     freeDescription: entity.free_description ?? '',
-    structuredFields: structuredClone(entity.structured_fields),
+    fieldsByType: { [entity.entity_type]: structuredClone(entity.structured_fields) },
     promptSupplement: entity.prompt_supplement ?? '',
   };
 }
@@ -104,21 +123,17 @@ function CharacterEditorForm(props: CharacterEditorProps): React.JSX.Element {
   const [stateDrafts, setStateDrafts] = useState<Record<string, StateDraft>>(() => createStateDrafts(props.states));
   const [submitPending, setSubmitPending] = useState(false);
   const locked = props.busy || submitPending;
+  const structuredFields = draft.fieldsByType[draft.entityType] ?? {};
+  const appearanceChoices = appearanceByType[draft.entityType];
 
   const updateAppearance = (field: string, value: string): void => {
-    setDraft((current) => ({ ...current, structuredFields: writeNestedString(current.structuredFields, field, value) }));
+    setDraft(current=>({...current,fieldsByType:{...current.fieldsByType,[current.entityType]:writeNestedString(current.fieldsByType[current.entityType]??{},field,value)}}));
   };
 
   const saveAndRegenerate = async (): Promise<void> => {
     setSubmitPending(true);
     try {
-      await props.onSaveAndRegenerate({
-        name: draft.name.trim(),
-        free_description: draft.freeDescription.trim() || null,
-        structured_fields: draft.structuredFields,
-        speech_profile: props.entity.speech_profile,
-        prompt_supplement: draft.promptSupplement.trim() || null,
-      });
+      await props.onSaveAndRegenerate(buildCharacterUpdatePayload(props.entity,{...draft,structuredFields}));
     } finally {
       setSubmitPending(false);
     }
@@ -136,7 +151,7 @@ function CharacterEditorForm(props: CharacterEditorProps): React.JSX.Element {
   };
 
   const appearanceField = ([field, choices]: [string, readonly AppearanceChoice[]]): React.JSX.Element => {
-    const value = readNestedString(draft.structuredFields, field);
+    const value = readNestedString(structuredFields, field);
     const hasCustomValue = value.length > 0 && !choices.some(choice=>choice.value===value);
     return <label key={field}>{FIELD_LABELS[field] ?? field}<select value={value} onChange={event=>updateAppearance(field,event.target.value)}>
       <option value="">未指定</option>{hasCustomValue && <option value={value}>{value}</option>}
@@ -149,6 +164,10 @@ function CharacterEditorForm(props: CharacterEditorProps): React.JSX.Element {
     <section aria-label="キャラクター編集">
       <p>キャラの見た目を変えたければ、内容を更新してから再生成してください。</p>
       <fieldset disabled={locked}>
+        <label>キャラの種類<select value={draft.entityType} onChange={event=>setDraft(current=>({...current,entityType:event.target.value as EntityRecord['entity_type']}))}>
+          <option value="character">人間</option><option value="nonhuman">人外・動物</option><option value="object">物・アイテム</option>
+        </select></label>
+        <p>種類の判定が違う場合は、ここで直せます。変更した種類の見た目設定が保存されます。</p>
         <label>
           名前
           <input value={draft.name} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} required />
@@ -160,9 +179,10 @@ function CharacterEditorForm(props: CharacterEditorProps): React.JSX.Element {
 
         <h3>見た目</h3>
         <div className="orihime-character-appearance-fields">
-          {Object.entries(appearanceChoices).filter(([field])=>commonFields.has(field)).map(appearanceField)}
+          {Object.entries(appearanceChoices).filter(([field])=>draft.entityType!=='character'||commonFields.has(field)).map(appearanceField)}
         </div>
-        <details><summary>見た目をさらに細かく調整する</summary><div className="orihime-character-appearance-fields">{Object.entries(appearanceChoices).filter(([field])=>!commonFields.has(field)).map(appearanceField)}</div></details>
+        {draft.entityType==='character' && <details><summary>見た目をさらに細かく調整する</summary><div className="orihime-character-appearance-fields">{Object.entries(appearanceChoices).filter(([field])=>!commonFields.has(field)).map(appearanceField)}</div></details>}
+        <label>特徴<textarea value={readNestedString(structuredFields,draft.entityType==='character'?'distinguishing_features':'distinctive_features')} onChange={event=>updateAppearance(draft.entityType==='character'?'distinguishing_features':'distinctive_features',event.target.value)} rows={3}/></label>
 
         <label>
           追加指示
