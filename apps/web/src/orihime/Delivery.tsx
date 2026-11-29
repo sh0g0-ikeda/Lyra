@@ -8,15 +8,16 @@ import { printOrihimeFourUp } from './print';
 const IOS_STORE_URL = 'https://apps.apple.com/jp/app/lyra-mobile/id6797564060';
 const ANDROID_STORE_URL = 'https://play.google.com/store/apps/details?id=com.lyra.mobile';
 const apiBaseUrl = typeof import.meta.env.VITE_API_BASE_URL === 'string' ? import.meta.env.VITE_API_BASE_URL : '';
+const qrEnabled = import.meta.env.VITE_ORIHIME_QR_ENABLED !== 'false';
 
 export function Delivery(props: { api: LyraApiClient; token: string; session: { workId: string; episodeId: string; title: string }; pages: PageRecord[]; story: string; organizationId?: string | null }): React.JSX.Element {
   const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [qr, setQr] = useState<string | null>(null);
   const pages = useMemo(() => [...props.pages].sort((a,b)=>a.page_number-b.page_number), [props.pages]);
   const run = (work:()=>Promise<void>):void => { setBusy(true); setError(''); void work().catch(e=>setError(e instanceof Error ? e.message : '出力できませんでした。')).finally(()=>setBusy(false)); };
-  return <section className="ori-delivery"><h2>印刷・持ち帰り</h2><p>スマホで読み取って、漫画とアプリを受け取れます。リンクは短時間で失効します。</p>
+  return <section className="ori-delivery"><h2>印刷・持ち帰り</h2><p>{qrEnabled?'スマホで読み取って、漫画とアプリを受け取れます。リンクは短時間で失効します。':'漫画PDFをこの端末で保存するか、印刷して持ち帰れます。スマホでの受取は準備中です。'}</p>
     <button disabled={busy} onClick={()=>run(()=>downloadPdf(props,pages))}>漫画PDFを保存</button>
     <button disabled={busy || pages.length!==4} onClick={()=>run(()=>printFourUp(props,pages))}>A4両面を印刷</button>
-    <button disabled={busy} onClick={()=>run(async()=>setQr(await createQr(props,pages)))}>スマホ受取QRを表示</button>
+    {qrEnabled && <button disabled={busy} onClick={()=>run(async()=>setQr(await createQr(props,pages)))}>スマホ受取QRを表示</button>}
     {error && <p role="alert">{error}</p>}{qr && <img alt="漫画PDFを受け取るQRコード" src={qr}/>}</section>;
 }
 

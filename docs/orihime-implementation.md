@@ -26,7 +26,7 @@ Unified Spec の §2 Product boundary、§3 Architecture、§4 Authentication an
 
 印刷はA4両面。表は漫画4ページを2×2で配置し、裏は脚本全文を縮小して1面に収める。印刷物にQRは載せない。PDF保存と画面上のQRを用意する。QRの受取画面はログイン不要とし、アプリのストアを開くボタンから署名付きPDFのダウンロードも開始する。署名付きURLは許可したHTTPSホストだけを受け付ける。展示用アカウントの認証情報は配らない。
 
-通常版と分けて `build:orihime` でビルドする。公開候補は `orihime.lyra-editor.com`。新しいホストからのAPI利用にはCORSとCognito callbackの追加設定が必要。配備構成は `ops/orihime-frontend.yaml`、手順は `docs/orihime-deployment.md` に記載した。費用の発生するリソース作成は行っていない。
+通常版と分けて `build:orihime` でビルドする。公開先は `orihime.lyra-editor.com`。2026-11-29の公開指示を受け、配信側の `/api/*` 転送を追加した。同一ホスト経由で既存APIを使うため、バックエンドのCORS設定と秘密情報は変更しない。既存のCognito clientにはcallback/sign-out URLだけを追加する。APIはキャッシュせず、静的画面のURL振り分けをAPIのエラー処理から分離する。配備構成は `ops/orihime-frontend.yaml`、手順は `docs/orihime-deployment.md` に記載した。配備設定とビルドの配線変更であり、AWSテンプレート検証・本番用ビルド・公開URLのHTTP確認で検証する。
 
 ## 検証
 
@@ -37,4 +37,6 @@ Unified Spec の §2 Product boundary、§3 Architecture、§4 Authentication an
 - `npm --prefix apps/web run build:orihime`: 成功。成果物は `apps/web/dist-orihime`。
 - `npx playwright test --config playwright.orihime.config.ts`（`apps/web`）: 3件成功。新規作成から生成・修正・終了、QR受取、長い脚本の印刷レイアウトを確認。編集の送信内容は既存の検証スキーマにも通した。
 
-ブラウザテストはAPIを模擬している。本番アカウントでの実生成、スマホ実機でのストア表示とPDF保存、物理プリンタの両面印刷は公開前に確認する。新ドメインのDNS、AWSスタック、既存本番設定は未反映。生成が10分以内に完了することは未計測。
+ブラウザテストはAPIを模擬している。本番アカウントでの実生成、スマホ実機でのストア表示とPDF保存、物理プリンタの両面印刷は公開前に確認する。2026-11-29に独立配信環境とCognitoの戻り先を設定し、CloudFrontの仮URLで公開した。独自ドメインはCloudflareのDNS設定待ち。既存ECS・バックエンド設定・秘密情報は変更していない。生成が10分以内に完了することは未計測。
+
+本番のPDF出力フラグが無効なため、公開ビルドではスマホ受取QRを非表示とし、準備中の案内を表示する。端末内のPDF作成と印刷は維持する。これは既存APIの可用性に合わせる公開設定であり、QR処理の実装は保持する。

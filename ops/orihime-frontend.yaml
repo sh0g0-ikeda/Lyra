@@ -12,13 +12,30 @@ Parameters:
     ConstraintDescription: Use a lowercase fully qualified DNS name without a trailing dot.
   HostedZoneId:
     Type: String
+    Default: ''
     Description: Route 53 public hosted-zone ID that is authoritative for DomainName.
-    AllowedPattern: '^Z[A-Z0-9]+$'
+    AllowedPattern: '^$|^Z[A-Z0-9]+$'
+  UseCustomDomain:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Enable only after the custom certificate and authoritative DNS are ready.
+  CreateRoute53Records:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Enable only if the supplied hosted zone is authoritative. Current DNS is Cloudflare.
   ViewerCertificateArn:
     Type: String
+    Default: ''
     Description: Existing issued ACM certificate ARN in us-east-1 that covers DomainName.
-    AllowedPattern: '^arn:aws:acm:us-east-1:[0-9]{12}:certificate/[0-9a-f-]+$'
+    AllowedPattern: '^$|^arn:aws:acm:us-east-1:[0-9]{12}:certificate/[0-9a-f-]+$'
     ConstraintDescription: Supply an issued us-east-1 ACM certificate ARN for the hostname.
+  ApiDomainName:
+    Type: String
+    Default: app.lyra-editor.com
+    Description: Existing HTTPS API origin. Must not resolve to another CloudFront distribution.
+    AllowedPattern: '^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$'
   PriceClass:
     Type: String
     Default: PriceClass_100
@@ -27,6 +44,12 @@ Parameters:
       - PriceClass_200
       - PriceClass_All
     Description: CloudFront price class. PriceClass_100 is the lowest-cost option.
+
+Conditions:
+  CustomDomainEnabled: !Equals [!Ref UseCustomDomain, 'true']
+  Route53DnsEnabled: !And
+    - !Condition CustomDomainEnabled
+    - !Equals [!Ref CreateRoute53Records, 'true']
 
 Resources:
   FrontendBucket:
@@ -78,8 +101,7 @@ Resources:
     Type: AWS::CloudFront::Distribution
     Properties:
       DistributionConfig:
-        Aliases:
-          - !Ref DomainName
+        Aliases: !If [CustomDomainEnabled, [!Ref DomainName], !Ref 'AWS::NoValue']
         Comment: !Sub 'Orihime static frontend for ${DomainName}'
         DefaultCacheBehavior:
           AllowedMethods:
@@ -94,15 +116,26 @@ Resources:
           Compress: true
           TargetOriginId: frontend-s3-origin
           ViewerProtocolPolicy: redirect-to-https
-        CustomErrorResponses:
-          - ErrorCode: 403
-            ResponseCode: 200
-            ResponsePagePath: /index.html
-            ErrorCachingMinTTL: 0
-          - ErrorCode: 404
-            ResponseCode: 200
-            ResponsePagePath: /index.html
-            ErrorCachingMinTTL: 0
+          FunctionAssociations:
+            - EventType: viewer-request
+              FunctionARN: !GetAtt FrontendSpaRouter.FunctionARN
+        CacheBehaviors:
+          - PathPattern: '/api'
+            TargetOriginId: lyra-existing-api
+            ViewerProtocolPolicy: redirect-to-https
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+            CachedMethods: [GET, HEAD]
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+            Compress: true
+          - PathPattern: '/api/*'
+            TargetOriginId: lyra-existing-api
+            ViewerProtocolPolicy: redirect-to-https
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+            CachedMethods: [GET, HEAD]
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+            Compress: true
         DefaultRootObject: index.html
         Enabled: true
         HttpVersion: http2and3
@@ -113,11 +146,36 @@ Resources:
             OriginAccessControlId: !GetAtt FrontendOriginAccessControl.Id
             S3OriginConfig:
               OriginAccessIdentity: ''
+          - DomainName: !Ref ApiDomainName
+            Id: lyra-existing-api
+            CustomOriginConfig:
+              OriginProtocolPolicy: https-only
+              OriginSSLProtocols: [TLSv1.2]
+              OriginReadTimeout: 60
         PriceClass: !Ref PriceClass
-        ViewerCertificate:
-          AcmCertificateArn: !Ref ViewerCertificateArn
-          MinimumProtocolVersion: TLSv1.2_2021
-          SslSupportMethod: sni-only
+        ViewerCertificate: !If
+          - CustomDomainEnabled
+          - AcmCertificateArn: !Ref ViewerCertificateArn
+            MinimumProtocolVersion: TLSv1.2_2021
+            SslSupportMethod: sni-only
+          - CloudFrontDefaultCertificate: true
+
+  FrontendSpaRouter:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: !Sub '${AWS::StackName}-spa-router'
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Route only static SPA paths; preserve API error responses.
+        Runtime: cloudfront-js-2.0
+      FunctionCode: |
+        function handler(event) {
+          var request = event.request;
+          if (request.uri === '/api' || request.uri.indexOf('/api/') === 0) return request;
+          var last = request.uri.substring(request.uri.lastIndexOf('/') + 1);
+          if (last.indexOf('.') === -1) request.uri = '/index.html';
+          return request;
+        }
 
   FrontendBucketPolicy:
     Type: AWS::S3::BucketPolicy
@@ -138,6 +196,7 @@ Resources:
 
   FrontendDnsARecord:
     Type: AWS::Route53::RecordSet
+    Condition: Route53DnsEnabled
     Properties:
       HostedZoneId: !Ref HostedZoneId
       Name: !Ref DomainName
@@ -149,6 +208,7 @@ Resources:
 
   FrontendDnsAaaaRecord:
     Type: AWS::Route53::RecordSet
+    Condition: Route53DnsEnabled
     Properties:
       HostedZoneId: !Ref HostedZoneId
       Name: !Ref DomainName
@@ -161,7 +221,7 @@ Resources:
 Outputs:
   FrontendUrl:
     Description: Public custom-domain URL after the CloudFront deployment is complete.
-    Value: !Sub 'https://${DomainName}'
+    Value: !If [CustomDomainEnabled, !Sub 'https://${DomainName}', !Sub 'https://${FrontendDistribution.DomainName}']
   FrontendBucketName:
     Description: Destination bucket for dist-orihime uploads.
     Value: !Ref FrontendBucket

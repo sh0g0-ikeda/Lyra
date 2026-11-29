@@ -1,119 +1,70 @@
-# Orihime フロントエンドの独立配備手順
+# Orihime フロントエンドの公開手順
 
-対象ドメインは `orihime.lyra-editor.com` とする。この手順は、Orihime の静的フロントエンドだけを新しい S3 バケットと CloudFront に配備する。既存の `app.lyra-editor.com`、既存 CloudFront、ALB、ECS、RDS は変更しない。
+## 構成
 
-`ops/orihime-frontend.yaml` は次のリソースを作成する。
+既存LyraのAPIと認証を使い、Orihimeの静的ファイルを非公開S3と独立したCloudFrontから配信する。通常版のフロントエンド、ECS、DB、ワーカー、秘密情報は変更しない。
 
-- 非公開 S3 バケット。公開アクセスはすべて遮断し、CloudFront の OAC だけにオブジェクト読み取りを許可する。
-- CloudFront ディストリビューション。HTTPS を強制し、SPA のルーティング用に S3 の 403 / 404 を `/index.html` に戻す。
-- `orihime.lyra-editor.com` の Route 53 A / AAAA エイリアス。
+- 静的画面の拡張子なしURLだけをCloudFront Functionで index.html に振り分ける。
+- /api と /api/* は既存の app.lyra-editor.com へHTTPSで転送する。Managed-CachingDisabled（全TTL=0）とManaged-AllViewerExceptHostHeaderで、認証ヘッダー・本文・クエリを引き継ぐ。APIの403/404をHTMLへ置き換えない。
+- ブラウザは同一ホストのAPIを使う。バックエンドのCORS設定を変更しない。
+- 現在の app.lyra-editor.com はCloudflareへ接続される。CloudFrontを別のCloudFrontの前へ重ねる構成にはしない。
 
-CloudFront、S3、Route 53 の利用料金が発生する可能性がある。以下の「本番作成前の停止点」で明示的に承認されるまで、スタックを作成または更新してはならない。ドメインは購入しない。ACM 証明書の作成もこの手順の対象外であり、既存の `us-east-1` 証明書 ARN を渡す。
+公開は2026-11-29にユーザーが承認した。S3・CloudFrontの利用料金は発生し得る。独自ドメインの購入はしない。
 
-## 0. 必須の事前設定
+## DNSの現状と公開順序
 
-この構成では、ブラウザが `https://app.lyra-editor.com` の API を直接呼び出す。新ホストからの API 呼び出しはクロスオリジンになるため、静的サイトだけを配備してもログイン後の操作は動作しない。次の二つを先に完了させる。
+lyra-editor.com の権威DNSはCloudflare。AWS内のRoute 53ゾーンは公開DNSに使われていないため、そこへレコードを追加しても公開されない。テンプレートの CreateRoute53Records は標準で false にする。
 
-1. 既存 API の本番ランタイム設定 `CORS_ALLOWED_ORIGINS` に、既存の値を保持したまま `https://orihime.lyra-editor.com` を追加して再配備する。ワイルドカードは使用しない。
-2. 既存 Cognito Web app client の許可リストに、次を追加する。
-   - Callback URL: `https://orihime.lyra-editor.com/auth/callback`
-   - Sign-out URL: `https://orihime.lyra-editor.com`
+まずCloudFrontが提供するHTTPSホストで公開する。独自ドメイン orihime.lyra-editor.com は、Cloudflareへ必要なレコードを追加できる段階で接続する。UseCustomDomain=false ではCloudFrontの標準証明書を使い、独自ドメイン用の証明書を待たない。
 
-これらは既存の API / Cognito 設定を変更する作業であり、この CloudFormation テンプレートには含めない。完了が確認できない限り、公開配備を開始してはならない。アプリケーションのバックエンドコード変更は不要だが、上記の既存サービス設定変更は必要である。
+## 1. 新規配信環境
 
-## 1. 配備前の入力確認
+対象は ops/orihime-frontend.yaml、スタック名は orihime-frontend-prod、リージョンは us-east-1。AWSプロファイルは明示して実行する。
 
-AWS 認証後、次の値を確認する。証明書 ARN や AWS 認証情報、秘密値はリポジトリ・ビルド成果物・公開フロントエンドへ保存しない。
+最初に cloudformation validate-template で検証し、cloudformation deploy で UseCustomDomain=false、CreateRoute53Records=false を指定する。新しいスタックだけを操作し、既存の配信環境は更新しない。
 
-| 入力 | 要件 |
-| --- | --- |
-| `HostedZoneId` | `lyra-editor.com` を管理する Route 53 public hosted zone ID |
-| `ViewerCertificateArn` | `us-east-1` にあり、発行済みで `orihime.lyra-editor.com` をカバーする ACM 証明書 ARN |
-| `DomainName` | `orihime.lyra-editor.com` |
-| `StackName` | 既存スタックと重複しない名前。例: `orihime-frontend-prod` |
+スタックのOutputsから FrontendUrl、FrontendBucketName、DistributionId を取得する。S3は公開アクセスを遮断し、対象CloudFrontのOACだけに読み取りを許可する。
 
-テンプレートの構文だけを確認する。この操作はリソースを作成しない。
+## 2. Cognitoの戻り先
 
-```powershell
-aws cloudformation validate-template `
-  --template-body file://ops/orihime-frontend.yaml `
-  --region us-east-1
-```
+既存のWeb用Cognito clientに、公開URLの /auth/callback をCallbackURLs、公開URL自体をLogoutURLsとして追加する。既存のURLを削除しない。describe-user-pool-clientの現在値から、update-user-pool-clientが受け付ける全設定を保持して更新する。認証方式・有効期限・Google設定を初期化しない。ClientSecretは公開しない。
 
-## 2. フロントエンドのビルド
+## 3. ビルドとアップロード
 
-別ホスト向けに、次の公開設定で `dist-orihime` を作成する。これらはブラウザに配布される値であり、シークレットを含めてはならない。
+apps/web で ORIHIME_PUBLIC_ORIGIN を実際の公開URLに設定し、npm run build:orihime を実行する。成果物は apps/web/dist-orihime。
 
-```powershell
-npm --prefix apps/web ci
-npm --prefix apps/web run build:orihime
-```
+API接続先は標準で空文字。別の接続先を ORIHIME_API_BASE_URL に指定する場合だけ、そのAPIでのCORS許可が必要になる。開発用の認証迂回は本番ビルドで無効にする。
 
-成果物は `apps/web/dist-orihime` に作られる。`build:orihime` は展示用UIと本番の公開OAuth設定を有効にし、開発用の認証迂回を無効にする。通常の `build` は通常版Lyra向けのままである。
+画像・PDFの署名付きURLが別のS3ホストを使う場合は、確認済みの正確なホスト名を ORIHIME_EXPORT_HOSTS に指定する。許可対象にワイルドカードを使わない。
 
-別のホスト名に変更するときは `ORIHIME_PUBLIC_ORIGIN`、API接続先を変更するときは `ORIHIME_API_BASE_URL` をビルド前に設定する。PDFの署名付きURLで使われるS3ホストが異なる場合は、確認済みの正確なホスト名をカンマ区切りで `ORIHIME_EXPORT_HOSTS` に指定する。ストアのリンクは既存モバイル版の公開URLを引き継ぐ。公開前に両ストアでアプリが利用可能なことを実機で確認する。
+本番APIの EPISODE_EXPORT_ENABLED が無効な間は、スマホ受取QRを表示しない。ORIHIME_QR_ENABLED の標準値は false。既存APIのPDF出力、キュー、保存先、ワーカー、スキーマの準備を確認し、実機で受取を検証してから true で再ビルドする。端末内で作るPDFの保存・印刷は、このバックエンドの出力機能に依存しない。
 
-配備前に、`dist-orihime` に API キー、AWS 認証情報、CloudFront origin guard 値などの秘密が含まれないことを確認する。
+生成されたファイルを今回のスタックのS3バケットだけへアップロードする。assets以下には長期キャッシュ、index.htmlにはno-cacheを設定する。アップロード後に対象DistributionIdのキャッシュを無効化する。過去のファイルを一括削除する操作は不要。
 
-## 3. 本番作成前の停止点
+## 4. 公開確認
 
-ここで停止する。以下は新しい S3、CloudFront、Route 53 レコードを作成し、費用が発生しうる操作である。実行前に、費用発生を伴う新規リソース作成を承認する。
+- HTTPSの / が200でOrihimeのHTMLを返す。
+- /auth/callback が同じSPAのHTMLを返す。
+- ビルドで参照するJS/CSSが200で取得できる。
+- /api/work-bootstraps などの未認証要求がJSONの401を返す。HTMLに置き換わらず、API応答がキャッシュされない。
+- Cognitoが公開URLへの戻り先を受け付ける。
+- 既存 app.lyra-editor.com の /healthz が引き続き正常である。
+- 展示用アカウントでログインし、生成と修正を確認する。認証情報のない環境では、この確認を実施済みとしない。
 
-実行する場合は、`<HOSTED_ZONE_ID>` と `<CERTIFICATE_ARN>` を確認済みの値で置き換える。
+## 5. 独自ドメインの接続
 
-```powershell
-$stack = 'orihime-frontend-prod'
-aws cloudformation deploy `
-  --stack-name $stack `
-  --template-file ops/orihime-frontend.yaml `
-  --parameter-overrides `
-    DomainName=orihime.lyra-editor.com `
-    HostedZoneId=<HOSTED_ZONE_ID> `
-    ViewerCertificateArn=<CERTIFICATE_ARN> `
-    PriceClass=PriceClass_100 `
-  --region us-east-1
-```
+us-east-1で orihime.lyra-editor.com 用ACM証明書を発行する。返されたDNS検証用CNAMEを、権威DNSであるCloudflareにDNS-onlyで追加する。証明書がISSUEDになったら、同じスタックを UseCustomDomain=true、ViewerCertificateArn=発行したARN、CreateRoute53Records=false で更新する。
 
-CloudFront の作成完了後に、出力値を取得する。
+Cloudflareに orihime → CloudFrontのDistributionDomainName のCNAMEをDNS-onlyで追加する。Cognitoのcallback/sign-outに独自ドメインのURLを追加し、ORIHIME_PUBLIC_ORIGINを独自ドメインへ変更して再ビルド・アップロードする。公開確認後に古い仮URLのcallbackを削除するか判断する。
 
-```powershell
-$outputs = aws cloudformation describe-stacks --stack-name $stack --region us-east-1 --query 'Stacks[0].Outputs' --output json | ConvertFrom-Json
-$bucket = ($outputs | Where-Object OutputKey -eq 'FrontendBucketName').OutputValue
-$distributionId = ($outputs | Where-Object OutputKey -eq 'DistributionId').OutputValue
-```
+## 会場での確認
 
-## 4. 静的成果物の配備とキャッシュ無効化
+会場PCでは展示用アカウントでログインし、全画面表示にする。印刷はA4・両面・長辺とじ・ヘッダー/フッターなし・倍率100%。用紙の向きと余白は使用するプリンタで確認する。
 
-この `sync --delete` は、新しく作成した `$bucket` 内だけで、今回のビルドに存在しない古い静的ファイルを削除する。既存の本番バケットや `app.lyra-editor.com` の配備先には使用しない。
+終了すると端末の制作情報と画面キャッシュが消える。サーバー上の話・画像の削除やアカウント内の権限分離はしない。ブラウザの開発者ツールや他サイトへの移動を制限する場合はOSのキオスク設定を使う。
 
-```powershell
-aws s3 sync apps/web/dist-orihime "s3://$bucket/" --delete --only-show-errors
-aws cloudfront create-invalidation --distribution-id $distributionId --paths '/*' --region us-east-1
-```
+QRを有効にした後はiOS SafariとAndroid Chromeでストア表示とPDF保存を確認する。OSによってダウンロード確認が表示される場合がある。リンクが短時間で失効するため、来場者の受取を確認してから終了する。
 
-確認項目は次のとおり。
+## 復旧
 
-- `https://orihime.lyra-editor.com/` が HTTPS で表示される。
-- 未認証状態から Cognito ログインを開始し、`/auth/callback` に正常に戻る。
-- ログイン後の API 呼び出しに CORS エラーがない。
-- 直接 URL で SPA ルートを開いても画面が表示される。
-- `https://app.lyra-editor.com/` のログイン、API、画面表示が従来どおりである。
-
-会場PCでは展示用アカウントでログインし、ブラウザを全画面表示にする。印刷設定はA4・両面・長辺とじ・ヘッダー/フッターなし・倍率100%を選ぶ。物理プリンタによる余白と給紙方向の確認は会場の機器で行う。スマホのQR受取ではiOS SafariとAndroid Chromeの両方で、ストア表示とPDF保存を確認する。OSによってダウンロード確認が表示される場合がある。
-
-`終了` は端末の制作情報と画面キャッシュを消す。話や画像の削除、展示アカウント内の権限分離は行わない。一般画面へのリンクは表示されないが、ブラウザの開発者ツールや通常版Lyraへのアクセスを制限する機能ではない。会場端末はOSのキオスク設定などで別サイトへの移動を制限する。
-
-QRは既存APIが返す短命の署名付きPDF URLを使う。期限切れの場合は制作画面でQRを作り直す。展示端末で `終了` した後は作り直せないので、来場者の受取完了を確認してから終了する。
-
-## ロールバック
-
-障害時は、まず `orihime.lyra-editor.com` の利用を停止し、既存の `app.lyra-editor.com` へ誘導する。既存本番スタック、既存 CloudFront、ALB、ECS、RDS は変更しない。
-
-新スタックだけを削除する場合、テンプレートは静的成果物の保全のため S3 バケットを `Retain` する。削除前に必要な監査・復旧用の成果物を退避する。バケットも廃止する決定があるときだけ、対象が `$bucket` であることを確認してから空にし、スタック削除後にバケットを削除する。
-
-```powershell
-aws cloudformation delete-stack --stack-name orihime-frontend-prod --region us-east-1
-aws cloudformation wait stack-delete-complete --stack-name orihime-frontend-prod --region us-east-1
-```
-
-CloudFront の削除完了には時間がかかる。Route 53 の新規 A / AAAA エイリアスはこの新スタックとともに削除される。Cognito callback / sign-out URL と API CORS 許可 origin は、他の利用者がないことを確認してから別途削除する。これらを残しても、既存 `app.lyra-editor.com` の動作は変わらない。
+障害時はOrihimeの利用を止め、対象CloudFrontに前のビルドを戻す。既存の通常版の配信環境やECSは更新しない。新スタックを廃止する場合は、S3がRetainされることを確認し、必要な成果物を保全する。Cognitoへ追加したURLとCloudflareへ追加したDNSレコードは、利用終了を確認してから削除する。
