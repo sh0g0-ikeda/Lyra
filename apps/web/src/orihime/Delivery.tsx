@@ -6,6 +6,7 @@ import { printOrihimeFourUp } from './print';
 import { parseOrihimeScreenplay } from './screenplay';
 import { buildReceiptLandingUrl, createShortReceipt, parseReceiptLocation, ReceiptError, resolveShortReceipt } from './receipt';
 import { OrihimePdfExporter } from './pdfExport';
+import { Stardust } from './Stardust';
 
 const IOS_STORE_URL = 'https://apps.apple.com/jp/app/lyra-mobile/id6797564060';
 const ANDROID_STORE_URL = 'https://play.google.com/store/apps/details?id=com.lyra.mobile';
@@ -59,14 +60,14 @@ export function ReceivePage(): React.JSX.Element {
     void load();
     return()=>{live=false;controller.abort();};
   },[hash]);
-  if(loading)return <main className="orihime ori-receive" aria-busy="true"><meta name="referrer" content="no-referrer"/><h1>漫画の受取を準備しています…</h1><p>そのままお待ちください。</p></main>;
-  if(url===null)return <main className="orihime ori-receive"><meta name="referrer" content="no-referrer"/><h1>{linkError==='expired'?'受取リンクの有効期限が切れています':'受取リンクを確認できません'}</h1><p>{linkError==='unavailable'?'通信を確認し、この画面を再読み込みしてください。':'展示端末で新しいQRを表示して、もう一度読み取ってください。'}</p></main>;
+  if(loading)return <main className="orihime ori-receive" aria-busy="true"><Stardust/><meta name="referrer" content="no-referrer"/><h1>漫画の受取を準備しています…</h1><p>そのままお待ちください。</p></main>;
+  if(url===null)return <main className="orihime ori-receive"><Stardust/><meta name="referrer" content="no-referrer"/><h1>{linkError==='expired'?'受取リンクの有効期限が切れています':'受取リンクを確認できません'}</h1><p>{linkError==='unavailable'?'通信を確認し、この画面を再読み込みしてください。':'展示端末で新しいQRを表示して、もう一度読み取ってください。'}</p></main>;
   const receive = (store: string):void => {
     window.open(store,'_blank','noopener,noreferrer');
     downloadSignedPdf(url);
     setStarted(true);
   };
-  return <main className="orihime ori-receive"><meta name="referrer" content="no-referrer"/><p className="ori-kicker">Lyra Orihime</p><h1>作った漫画を、スマホへ。</h1><p className="ori-receive-lead">Lyraアプリを入れると<br/>作った漫画をダウンロード</p><p>お使いのスマホを選んでください。ボタンを押すとストアが開き、同時に漫画PDFのダウンロードが始まります。アプリのインストール前でも受け取れます。</p>
+  return <main className="orihime ori-receive"><Stardust/><meta name="referrer" content="no-referrer"/><p className="ori-kicker">Lyra Orihime</p><h1>作った漫画を、スマホへ。</h1><p className="ori-receive-lead">Lyraアプリを入れると<br/>作った漫画をダウンロード</p><p>お使いのスマホを選んでください。ボタンを押すとストアが開き、同時に漫画PDFのダウンロードが始まります。アプリのインストール前でも受け取れます。</p>
     <div className="ori-store-buttons">
       <button type="button" className="ori-store-button" aria-label="Apple：ストアを開いて漫画PDFをダウンロード" onClick={()=>receive(IOS_STORE_URL)}><StoreLogo platform="apple"/><span><strong>iPhone / iPad</strong><small>App Storeを開く</small></span></button>
       <button type="button" className="ori-store-button" aria-label="Android：ストアを開いて漫画PDFをダウンロード" onClick={()=>receive(ANDROID_STORE_URL)}><StoreLogo platform="android"/><span><strong>Android</strong><small>Google Playを開く</small></span></button>

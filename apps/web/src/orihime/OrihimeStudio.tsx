@@ -8,6 +8,7 @@ import { OrihimeWorkflow, type OrihimeSession } from './workflow';
 import { CharacterEditor } from './CharacterEditor';
 import { PageEditor } from './PageEditor';
 import { Delivery } from './Delivery';
+import { Stardust } from './Stardust';
 import './orihime.css';
 import './orihimeTheme.css';
 import './characterCards.css';
@@ -99,6 +100,7 @@ export function OrihimeStudio(props: { token: string; sessionKey: string }): Rea
   };
 
   return <div className="orihime">
+    <Stardust/>
     <header className="ori-header"><a className="ori-wordmark" href="#" onClick={e=>e.preventDefault()}><img className="ori-brand-mark" src="/orihime/brand/orihime-logo.png" alt="" aria-hidden="true"/><span className="ori-brand-type">Lyra <em>Orihime</em></span></a><span className="ori-event">4ページの漫画制作体験</span>{session && <button className="ori-end" onClick={finish}>終了</button>}</header>
     <nav className="ori-steps" aria-label="制作の手順">{labels.map((label,index)=><button key={label} type="button" disabled={busy || index===0 || index+1>step || (index===1 && entities.length>0)} aria-current={step===index+1?'step':undefined} onClick={()=>setStep(index+1)}><span>{index+1<step?<Check size={17}/>:index+1}</span>{label}</button>)}</nav>
     <main className="ori-main" aria-busy={busy}>

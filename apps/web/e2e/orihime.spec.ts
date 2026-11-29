@@ -89,6 +89,33 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   await expect(page.getByAltText('Lyra Orihimeのロゴ')).toBeVisible();
   await expect.poll(()=>page.getByAltText('Lyra Orihimeのロゴ').evaluate(element=>(element as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   await expect(page.getByText('クレジット',{exact:true})).toHaveCount(0);
+  const stardust=page.locator('.ori-stardust');
+  await expect(stardust).toHaveCount(1);
+  await expect(stardust).toHaveAttribute('aria-hidden','true');
+  expect(await stardust.evaluate(element=>getComputedStyle(element).pointerEvents)).toBe('none');
+  await expect.poll(()=>stardust.evaluate(element=>(element as HTMLCanvasElement).width)).toBeGreaterThan(0);
+  if(entityType==='character'){
+    await expect(stardust).toHaveAttribute('data-motion','interactive');
+    const before=await stardust.evaluate(element=>(element as HTMLCanvasElement).toDataURL());
+    await page.mouse.move(660,380,{steps:12});
+    await expect.poll(()=>stardust.evaluate(element=>(element as HTMLCanvasElement).toDataURL())).not.toBe(before);
+    await page.screenshot({path:info.outputPath('orihime-stardust-pointer.png'),fullPage:true});
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await expect(stardust).toHaveAttribute('data-motion','still');
+    const still=await stardust.evaluate(element=>(element as HTMLCanvasElement).toDataURL());
+    await page.mouse.move(420,520,{steps:8});
+    await page.waitForTimeout(160);
+    expect(await stardust.evaluate(element=>(element as HTMLCanvasElement).toDataURL())).toBe(still);
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await expect(stardust).toHaveAttribute('data-motion','interactive');
+    await page.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));});
+    await expect(stardust).toHaveAttribute('data-motion','paused');
+    const paused=await stardust.evaluate(element=>(element as HTMLCanvasElement).toDataURL());
+    await page.waitForTimeout(120);
+    expect(await stardust.evaluate(element=>(element as HTMLCanvasElement).toDataURL())).toBe(paused);
+    await page.evaluate(()=>{Reflect.deleteProperty(document,'hidden');document.dispatchEvent(new Event('visibilitychange'));});
+    await expect(stardust).toHaveAttribute('data-motion','interactive');
+  }
   await page.screenshot({path:info.outputPath('orihime-start.png'),fullPage:true});
   await page.getByRole('button',{name:'新規作成',exact:true}).click();
   await page.getByRole('textbox',{name:'漫画4ページ分のストーリー'}).fill('春が放課後の教室で友人と出会う。');

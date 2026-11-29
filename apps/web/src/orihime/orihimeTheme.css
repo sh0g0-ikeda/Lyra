@@ -19,18 +19,18 @@ body:has(.orihime) { background: #0b0814; }
   content: "";
   position: fixed;
   inset: 0;
-  z-index: -2;
+  z-index: -3;
   pointer-events: none;
-  background-image: linear-gradient(90deg, #0b0814d9, #0b081494 45%, #0b0814d4), url('/orihime/brand/starfield.webp');
+  background-image: linear-gradient(90deg, #0b0814c4, #0b08145c 45%, #0b0814b8), url('/orihime/brand/starfield.webp');
   background-size: cover;
   background-position: center;
-  opacity: .66;
+  opacity: .9;
 }
 .orihime::after {
   content: "";
   position: fixed;
   inset: 0;
-  z-index: -1;
+  z-index: -2;
   pointer-events: none;
   background: radial-gradient(1px 1px at 9% 17%, #fffdf8bd 90%, transparent), radial-gradient(1px 1px at 77% 12%, #e6c27cbd 90%, transparent), radial-gradient(1.5px 1.5px at 92% 62%, #d9c7ffba 90%, transparent), radial-gradient(1px 1px at 14% 78%, #e6c27cbb 90%, transparent), radial-gradient(1px 1px at 72% 88%, #fffdf8ba 90%, transparent);
   background-size: 431px 397px, 643px 509px, 713px 641px, 577px 619px, 867px 823px;
