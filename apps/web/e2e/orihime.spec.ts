@@ -97,7 +97,7 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   await expect(page.getByRole('textbox',{name:'状況',exact:true})).toBeVisible();
   failSave=true;await page.getByRole('textbox',{name:'状況',exact:true}).fill('廊下で友人を呼ぶ');
   await page.getByRole('button',{name:'保存してカラーで再生成',exact:true}).click();
-  await expect(page.getByRole('alert')).toContainText('保存できません');expect(regenerations).toBe(0);
+  await expect(page.getByRole('alert')).toContainText('入力内容に不足または不整合');expect(regenerations).toBe(0);
   failSave=false;await page.getByRole('button',{name:'保存してカラーで再生成',exact:true}).click();
   await expect.poll(()=>regenerations).toBe(1);
   await page.screenshot({path:info.outputPath('orihime-pages.png'),fullPage:true});

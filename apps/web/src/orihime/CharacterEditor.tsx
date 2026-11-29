@@ -153,7 +153,7 @@ function CharacterEditorForm(props: CharacterEditorProps): React.JSX.Element {
   const appearanceField = ([field, choices]: [string, readonly AppearanceChoice[]]): React.JSX.Element => {
     const value = readNestedString(structuredFields, field);
     const hasCustomValue = value.length > 0 && !choices.some(choice=>choice.value===value);
-    return <label key={field}>{FIELD_LABELS[field] ?? field}<select value={value} onChange={event=>updateAppearance(field,event.target.value)}>
+    return <label key={field}>{FIELD_LABELS[field] ?? field}<select aria-label={FIELD_LABELS[field] ?? field} value={value} onChange={event=>updateAppearance(field,event.target.value)}>
       <option value="">未指定</option>{hasCustomValue && <option value={value}>{value}</option>}
       {choices.map(choice=><option key={choice.value} value={choice.value}>{choice.labelJa}</option>)}
     </select></label>;
@@ -164,7 +164,7 @@ function CharacterEditorForm(props: CharacterEditorProps): React.JSX.Element {
     <section aria-label="キャラクター編集">
       <p>キャラの見た目を変えたければ、内容を更新してから再生成してください。</p>
       <fieldset disabled={locked}>
-        <label>キャラの種類<select value={draft.entityType} onChange={event=>setDraft(current=>({...current,entityType:event.target.value as EntityRecord['entity_type']}))}>
+        <label>キャラの種類<select aria-label="キャラの種類" value={draft.entityType} onChange={event=>setDraft(current=>({...current,entityType:event.target.value as EntityRecord['entity_type']}))}>
           <option value="character">人間</option><option value="nonhuman">人外・動物</option><option value="object">物・アイテム</option>
         </select></label>
         <p>種類の判定が違う場合は、ここで直せます。変更した種類の見た目設定が保存されます。</p>

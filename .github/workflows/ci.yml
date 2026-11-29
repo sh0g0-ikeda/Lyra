@@ -110,10 +110,6 @@ jobs:
       - name: Run browser smoke tests
         run: npm --prefix apps/web run e2e
 
-      - name: Run Orihime browser workflow
-        working-directory: apps/web
-        run: npx playwright test --config playwright.orihime.config.ts
-
       - name: Upload story page estimate visual checks
         if: always()
         uses: actions/upload-artifact@v4
@@ -122,6 +118,66 @@ jobs:
           path: apps/web/test-results/**/page-estimate-*.png
           if-no-files-found: ignore
           retention-days: 7
+
+  orihime-verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      DO_NOT_TRACK: '1'
+      OTEL_SDK_DISABLED: 'true'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.2'
+
+      - name: Install backend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install frontend dependencies
+        run: npm --prefix apps/web ci
+
+      - name: Build Orihime frontend
+        env:
+          ORIHIME_PUBLIC_ORIGIN: https://df7vyg7vsoo4d.cloudfront.net
+        run: npm --prefix apps/web run build:orihime
+
+      - name: Install Playwright Chromium
+        working-directory: apps/web
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Orihime browser workflow
+        working-directory: apps/web
+        run: npx playwright test --config playwright.orihime.config.ts
+
+      - name: Upload verified Orihime frontend
+        uses: actions/upload-artifact@v4
+        with:
+          name: orihime-frontend-${{ github.sha }}
+          path: apps/web/dist-orihime/
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Upload Orihime browser results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: orihime-browser-results-${{ github.sha }}
+          path: apps/web/test-results/
+          retention-days: 3
+          if-no-files-found: ignore
 
   mobile-verify:
     # Keep browser dependency installation reproducible across runner-image rollouts.
