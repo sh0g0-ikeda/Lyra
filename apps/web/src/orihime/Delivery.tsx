@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import type { LyraApiClient } from '../lib/api';
 import type { PageRecord } from '../types/api';
 import { printOrihimeFourUp } from './print';
 import { parseOrihimeScreenplay } from './screenplay';
 import { buildReceiptLandingUrl, createShortReceipt, parseReceiptLocation, ReceiptError, resolveShortReceipt } from './receipt';
+import { OrihimePdfExporter } from './pdfExport';
 
 const IOS_STORE_URL = 'https://apps.apple.com/jp/app/lyra-mobile/id6797564060';
 const ANDROID_STORE_URL = 'https://play.google.com/store/apps/details?id=com.lyra.mobile';
@@ -13,12 +14,22 @@ const qrEnabled = import.meta.env.VITE_ORIHIME_QR_ENABLED !== 'false';
 
 export function Delivery(props: { api: LyraApiClient; token: string; session: { workId: string; episodeId: string; title: string }; pages: PageRecord[]; story: string; organizationId?: string | null }): React.JSX.Element {
   const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [qr, setQr] = useState<string | null>(null);
+  const [progress, setProgress] = useState('');
+  const busyRef = useRef(false);
+  const controller = useRef<AbortController | null>(null);
+  const exporter = useMemo(() => new OrihimePdfExporter({storage:sessionStorage,baseUrl:apiBaseUrl}), []);
+  useEffect(() => () => { controller.current?.abort(); }, []);
   const pages = useMemo(() => [...props.pages].sort((a,b)=>a.page_number-b.page_number), [props.pages]);
-  const run = (work:()=>Promise<void>):void => { setBusy(true); setError(''); void work().catch(e=>setError(e instanceof Error ? e.message : '出力できませんでした。')).finally(()=>setBusy(false)); };
+  const run = (work:(signal:AbortSignal)=>Promise<void>):void => {
+    if(busyRef.current)return;
+    const abort=new AbortController();controller.current=abort;busyRef.current=true;
+    setBusy(true);setError('');setProgress('出力を準備しています。この画面を開いたままお待ちください。');
+    void work(abort.signal).catch(cause=>{if(!abort.signal.aborted)setError(cause instanceof Error?cause.message:'出力できませんでした。');}).finally(()=>{if(controller.current===abort&&!abort.signal.aborted){busyRef.current=false;setBusy(false);setProgress('');}});
+  };
   return <section className="ori-delivery"><h2>印刷・持ち帰り</h2><p>{qrEnabled?'印刷して持ち帰るか、QRコードをスマホで読み取って漫画を受け取れます。':'印刷して持ち帰れます。スマホでの受取は準備中です。'}</p>
-    <button disabled={busy || pages.length!==4} onClick={()=>run(()=>printFourUp(props,pages))}>A4両面を印刷</button>
-    {qrEnabled && <button disabled={busy} onClick={()=>run(async()=>setQr(await createQr(props,pages)))}>スマホ受取QRを表示</button>}
-    {busy && <p role="status">出力を準備しています。この画面を開いたままお待ちください。</p>}
+    <button disabled={busy || pages.length!==4} onClick={()=>run(signal=>printFourUp(props,pages,signal))}>A4両面を印刷</button>
+    {qrEnabled && <button disabled={busy} onClick={()=>run(async signal=>{setQr(null);const image=await createQr(props,pages,exporter,signal,message=>{if(!signal.aborted)setProgress(message);});if(!signal.aborted)setQr(image);})}>スマホ受取QRを表示</button>}
+    {busy && <p role="status" aria-live="polite">{progress}</p>}
     {error && <p role="alert">{error}</p>}{qr && <div className="ori-receipt-qr"><img alt="漫画PDFを受け取るQRコード" src={qr}/><p>スマホのカメラで読み取ってください。<br/>リンクは短時間で失効するため、その場でダウンロードしてください。</p></div>}</section>;
 }
 
@@ -67,17 +78,17 @@ export function ReceivePage(): React.JSX.Element {
 function StoreLogo({platform}:{platform:'apple'|'android'}):React.JSX.Element {
   return platform==='apple' ? <svg viewBox="0 0 24 24" width="42" height="48" aria-hidden="true" fill="currentColor"><path d="M17.1 12.6c0-2 1.7-3 1.8-3.1-1-1.5-2.5-1.7-3-1.7-1.3-.2-2.5.8-3.2.8-.6 0-1.6-.8-2.6-.8-1.4 0-2.8.9-3.5 2.1-1.5 2.6-.4 6.5 1.1 8.6.7 1 1.4 2.1 2.5 2.1 1 0 1.4-.7 2.7-.7 1.2 0 1.6.7 2.7.6 1.1 0 1.8-1 2.5-2 .8-1.1 1.1-2.2 1.1-2.3-.1 0-2.1-.8-2.1-3.6ZM15 6.4c.6-.8 1-1.8.9-2.9-.9 0-2 .6-2.6 1.4-.6.7-1.1 1.8-1 2.8 1 .1 2-.5 2.7-1.3Z"/></svg> : <svg viewBox="0 0 24 24" width="48" height="48" aria-hidden="true" fill="currentColor"><path d="m6.1 5.1-1.5-2.6.8-.5L7 4.7a10 10 0 0 1 10 0L18.6 2l.8.5-1.5 2.6A8 8 0 0 1 21 11H3a8 8 0 0 1 3.1-5.9ZM7 8.5a.8.8 0 1 0 0-1.6.8.8 0 0 0 0 1.6Zm10 0a.8.8 0 1 0 0-1.6.8.8 0 0 0 0 1.6ZM3 12h18v7a1 1 0 0 1-1 1h-2v3h-2v-3H8v3H6v-3H4a1 1 0 0 1-1-1v-7ZM0 12h2v7H0v-7Zm22 0h2v7h-2v-7Z"/></svg>;
 }
-async function printFourUp(props: React.ComponentProps<typeof Delivery>, pages: readonly PageRecord[]): Promise<void> { if(pages.length!==4)throw new Error('A4両面印刷には4ページが必要です。'); const images=await loadImages(props,pages); await printOrihimeFourUp({title:props.session.title,script:props.story,imageUrls:images.map(i=>i.data)}); }
-async function createQr(props: React.ComponentProps<typeof Delivery>, pages: readonly PageRecord[]): Promise<string> {
+async function printFourUp(props: React.ComponentProps<typeof Delivery>, pages: readonly PageRecord[], signal:AbortSignal): Promise<void> { if(pages.length!==4)throw new Error('A4両面印刷には4ページが必要です。'); const images=await loadImages(props,pages); if(signal.aborted)throw new DOMException('処理を中止しました。','AbortError'); await printOrihimeFourUp({title:props.session.title,script:props.story,imageUrls:images.map(i=>i.data)}); }
+async function createQr(props: React.ComponentProps<typeof Delivery>, pages: readonly PageRecord[], exporter:OrihimePdfExporter, signal:AbortSignal, onProgress:(message:string)=>void): Promise<string> {
   const title=parseOrihimeScreenplay(props.story).filenameStem;
-  const jobId=await preparePdfExport(props.token,props.session.episodeId,pages.map(p=>p.id),title,props.organizationId);
-  const receipt=await createShortReceipt(props.token,jobId);
+  const jobId=await exporter.prepare({token:props.token,episodeId:props.session.episodeId,pages,filename:`${safeName(title)}.pdf`,organizationId:props.organizationId,signal,onProgress});
+  onProgress('スマホで受け取るQRコードを作成しています。');
+  const receipt=await createShortReceipt(props.token,jobId,signal);
   const landing=buildReceiptLandingUrl(window.location.origin,receipt.receipt_token);
   return QRCode.toDataURL(landing,{errorCorrectionLevel:'M',margin:4,width:640});
 }
 async function loadImages(props: React.ComponentProps<typeof Delivery>, pages: readonly PageRecord[]): Promise<Array<{data:string;type:'PNG'|'JPEG'|'WEBP'}>> { return Promise.all(pages.map(async page=>{if(!page.generated_image)throw new Error(`ページ ${page.page_number} の画像がありません。`);const response=await props.api.exportPageImage(page.id,props.organizationId,page.generated_image,true);return{data:await blobData(response.blob),type:response.contentType==='image/jpeg'?'JPEG':response.contentType==='image/webp'?'WEBP':'PNG'};})); }
-async function preparePdfExport(token:string,episodeId:string,pageIds:string[],title:string,organizationId?:string|null):Promise<string>{const scope=organizationId?`?organization_id=${encodeURIComponent(organizationId)}`:'';const response=await fetch(`${apiBaseUrl}/api/web/episodes/${encodeURIComponent(episodeId)}/exports${scope}`,{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({format:'pdf',page_ids:pageIds,filename:`${safeName(title)}.pdf`})});if(!response.ok)throw new Error('PDF出力を開始できませんでした。');const job=(await response.json()) as {job_id:string};for(let n=0;n<900;n+=1){await pause(1000);const status=await fetch(`${apiBaseUrl}/api/web/exports/${encodeURIComponent(job.job_id)}${scope}`,{headers:{Authorization:`Bearer ${token}`}});if(!status.ok)throw new Error('PDF出力の状態を確認できませんでした。');const result=(await status.json()) as {status:string;download_url?:string};if(result.status==='completed'&&result.download_url){if(validateSignedExportUrl(result.download_url)===null)throw new Error('受取URLを検証できませんでした。');return job.job_id;}if(result.status==='failed'||result.status==='canceled'||result.status==='cancelled')throw new Error('PDF出力に失敗しました。');}throw new Error('PDF出力が時間内に完了しませんでした。');}
 function validateSignedExportUrl(value:string):string|null{const configured:unknown=import.meta.env.VITE_TRUSTED_EXPORT_HOST_SUFFIXES;const raw=typeof configured==='string'?configured:'';const allowed=raw.split(',').map((suffix:string)=>suffix.trim().toLowerCase()).filter(Boolean);if(!allowed.length)return null;try{const url=new URL(value);const host=url.hostname.toLowerCase();return url.protocol==='https:'&&!url.username&&!url.password&&!url.port&&allowed.some((suffix:string)=>host===suffix||host.endsWith(`.${suffix}`))?url.toString():null;}catch{return null;}}
 function downloadSignedPdf(url:string):void{const link=document.createElement('a');link.href=url;link.referrerPolicy='no-referrer';link.rel='noreferrer';link.download='';document.body.append(link);link.click();link.remove();}
 function blobData(blob:Blob):Promise<string>{return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>typeof reader.result==='string'?resolve(reader.result):reject(new Error('画像を読み込めませんでした。'));reader.onerror=()=>reject(new Error('画像を読み込めませんでした。'));reader.readAsDataURL(blob);});}
-function safeName(value:string):string{const name=value.trim().replace(/[^A-Za-z0-9._ -]/gu,'-').replace(/[. ]+$/gu,'').slice(0,120);return name||'lyra-manga';}function pause(ms:number):Promise<void>{return new Promise(resolve=>setTimeout(resolve,ms));}
+function safeName(value:string):string{const name=value.trim().replace(/[^A-Za-z0-9._ -]/gu,'-').replace(/[. ]+$/gu,'').slice(0,120);return name||'lyra-manga';}

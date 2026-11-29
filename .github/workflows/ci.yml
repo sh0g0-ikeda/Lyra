@@ -152,7 +152,7 @@ jobs:
       - name: Verify Orihime receipt relay
         run: |
           node node_modules/typescript/bin/tsc -p ops/orihime-receipts/tsconfig.json
-          node node_modules/vitest/vitest.mjs run tests/unit/orihimeReceiptRelay.test.ts tests/unit/web/orihimeReceipt.test.ts
+          node node_modules/vitest/vitest.mjs run tests/unit/orihimeReceiptRelay.test.ts tests/unit/web/orihimeReceipt.test.ts tests/unit/web/orihimePdfExport.test.ts
           node ops/orihime-receipts/build.mjs
           RECEIPT_BUCKET=orihime-ci-receipts API_ORIGIN=https://app.lyra-editor.com PUBLIC_ORIGIN=https://df7vyg7vsoo4d.cloudfront.net TRUSTED_EXPORT_HOSTS=downloads.example.test AWS_REGION=us-east-1 AWS_EC2_METADATA_DISABLED=true node --input-type=module -e 'const {handler}=await import("./artifacts/orihime-receipts/lambda.mjs"); if(typeof handler!=="function")throw Error("Lambda handler export missing"); const result=await handler({rawPath:"/orihime-receipts",requestContext:{http:{method:"GET"}}});if(result.statusCode!==405)throw Error("Lambda smoke failed");'
 
@@ -163,6 +163,10 @@ jobs:
           path: artifacts/orihime-receipts/
           retention-days: 3
           if-no-files-found: error
+
+      - name: Lint Orihime frontend
+        working-directory: apps/web
+        run: npx eslint src/orihime
 
       - name: Build Orihime frontend
         env:
