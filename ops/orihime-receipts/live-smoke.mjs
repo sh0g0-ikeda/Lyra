@@ -36,6 +36,17 @@ try {
     await sample.body?.cancel();
     assert.ok(sample.status === 404 || sample.status === 410, 'Optional probe is absent or expired');
   }
+  const root = await fetch(origin + '/', { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(20_000) });
+  assert.equal(root.status, 200, 'Public frontend');
+  const html = await root.text();
+  const callback = await fetch(origin + '/auth/callback', { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(20_000) });
+  assert.equal(callback.status, 200, 'Authentication callback');
+  assert.equal(await callback.text(), html, 'Callback serves the same verified SPA');
+  const jsPath = html.match(/<script[^>]+src="(\/assets\/[A-Za-z0-9_.-]+\.js)"/u)?.[1];
+  const cssPath = html.match(/<link[^>]+href="(\/assets\/[A-Za-z0-9_.-]+\.css)"/u)?.[1];
+  assert.ok(jsPath && cssPath, 'Frontend references its built assets');
+  const hashAsset = async path => { const response = await fetch(origin + path, { redirect: 'error', signal: AbortSignal.timeout(20_000) }); assert.equal(response.status, 200, 'Built asset'); return createHash('sha256').update(new Uint8Array(await response.arrayBuffer())).digest('hex'); };
+  result.frontend = { index_sha256: createHash('sha256').update(html).digest('hex'), js_path: jsPath, js_sha256: await hashAsset(jsPath), css_path: cssPath, css_sha256: await hashAsset(cssPath) };
   console.log('ORIHIME_DEPLOYED_RECEIPT ' + JSON.stringify(result));
 } catch {
   console.error('Orihime public receipt deployment verification failed; response bodies and signed URLs are omitted.');
