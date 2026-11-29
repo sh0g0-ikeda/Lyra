@@ -13,6 +13,8 @@ import {updateEntityBodySchema,parseStructuredFields,confirmEntityReferenceBodyS
 const stamp='2026-11-29T00:00:00.000Z';
 const ids={work:'11111111-1111-4111-8111-111111111111',chapter:'22222222-2222-4222-8222-222222222222',episode:'33333333-3333-4333-8333-333333333333',entity:'44444444-4444-4444-8444-444444444444',batch:'55555555-5555-4555-8555-555555555555'};
 const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7ZkAAAAASUVORK5CYII=','base64');
+// A local, synthetic full-body fixture makes card framing/cropping visible in CI screenshots.
+const portraitFixture=Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="480" height="720" viewBox="0 0 480 720"><defs><linearGradient id="bg" x2="0" y2="1"><stop stop-color="#e3dbef"/><stop offset="1" stop-color="#a39bb5"/></linearGradient></defs><rect width="480" height="720" fill="url(#bg)"/><ellipse cx="240" cy="681" rx="95" ry="12" fill="#81788f"/><path d="M190 202Q151 137 176 77Q215 20 267 52Q327 77 301 202L277 243H195Z" fill="#242033"/><ellipse cx="240" cy="130" rx="49" ry="64" fill="#efd8c6"/><path d="M187 116Q186 42 249 53Q304 60 291 124L258 87L231 116L219 89Z" fill="#242033"/><path d="M224 181L257 181L261 223H220Z" fill="#efd8c6"/><path d="M176 218L218 201L240 223L263 201L306 218L335 386L305 398L275 286L286 425H196L204 286L174 398L145 386Z" fill="#4b3b68"/><path d="M215 205L240 224L266 205L260 276L220 276Z" fill="#f9f1e8"/><path d="M197 419L285 419L307 486H175Z" fill="#322c43"/><path d="M189 482H229L221 641H187Z M250 482H291L294 641H259Z" fill="#dbbfac"/><path d="M186 611H223L225 670Q206 687 177 674Z M257 611H294L306 673Q277 689 258 671Z" fill="#242033"/><circle cx="223" cy="131" r="4" fill="#59456e"/><circle cx="259" cy="131" r="4" fill="#59456e"/><path d="M232 161Q241 167 250 161" fill="none" stroke="#ac7c78" stroke-width="2"/></svg>`);
 const receiptToken='a'.repeat(22);
 test.beforeEach(async({context})=>{
   await context.route('**/*',route=>{const url=new URL(route.request().url());return url.hostname==='127.0.0.1'||url.hostname==='localhost'?route.continue():route.abort();});
@@ -61,6 +63,7 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
     if(path.endsWith('/accept')){if(kind==='pages')generated=true;else ready=true;return route.fulfill({json:batch('completed')});}
     if(path.endsWith('/reference-set'))return route.fulfill({json:{entity_id:ids.entity,primary_ref_id:ready?'ref-1':null,status:ready?'ready':'empty',updated_at:stamp,reference_images:[]}});
     if(path.endsWith('/states'))return route.fulfill({json:{entity_states:[]}});
+    if(path.includes('/entities/')&&(path.endsWith('/image')||path.endsWith('/export-image')))return route.fulfill({contentType:'image/svg+xml',body:portraitFixture});
     if(path.endsWith('/image')||path.endsWith('/export-image'))return route.fulfill({contentType:'image/png',body:pixel});
     if(path.endsWith('/generate-page-skeleton')){designed=true;return route.fulfill({json:{pages_created:4,panels_created:4,story_plan_applied:false}});}
     if(path.endsWith('/autofill-pages-from-story'))return route.fulfill({json:{job_id:'job-1'}});
@@ -83,6 +86,8 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   });
   await page.goto('/');
   await expect(page.getByRole('heading',{name:/あなたの物語を、.*4ページの漫画に。/})).toBeVisible();
+  await expect(page.getByAltText('Lyra Orihimeのロゴ')).toBeVisible();
+  await expect.poll(()=>page.getByAltText('Lyra Orihimeのロゴ').evaluate(element=>(element as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   await expect(page.getByText('クレジット',{exact:true})).toHaveCount(0);
   await page.screenshot({path:info.outputPath('orihime-start.png'),fullPage:true});
   await page.getByRole('button',{name:'新規作成',exact:true}).click();
@@ -92,6 +97,15 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   await expect(page.getByRole('button',{name:'次へ',exact:true})).toBeEnabled();
   await page.getByRole('button',{name:'次へ',exact:true}).click();
   await expect(page.getByRole('button',{name:'保存して再生成',exact:true})).toBeVisible();
+  if(entityType==='character'){
+    await page.emulateMedia({reducedMotion:'reduce'});
+    expect(await page.locator('.ori-character-card').first().evaluate(element=>getComputedStyle(element).animationName)).toBe('none');
+    await page.keyboard.press('Tab');
+    await page.locator('.ori-character-card .ori-card-select').first().focus();
+    expect(await page.locator('.ori-character-card .ori-card-select').first().evaluate(element=>parseFloat(getComputedStyle(element).outlineWidth))).toBeGreaterThanOrEqual(2);
+    await page.screenshot({path:info.outputPath('orihime-character-theme-focus.png'),fullPage:true});
+    await page.emulateMedia({reducedMotion:'no-preference'});
+  }
   if(entityType==='character'){
     for(const label of ['基本情報','目','髪','顔・表情','服装'])await expect(page.getByRole('heading',{name:label,exact:true})).toBeVisible();
     for(const label of ['第一印象','口の表情','服の印象'])await expect(page.getByLabel(label,{exact:true})).toHaveCount(0);
@@ -119,7 +133,9 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   await expect(page.getByRole('button',{name:'次へ',exact:true})).toBeEnabled();
   await page.getByRole('button',{name:'次へ',exact:true}).click();
   await page.getByRole('button',{name:'漫画を生成',exact:true}).click();
-  await expect(page.getByRole('button',{name:'A4両面を印刷',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'完成',exact:true})).toBeEnabled();
+  await expect(page.getByRole('button',{name:'A4両面を印刷',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'スマホ受取QRを表示',exact:true})).toHaveCount(0);
   await expect(page.getByRole('button',{name:'漫画PDFを保存',exact:true})).toHaveCount(0);
   await expect(page.locator('.ori-page-card')).toHaveCount(4);
   await expect(page.getByRole('textbox',{name:'状況',exact:true})).toBeVisible();
@@ -172,10 +188,21 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   expect(layoutSaved).toBeGreaterThan(calls.indexOf(`PUT /api/panels/${secondPanel.id}`));
   expect(layoutSaved).toBeLessThan(calls.indexOf(`POST /api/pages/${panel.page_id}/generate`));
   await page.screenshot({path:info.outputPath('orihime-pages.png'),fullPage:true});
+  await page.getByRole('button',{name:'完成',exact:true}).click();
+  await expect(page.locator('.ori-takeaway h1')).toContainText('持ち帰り');
+  await expect(page.locator('.ori-steps button').nth(5)).toHaveAttribute('aria-current','step');
+  await expect(page.getByRole('button',{name:'A4両面を印刷',exact:true})).toBeVisible();
+  if(entityType==='character'){
+    await page.getByRole('button',{name:'漫画に戻る',exact:true}).click();
+    await expect(page.getByRole('button',{name:'A4両面を印刷',exact:true})).toHaveCount(0);
+    await page.getByRole('button',{name:'完成',exact:true}).click();
+  }
+  await page.screenshot({path:info.outputPath('orihime-takeaway.png'),fullPage:true});
   await page.getByRole('button',{name:'スマホ受取QRを表示',exact:true}).click();
   if(entityType==='character'){
     await expect(page.locator('.ori-delivery [role="alert"]')).toBeVisible();
     await page.reload();
+    await expect(page.locator('.ori-steps button').nth(5)).toHaveAttribute('aria-current','step');
     await expect(page.getByRole('button',{name:'スマホ受取QRを表示',exact:true})).toBeVisible();
     await page.getByRole('button',{name:'スマホ受取QRを表示',exact:true}).click();
   }
@@ -189,6 +216,12 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   expect(shortLink.length).toBeLessThan(100);
   expect(QRCode.create(shortLink,{errorCorrectionLevel:'M'}).version).toBeLessThanOrEqual(6);
   await page.locator('.ori-receipt-qr').screenshot({path:info.outputPath('orihime-readable-qr.png')});
+  if(entityType==='character'){
+    await page.setViewportSize({width:390,height:844});
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1)).toBe(true);
+    await page.screenshot({path:info.outputPath('orihime-takeaway-mobile.png'),fullPage:true});
+    await page.setViewportSize({width:1365,height:900});
+  }
   expect(calls.some(c=>c==='GET /api/works')).toBe(false);
   page.on('dialog',d=>d.accept());await page.getByRole('button',{name:'終了',exact:true}).first().click();
   expect(await page.evaluate(()=>Object.keys(sessionStorage).some(key=>key.startsWith('orihime.pdf-export.')))).toBe(false);

@@ -9,8 +9,10 @@ import { CharacterEditor } from './CharacterEditor';
 import { PageEditor } from './PageEditor';
 import { Delivery } from './Delivery';
 import './orihime.css';
+import './orihimeTheme.css';
+import './characterCards.css';
 
-const labels = ['はじめる', 'ストーリー', 'キャラを作る', 'キャラを直す', '漫画を作る'];
+const labels = ['はじめる', 'ストーリー', 'キャラを作る', 'キャラを直す', '漫画を作る', '持ち帰り'];
 const SESSION_PREFIX = 'lyra:orihime:';
 interface StoredVisit { session: OrihimeSession; story: string; step: number }
 function readVisit(key: string): StoredVisit | null {
@@ -18,7 +20,7 @@ function readVisit(key: string): StoredVisit | null {
     const value: unknown = JSON.parse(sessionStorage.getItem(key) ?? 'null');
     if (typeof value !== 'object' || value === null) return null;
     const v = value as Partial<StoredVisit>;
-    if (!v.session || typeof v.session.workId !== 'string' || typeof v.session.episodeId !== 'string' || typeof v.session.chapterId !== 'string' || typeof v.session.title !== 'string' || typeof v.story !== 'string' || typeof v.step !== 'number' || v.step < 2 || v.step > 5) return null;
+    if (!v.session || typeof v.session.workId !== 'string' || typeof v.session.episodeId !== 'string' || typeof v.session.chapterId !== 'string' || typeof v.session.title !== 'string' || typeof v.story !== 'string' || typeof v.step !== 'number' || v.step < 2 || v.step > 6) return null;
     return v as StoredVisit;
   } catch { return null; }
 }
@@ -46,6 +48,7 @@ export function OrihimeStudio(props: { token: string; sessionKey: string }): Rea
   const pagesQuery = useQuery({queryKey: [...scope, 'pages'], queryFn: () => api.getPages(session!.episodeId), enabled: session !== null});
   const entities = entitiesQuery.data?.entities ?? [];
   const pages = [...(pagesQuery.data?.pages ?? [])].sort((a, b) => a.page_number - b.page_number);
+  const hasCompleteBook = pages.length === 4 && pages.every(pageItem => pageItem.generated_image !== null);
   const entity = entities.find(e => e.id === selectedEntity) ?? entities[0];
   const page = pages.find(p => p.id === selectedPage) ?? pages[0];
   const statesQuery = useQuery({queryKey:[...scope,'states',entity?.id],queryFn:()=>api.getEntityStates(entity!.id),enabled:entity!==undefined});
@@ -96,12 +99,12 @@ export function OrihimeStudio(props: { token: string; sessionKey: string }): Rea
   };
 
   return <div className="orihime">
-    <header className="ori-header"><a className="ori-wordmark" href="#" onClick={e=>e.preventDefault()}>Lyra <span>Orihime</span></a><span className="ori-event">4ページの漫画制作体験</span>{session && <button className="ori-end" onClick={finish}>終了</button>}</header>
+    <header className="ori-header"><a className="ori-wordmark" href="#" onClick={e=>e.preventDefault()}><img className="ori-brand-mark" src="/orihime/brand/orihime-logo.png" alt="" aria-hidden="true"/><span className="ori-brand-type">Lyra <em>Orihime</em></span></a><span className="ori-event">4ページの漫画制作体験</span>{session && <button className="ori-end" onClick={finish}>終了</button>}</header>
     <nav className="ori-steps" aria-label="制作の手順">{labels.map((label,index)=><button key={label} type="button" disabled={busy || index===0 || index+1>step || (index===1 && entities.length>0)} aria-current={step===index+1?'step':undefined} onClick={()=>setStep(index+1)}><span>{index+1<step?<Check size={17}/>:index+1}</span>{label}</button>)}</nav>
     <main className="ori-main" aria-busy={busy}>
       {error && <div className="ori-error" role="alert"><strong>処理を完了できませんでした。</strong><p>{error}</p><p>保存済みの内容は残っています。同じボタンから再試行するか、スタッフにお声がけください。</p><button onClick={()=>setError('')}>閉じる</button></div>}
       {busy && <div className="ori-progress" role="status" aria-live="polite"><LoaderCircle className="spin" size={22}/><span>{progress || '準備しています…'}</span><small>この画面を開いたままお待ちください。</small></div>}
-      {step===1 && <section className="ori-start"><BookOpen size={42} strokeWidth={1.3}/><p className="ori-kicker">Lyra Orihime</p><h1>あなたの物語を、<br/>4ページの漫画に。</h1><p>用意したストーリーを貼り付けたら、キャラクターと漫画を作ります。<br/>できあがった漫画は、その場で直して持ち帰れます。</p><button className="ori-primary" disabled={busy} onClick={()=>void run(async flow=>{const created=await flow.create();setSession(created);setStep(2);})}>新規作成</button></section>}
+      {step===1 && <section className="ori-start"><img className="ori-start-art" src="/orihime/brand/orihime-logo.png" alt="Lyra Orihimeのロゴ"/><p className="ori-kicker">Lyra Orihime</p><h1>あなたの物語を、<br/>4ページの漫画に。</h1><p>用意したストーリーを貼り付けたら、キャラクターと漫画を作ります。<br/>できあがった漫画は、その場で直して持ち帰れます。</p><button className="ori-primary" disabled={busy} onClick={()=>void run(async flow=>{const created=await flow.create();setSession(created);setStep(2);})}>新規作成</button></section>}
       {step===2 && session && <section className="ori-story"><p className="ori-kicker">ストーリー</p><h1>ストーリーをコピペしてください！</h1><label className="ori-sr" htmlFor="ori-story">漫画4ページ分のストーリー</label><textarea id="ori-story" value={story} disabled={busy} onChange={e=>setStory(e.target.value)} placeholder="シナリイで作成した脚本を、ここに貼り付けてください。" autoFocus rows={17}/><div className="ori-bottom"><span>漫画は4ページで作成します。</span><button className="ori-primary" disabled={busy || story.trim()===''} onClick={()=>void run(async flow=>{await flow.saveStory(session,story);setStep(3);})}>次へ</button></div></section>}
       {(step===3 || step===4) && session && <section><div className="ori-heading"><div><p className="ori-kicker">キャラクター</p><h1>{step===3?'物語の登場人物を作ります。':'キャラの見た目を調整する。'}</h1></div>{step===3 && <button className="ori-primary" disabled={busy} onClick={()=>void run(async flow=>{await flow.characters(session);setCharactersComplete(true);sessionStorage.setItem(storageKey+':characters-complete','true');})}>キャラを自動で作成する</button>}</div>
         <div className="ori-character-grid">{entities.map(item=><EntityCard key={item.id} api={api} entity={item} scope={scope} selected={entity?.id===item.id} onSelect={()=>{if(busy)return;setSelectedEntity(item.id);if(step===3 && charactersComplete)setStep(4);}} onZoom={(url)=>setZoom({url,label:item.name})}/>)}</div>
@@ -117,8 +120,14 @@ export function OrihimeStudio(props: { token: string; sessionKey: string }): Rea
         <div className="ori-page-grid" role="region" aria-label="漫画ページ一覧（右から左）" tabIndex={0}>{pages.map(item=><PageCard key={item.id} api={api} page={item} scope={scope} selected={page?.id===item.id} onSelect={()=>setSelectedPage(item.id)} onZoom={url=>setZoom({url,label:`${item.page_number}ページ`})}/>)}</div>
         {!pages.length && <div className="ori-empty"><PenLine size={32}/><p>「漫画を生成」を押して、4ページをまとめて作成します。</p></div>}
         {page && <PageEditor key={`${page.id}:${page.updated_at}`} api={api} page={page} entities={entities} busy={busy} onRegenerate={()=>readVisit(storageKey)?.session.workId===session.workId?run(async flow=>{await flow.regeneratePage(page.id);}):Promise.resolve()} onChanged={refresh}/>}
-        {pages.length===4 && pages.every(p=>p.generated_image!==null) && <Delivery api={api} token={props.token} session={session} pages={pages} story={story}/>}
-        <div className="ori-bottom"><button disabled={busy} onClick={()=>setStep(4)}>キャラに戻る</button>{pages.length===4 && pages.every(p=>p.generated_image!==null) && <button disabled={busy} onClick={finish}>終了</button>}</div>
+<div className="ori-bottom"><button disabled={busy} onClick={()=>setStep(4)}>キャラに戻る</button><button className="ori-primary" disabled={busy || !hasCompleteBook} onClick={()=>{if (!busy && hasCompleteBook) setStep(6)}}>完成</button></div>
+      </section>}
+      {step===6 && session && <section className="ori-takeaway"><div className="ori-heading"><div><p className="ori-kicker">完成</p><h1>漫画の持ち帰り</h1></div></div>
+        {pagesQuery.isFetching && <p className="ori-takeaway-status" role="status" aria-live="polite">持ち帰り用の漫画を読み込んでいます。</p>}
+        {pagesQuery.isError && <p className="ori-takeaway-status" role="alert">漫画を読み込めませんでした。漫画に戻って、もう一度お試しください。</p>}
+        {!pagesQuery.isFetching && !pagesQuery.isError && !hasCompleteBook && <p className="ori-takeaway-status" role="alert">4ページの画像がそろっていないため、持ち帰りを表示できません。漫画に戻って内容を確認してください。</p>}
+        {hasCompleteBook && <Delivery api={api} token={props.token} session={session} pages={pages} story={story}/>}
+        <div className="ori-bottom"><button disabled={busy} onClick={()=>setStep(5)}>漫画に戻る</button></div>
       </section>}
     </main>
     <footer className="ori-footer">Lyra Orihime <span>わからないことがあれば、スタッフにお声がけください。</span></footer>
@@ -139,7 +148,7 @@ function ReferencePicture(props:{api:LyraApiClient;entity:EntityRecord;scope:rea
 function EntityCard(props:{api:LyraApiClient;entity:EntityRecord;scope:readonly unknown[];selected:boolean;onSelect:()=>void;onZoom:(url:string)=>void}):React.JSX.Element {
   const refs=useQuery({queryKey:[...props.scope,'references',props.entity.id,props.entity.updated_at],queryFn:()=>props.api.getEntityReferenceSet(props.entity.id)});
   const refId=refs.data?.primary_ref_id;
-  return <article className={`ori-character-card ${props.selected?'selected':''}`}><div className="ori-character-picture">{refId?<ReferencePicture {...props} refId={refId}/>:<div className="ori-image-placeholder"><Users size={32}/><span>画像の準備中</span></div>}</div><button className="ori-card-select" disabled={!refId} onClick={props.onSelect} aria-pressed={props.selected}><strong>{props.entity.name}</strong><span>見た目を調整</span></button></article>;
+  return <article className={`ori-character-card ${props.selected?'selected':''}`}><div className="ori-card-crown" aria-hidden="true"><span>LYRA ORIHIME</span><i/></div><div className="ori-character-picture">{refId?<ReferencePicture {...props} refId={refId}/>:<div className="ori-image-placeholder"><Users size={32}/><span>画像の準備中</span></div>}</div><button className="ori-card-select" disabled={!refId} onClick={props.onSelect} aria-pressed={props.selected}><strong>{props.entity.name}</strong><span>見た目を調整</span></button></article>;
 }
 function PageCard(props:{api:LyraApiClient;page:PageRecord;scope:readonly unknown[];selected:boolean;onSelect:()=>void;onZoom:(url:string)=>void}):React.JSX.Element {
   return <article className={`ori-page-card ${props.selected?'selected':''}`}><div className="ori-page-picture">{props.page.generated_image?<PagePicture {...props}/>:<div className="ori-image-placeholder"><BookOpen size={30}/><span>{props.page.status==='generating'?'生成中':'未生成'}</span></div>}</div><button className="ori-card-select" onClick={props.onSelect} aria-pressed={props.selected}><strong>{props.page.page_number}ページ</strong><span>このページを編集</span></button></article>;
@@ -151,5 +160,5 @@ function PagePicture(props:{api:LyraApiClient;page:PageRecord;scope:readonly unk
 
 function StateCard(props:{api:LyraApiClient;entityId:string;stateId:string;name:string;scope:readonly unknown[];onZoom:(url:string)=>void}):React.JSX.Element {
   const {url,error}=useBlobImage(()=>props.api.exportEntityStateReferenceImage(props.entityId,props.stateId),[...props.scope,'state-image',props.stateId]);
-  return <article className="ori-character-card"><div className="ori-character-picture">{url?<img src={url} alt={props.name}/>:<span>{error?'画像を準備してください':'読み込み中'}</span>}{url&&<button className="ori-zoom" aria-label={`${props.name}を拡大`} onClick={()=>props.onZoom(url)}><ZoomIn size={20}/></button>}</div><strong className="ori-state-name">{props.name}</strong></article>;
+  return <article className="ori-character-card ori-character-state-card"><div className="ori-card-crown" aria-hidden="true"><span>LYRA ORIHIME</span><i/></div><div className="ori-character-picture">{url?<img src={url} alt={props.name}/>:<span>{error?'画像を準備してください':'読み込み中'}</span>}{url&&<button className="ori-zoom" aria-label={`${props.name}を拡大`} onClick={()=>props.onZoom(url)}><ZoomIn size={20}/></button>}</div><strong className="ori-state-name">{props.name}</strong></article>;
 }
