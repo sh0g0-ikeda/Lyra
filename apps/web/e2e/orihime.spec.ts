@@ -81,7 +81,7 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   await page.getByRole('button',{name:'次へ',exact:true}).click();
   await expect(page.getByRole('button',{name:'保存して再生成',exact:true})).toBeVisible();
   if(entityType==='character'){
-    for(const label of ['基本情報','目','髪','その他の顔','服装'])await expect(page.getByRole('heading',{name:label,exact:true})).toBeVisible();
+    for(const label of ['基本情報','目','髪','顔・表情','服装'])await expect(page.getByRole('heading',{name:label,exact:true})).toBeVisible();
     for(const label of ['第一印象','口の表情','服の印象'])await expect(page.getByLabel(label,{exact:true})).toHaveCount(0);
     await page.getByLabel('髪色',{exact:true}).selectOption('black');
   }
@@ -114,6 +114,9 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   const positions=await pageStrip.locator('.ori-page-card').evaluateAll(elements=>elements.map(element=>({x:element.getBoundingClientRect().x,y:element.getBoundingClientRect().y})));
   for(let i=1;i<positions.length;i++){expect(positions[i-1].x).toBeGreaterThan(positions[i].x);expect(positions[i].y).toBeCloseTo(positions[0].y,0);}
   expect(await pageStrip.evaluate(element=>element.scrollWidth>element.clientWidth)).toBe(true);
+  const stripBounds=await pageStrip.boundingBox();
+  const firstPageBounds=await pageStrip.locator('.ori-page-card').first().boundingBox();
+  expect(firstPageBounds!.x+firstPageBounds!.width).toBeLessThanOrEqual(stripBounds!.x+stripBounds!.width+1);
   await expect(page.getByRole('heading',{name:'1ページ目',exact:true})).toBeVisible();
   await expect(page.getByRole('heading',{name:'コマ割りの選択',exact:true})).toBeVisible();
   const firstPanelButton=page.getByRole('button',{name:'1コマ目',exact:true});
@@ -142,6 +145,7 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   failSave=false;await page.getByRole('button',{name:'保存してカラーで再生成',exact:true}).click();
   await expect.poll(()=>regenerations).toBe(1);
   expect(appliedTemplates).toEqual(['climax_2']);
+  await expect(page.locator('.ori-layout-pending')).toHaveCount(0);
   expect(savedPanels.find(item=>item.id===panel.id)?.body.situation_text).toBe('廊下で友人を呼ぶ');
   expect(savedPanels.find(item=>item.id===secondPanel.id)?.body.situation_text).toBe('友人が笑う');
   const layoutSaved=calls.indexOf(`POST /api/pages/${panel.page_id}/layout-template`);

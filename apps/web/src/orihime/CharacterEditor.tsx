@@ -68,7 +68,7 @@ const groupsByType: Record<EntityRecord['entity_type'], AppearanceGroups> = {
     { title: '基本情報', fields: ['gender_expression', 'age_range', 'skin_tone', 'height', 'build', 'standing_style', 'art_style'] },
     { title: '目', fields: ['eyes.color', 'eyes.shape', 'eyes.eyelid_type', 'face_detail.eye_size', 'face_detail.eye_angle', 'face_detail.pupil_style', 'face_detail.under_eye_detail'] },
     { title: '髪', fields: ['hair.color', 'hair.length', 'hair.style', 'hair.arrangement', 'hair.bangs', 'hair_detail.front_shape', 'hair_detail.side_hair', 'hair_detail.back_shape'] },
-    { title: 'その他の顔', fields: ['face_shape', 'eyebrow_shape', 'nose_shape', 'mouth_shape', 'default_expression'] },
+    { title: '顔・表情', fields: ['face_shape', 'eyebrow_shape', 'nose_shape', 'mouth_shape', 'default_expression'] },
     { title: '服装', fields: ['clothing.category', 'clothing.main_color', 'outfit_detail.collar_shape', 'outfit_detail.sleeve_length', 'outfit_detail.skirt_or_pants_shape', 'outfit_detail.shoes', 'outfit_detail.socks_or_legwear'] },
   ],
   nonhuman: [{ title: '基本情報', fields: ['base_form', 'size', 'movement'] }, { title: '表現', fields: ['threat_level', 'art_style'] }],

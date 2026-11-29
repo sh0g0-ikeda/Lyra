@@ -105,6 +105,7 @@ export function PageEditor(props: Props): React.JSX.Element {
         const applied = await props.api.applyPageLayoutTemplate(props.page.id, pendingTemplate.id, false, props.organizationId);
         if (applied.template_id !== pendingTemplate.id || applied.panel_count !== ordered.length || applied.frames.length !== ordered.length || applied.created_panel_count !== 0 || applied.deleted_panel_count !== 0) throw new Error('コマ割りの適用結果を確認できませんでした。画像生成は開始していません。');
         setFrames(applied.frames);
+        setPendingTemplateId(null);
       } else {
         await props.api.replaceFrames(props.page.id, {
           frames: [...frames].sort((left, right) => left.reading_order - right.reading_order).map((frame, index) => ({
