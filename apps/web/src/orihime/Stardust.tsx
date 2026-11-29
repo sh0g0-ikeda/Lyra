@@ -1,5 +1,5 @@
 import {useEffect,useRef} from 'react';
-import {advanceStardust,createStardust,type StardustParticle,type StardustPointer} from './stardustField';
+import {advanceStardust,createStardust,retainStardustGlint,type StardustParticle,type StardustPointer} from './stardustField';
 import './stardust.css';
 
 const COLORS=['255,253,248','246,208,139','217,199,255'];
@@ -33,7 +33,7 @@ export function Stardust():React.JSX.Element {
     const fine=window.matchMedia('(any-pointer: fine)');
     const sprites=COLORS.map(color=>[glowSprite(color,false),glowSprite(color,true)]);
     let stars:StardustParticle[]=[],trail:TrailParticle[]=[];
-    let pointer:StardustPointer|null=null,width=0,height=0,raf=0,lastPaint=0,lastTrail=0,interactive=false;
+    let pointer:StardustPointer|null=null,width=0,height=0,raf=0,lastPaint=0,lastTrail=0,trailGlintIndex=0,interactive=false;
 
     const draw=(now:number,still=false):void=>{
       ctx.clearRect(0,0,width,height);ctx.globalCompositeOperation='lighter';
@@ -82,7 +82,7 @@ export function Stardust():React.JSX.Element {
       const count=Math.min(6,Math.max(2,Math.ceil(Math.hypot(dx,dy)/14)));
       for(let i=0;i<count;i++){
         const along=(i+1)/count,angle=Math.random()*Math.PI*2;
-        trail.push({x:pointer.x-dx*(1-along),y:pointer.y-dy*(1-along),vx:Math.cos(angle)*22,vy:Math.sin(angle)*22+12,born:now,size:7+Math.random()*15,tone:i%3,glint:i===count-1});
+        trail.push({x:pointer.x-dx*(1-along),y:pointer.y-dy*(1-along),vx:Math.cos(angle)*22,vy:Math.sin(angle)*22+12,born:now,size:7+Math.random()*15,tone:i%3,glint:i===count-1&&retainStardustGlint(trailGlintIndex++)});
       }
       if(trail.length>MAX_TRAIL_PARTICLES)trail.splice(0,trail.length-MAX_TRAIL_PARTICLES);
     };

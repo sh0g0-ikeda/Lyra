@@ -4,6 +4,8 @@
 
 Increase the visible gold, white and lavender stardust over the existing nebula. The current page is mostly static; this change adds slow twinkling, a few larger four-point glints, pointer proximity illumination, soft repulsion followed by return, and a short fading dust trail. Keep every existing control, generation API, screen transition and image unchanged. This is the presentation layer under Unified Spec sections 2, 3 and 10; it does not change backend, credits, storage or receipt infrastructure.
 
+The star-shape refinement retains approximately 30 percent of the former cross-shaped stars, rounded to a whole particle and distributed across their original positions. Replace the others with small round particles, preserving the total count, positions, colors and interaction. Apply the same retention ratio to cross-shaped particles in the cursor trail. The supplied logo and other authored artwork remain unchanged.
+
 Use a fixed, aria-hidden canvas behind content, above the nebula, with pointer-events:none. Opaque forms, cards, artwork, QR white areas and dialogs remain above the effect. No pointer coordinates are stored or transmitted. Do not modify the separate white print document. Share the decoration between the studio and receipt screen without introducing a new visitor-facing control.
 
 ## Implementation boundaries

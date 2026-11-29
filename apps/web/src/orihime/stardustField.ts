@@ -9,6 +9,12 @@ const AREA_PER_PARTICLE=2800;
 const POINTER_RADIUS=170;
 const MAX_PUSH=58;
 const MAX_FRAME_GAP_MS=40;
+const GLINT_RETAIN_FRACTION=.3;
+
+/** Retain three of every ten former crosses, distributed across their original positions. */
+export function retainStardustGlint(index:number):boolean {
+  return Math.round((index+1)*GLINT_RETAIN_FRACTION)>Math.round(index*GLINT_RETAIN_FRACTION);
+}
 
 export function createStardust(width:number,height:number):StardustParticle[] {
   if(!Number.isFinite(width)||!Number.isFinite(height)||width<=0||height<=0)return [];
@@ -17,10 +23,11 @@ export function createStardust(width:number,height:number):StardustParticle[] {
   const count=Math.min(MAX_PARTICLES,Math.max(24,Math.round(width*height/AREA_PER_PARTICLE)));
   const columns=Math.max(1,Math.ceil(Math.sqrt(count*width/height)));
   const rows=Math.ceil(count/columns);
+  let glintIndex=0;
   return Array.from({length:count},(_,index)=>{
     const homeX=((index%columns)+.08+random()*.84)/columns*width;
     const homeY=(Math.floor(index/columns)+.08+random()*.84)/rows*height;
-    const glint=random()<.13;
+    const glint=random()<.13 && retainStardustGlint(glintIndex++);
     return {homeX,homeY,x:homeX,y:homeY,size:glint?18+random()*18:5+random()*8,phase:random()*Math.PI*2,speed:.45+random()*.55,tone:Math.floor(random()*3),glint,light:0};
   });
 }
