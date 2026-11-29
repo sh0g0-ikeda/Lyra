@@ -1,0 +1,40 @@
+.orihime-character-editor > fieldset,
+.orihime-state-editor > fieldset {
+  display: grid;
+  gap: 14px;
+}
+
+.orihime-character-identity,
+.orihime-character-appearance-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+}
+
+.orihime-appearance-groups,
+.orihime-state-editor {
+  display: grid;
+  gap: 16px;
+}
+
+.orihime-appearance-group {
+  border-top: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  padding-top: 14px;
+}
+
+.orihime-appearance-group h3,
+.orihime-state-editor h3 {
+  margin: 0 0 10px;
+  font-size: 1rem;
+}
+
+.orihime-appearance-features label,
+.orihime-character-editor > fieldset > label,
+.orihime-state-editor label {
+  display: grid;
+  gap: 6px;
+}
+
+.orihime-state-editor {
+  margin-top: 20px;
+}

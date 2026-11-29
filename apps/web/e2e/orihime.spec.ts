@@ -1,7 +1,8 @@
 import {test,expect} from '@playwright/test';
-import {updatePageSettingsBodySchema} from '../../../src/lib/validators/page.schema';
+import {applyPageLayoutTemplateBodySchema,updatePageSettingsBodySchema} from '../../../src/lib/validators/page.schema';
 import {updatePanelBodySchema} from '../../../src/lib/validators/panel.schema';
 import {replacePanelFramesBodySchema} from '../../../src/lib/validators/panelFrame.schema';
+import {buildPanelFrameTemplateInputs} from '../../../src/domain/constants/panelFrameTemplates';
 import {replacePanelEntityAssignmentsBodySchema} from '../../../src/lib/validators/panelEntityAssignment.schema';
 import {createEpisodeExportBodySchema} from '../../../src/lib/validators/episodeExport.schema';
 import {updateEntityBodySchema,parseStructuredFields,confirmEntityReferenceBodySchema} from '../../../src/lib/validators/entity.schema';
@@ -16,12 +17,16 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
   const calls:string[]=[];let extracted=false;let ready=false;let designed=false;let generated=false;let kind='character_references';let bootstrap=0;let failSave=false;let regenerations=0;
   const episode={id:ids.episode,chapter_id:ids.chapter,order:1,title:'織姫 001',version:1,updated_at:stamp,estimated_pages:4,story_full_draft:'',page_skeleton_generated:false};
-  const entity={id:ids.entity,work_id:ids.work,entity_type:entityType,name:'春',free_description:'外見の説明',structured_fields:entityType==='nonhuman'?{base_form:'wolf',size:'human_scale'}:entityType==='object'?{category:'tool',material:'metal'}:{hair:{color:'brown'}},prompt_supplement:null,speech_profile:{},status:'ready',created_at:stamp,updated_at:stamp};
+  const entity={id:ids.entity,work_id:ids.work,entity_type:entityType,name:'春',free_description:'外見の説明',structured_fields:entityType==='nonhuman'?{base_form:'wolf',size:'human_scale'}:entityType==='object'?{category:'tool',material:'metal'}:{hair:{color:'brown'},first_impression:'bright_friendly',face_detail:{mouth_default:'closed'},clothing:{category:'school_uniform',impression:'neat'}},prompt_supplement:null,speech_profile:{},status:'ready',created_at:stamp,updated_at:stamp};
   const entityUpdates:Record<string,unknown>[]=[];let referenceConfirmations=0;
-  const pages=()=>Array.from({length:4},(_,i)=>({id:`66666666-6666-4666-8666-66666666666${i}`,episode_id:ids.episode,page_number:i+1,layout_config:{},story_source_scene_ids:[],story_page_purpose:null,story_continuity_note:null,dialogue_mode:'image_baked',page_dialogue_toggle:true,generation_mode:'standard',generated_image:generated?{generated_at:stamp,generation_mode:'standard'}:null,status:generated?'generated':'draft',panel_count:1,frame_count:1,balloon_count:0,created_at:stamp,updated_at:stamp}));
+  const pages=()=>Array.from({length:4},(_,i)=>({id:`66666666-6666-4666-8666-66666666666${i}`,episode_id:ids.episode,page_number:i+1,layout_config:{},story_source_scene_ids:[],story_page_purpose:null,story_continuity_note:null,dialogue_mode:'image_baked',page_dialogue_toggle:true,generation_mode:'standard',generated_image:generated?{generated_at:stamp,generation_mode:'standard'}:null,status:generated?'generated':'draft',panel_count:2,frame_count:2,balloon_count:0,created_at:stamp,updated_at:stamp}));
   const batch=(status='quoted')=>({batch_id:ids.batch,work_id:ids.work,kind,episode_id:kind==='pages'?ids.episode:null,status,selection:'missing_only',render_style:'color',image_model:'gpt-image-2.5-sunburst',pricing_version:'v1',maximum_credits:1,auto_confirm:status==='completed',expires_at:'2099-01-01T00:00:00.000Z',accepted_at:status==='completed'?stamp:null,created_at:stamp,updated_at:stamp,progress:{total:0,completed:0,skipped:0,failed:0,active:0,pending:0},items:[],blockers:[],active_job_ids:[]});
   const panel={id:'77777777-7777-4777-8777-777777777777',page_id:'66666666-6666-4666-8666-666666666660',order:1,panel_role:'action',panel_size:'standard',situation_text:'教室で振り返る',composition:{source:'custom',gallery_item_id:null,composition_prompt:'教室',shot_type:'half_body',angle:'front',custom_note:null},dialogue_in_panel:true,dialogue:[{entity_id:ids.entity,text:'こんにちは',type:'speech',position:'top'}],sfx_text:null,background_note:'教室',panel_notes:null,entities:[{entity_id:ids.entity,role:'primary',expression:'calm',custom_expression:null,action:'standing_firm',custom_action:null,position:'center',facing_direction:'front',effect_note:null,state_id:null}]};
-  const frame={id:'88888888-8888-4888-8888-888888888888',page_id:panel.page_id,panel_id:panel.id,vertices:[{x:0,y:0},{x:1,y:0},{x:1,y:1},{x:0,y:1}],border_style:'solid',border_width:3,border_color:'#000000',z_index:1,reading_order:1};
+  const secondPanel={...panel,id:'77777777-7777-4777-8777-777777777778',order:2,situation_text:'友人が笑う'};
+  const frame={id:'88888888-8888-4888-8888-888888888888',page_id:panel.page_id,panel_id:panel.id,vertices:[{x:0,y:0},{x:1,y:0},{x:1,y:0.5},{x:0,y:0.5}],border_style:'solid',border_width:3,border_color:'#000000',z_index:1,reading_order:1};
+  let currentFrames=[frame,{...frame,id:'88888888-8888-4888-8888-888888888889',panel_id:secondPanel.id,vertices:[{x:0,y:0.5},{x:1,y:0.5},{x:1,y:1},{x:0,y:1}],reading_order:2}];
+  const appliedTemplates:string[]=[];
+  const savedPanels:Array<{id:string;body:Record<string,unknown>}>=[];
   await page.route('**/api/**',async route=>{
     const path=new URL(route.request().url()).pathname;const method=route.request().method();calls.push(method+' '+path);
     if(path==='/api/work-bootstraps'){bootstrap++;return route.fulfill({json:{work:{id:ids.work,title:'織姫 '+bootstrap},chapter:{id:ids.chapter},episode,mode:'one_shot'}});}
@@ -51,9 +56,14 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
     if(path==='/api/compositions')return route.fulfill({json:{compositions:[]}});
     if(path===`/api/web/episodes/${ids.episode}/exports`){createEpisodeExportBodySchema.parse(route.request().postDataJSON());expect(route.request().headers().authorization).toBeTruthy();return route.fulfill({status:202,json:{job_id:ids.batch,status:'queued'}});}
     if(path===`/api/web/exports/${ids.batch}`)return route.fulfill({json:{status:'completed',download_url:'https://downloads.example.test/comic.pdf?signature=test'}});
-    if(path.endsWith('/panels'))return route.fulfill({json:{panels:[panel]}});
-    if(path.endsWith('/frames')){if(method==='PUT')replacePanelFramesBodySchema.parse(route.request().postDataJSON());return route.fulfill({json:{frames:[frame]}});}
-    if(path.startsWith('/api/panels/')){if(method==='PUT'){if(path.endsWith('/entities'))replacePanelEntityAssignmentsBodySchema.parse(route.request().postDataJSON());else updatePanelBodySchema.parse(route.request().postDataJSON());}return route.fulfill({json:path.endsWith('/entities')?{entities:panel.entities}:panel});}
+    if(path.endsWith('/panels'))return route.fulfill({json:{panels:[panel,secondPanel]}});
+    if(path.endsWith('/layout-template')){
+      const body=applyPageLayoutTemplateBodySchema.parse(route.request().postDataJSON());expect(body.allow_panel_truncation).toBe(false);appliedTemplates.push(body.template_id);
+      currentFrames=buildPanelFrameTemplateInputs(body.template_id).map((input,index)=>({...currentFrames[index],vertices:input.vertices,border_style:input.borderStyle,border_width:input.borderWidth,border_color:input.borderColor,z_index:input.zIndex,reading_order:input.readingOrder,panel_id:[panel.id,secondPanel.id][index]}));
+      return route.fulfill({json:{template_id:body.template_id,panel_count:2,created_panel_count:0,deleted_panel_count:0,frames:currentFrames}});
+    }
+    if(path.endsWith('/frames')){if(method==='PUT')replacePanelFramesBodySchema.parse(route.request().postDataJSON());return route.fulfill({json:{frames:currentFrames}});}
+    if(path.startsWith('/api/panels/')){if(method==='PUT'){if(path.endsWith('/entities'))replacePanelEntityAssignmentsBodySchema.parse(route.request().postDataJSON());else{const body=updatePanelBodySchema.parse(route.request().postDataJSON());savedPanels.push({id:path.split('/').at(-1)!,body});}}return route.fulfill({json:path.endsWith('/entities')?{entities:panel.entities}:panel});}
     if(path.endsWith('/panels/order'))return route.fulfill({json:{panels:[panel]}});
     if(path.endsWith('/generate')){regenerations++;return route.fulfill({json:{job_id:'job-1'}});}
     if(/^\/api\/pages\/[^/]+$/u.test(path)){if(method==='PUT'){updatePageSettingsBodySchema.parse(route.request().postDataJSON());if(failSave)return route.fulfill({status:400,json:{error:{code:'VALIDATION_ERROR',message:'保存できません'}}});}return route.fulfill({json:pages()[0]});}
@@ -70,7 +80,11 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   await expect(page.getByRole('button',{name:'次へ',exact:true})).toBeEnabled();
   await page.getByRole('button',{name:'次へ',exact:true}).click();
   await expect(page.getByRole('button',{name:'保存して再生成',exact:true})).toBeVisible();
-  if(entityType==='character')await page.getByLabel('髪色',{exact:true}).selectOption('black');
+  if(entityType==='character'){
+    for(const label of ['基本情報','目','髪','その他の顔','服装'])await expect(page.getByRole('heading',{name:label,exact:true})).toBeVisible();
+    for(const label of ['第一印象','口の表情','服の印象'])await expect(page.getByLabel(label,{exact:true})).toHaveCount(0);
+    await page.getByLabel('髪色',{exact:true}).selectOption('black');
+  }
   else{
     await expect(page.getByLabel('髪色',{exact:true})).toHaveCount(0);
     if(entityType==='nonhuman')await page.getByLabel('基本の姿',{exact:true}).selectOption('dragon');
@@ -79,6 +93,7 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   await page.getByRole('button',{name:'保存して再生成',exact:true}).click();
   await expect.poll(()=>referenceConfirmations).toBe(1);
   expect(entityUpdates).toHaveLength(1);
+  if(entityType==='character')expect(entityUpdates[0]?.structured_fields).toMatchObject({first_impression:'bright_friendly',face_detail:{mouth_default:'closed'},clothing:{impression:'neat'}});
   if(entityType==='nonhuman'){
     await page.getByLabel('キャラの種類',{exact:true}).selectOption('character');
     await page.getByLabel('髪色',{exact:true}).selectOption('black');
@@ -95,11 +110,43 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   await expect(page.getByRole('button',{name:'漫画PDFを保存',exact:true})).toBeVisible();
   await expect(page.locator('.ori-page-card')).toHaveCount(4);
   await expect(page.getByRole('textbox',{name:'状況',exact:true})).toBeVisible();
+  const pageStrip=page.getByRole('region',{name:'漫画ページ一覧（右から左）'});
+  const positions=await pageStrip.locator('.ori-page-card').evaluateAll(elements=>elements.map(element=>({x:element.getBoundingClientRect().x,y:element.getBoundingClientRect().y})));
+  for(let i=1;i<positions.length;i++){expect(positions[i-1].x).toBeGreaterThan(positions[i].x);expect(positions[i].y).toBeCloseTo(positions[0].y,0);}
+  expect(await pageStrip.evaluate(element=>element.scrollWidth>element.clientWidth)).toBe(true);
+  await expect(page.getByRole('heading',{name:'1ページ目',exact:true})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'コマ割りの選択',exact:true})).toBeVisible();
+  const firstPanelButton=page.getByRole('button',{name:'1コマ目',exact:true});
+  const secondPanelButton=page.getByRole('button',{name:'2コマ目',exact:true});
+  await expect(firstPanelButton).toHaveAttribute('aria-pressed','true');
+  await expect(page.getByRole('heading',{name:'1コマ目',exact:true})).toBeVisible();
+  const activeColor=await firstPanelButton.evaluate(element=>getComputedStyle(element).backgroundColor);
+  expect(await secondPanelButton.evaluate(element=>getComputedStyle(element).backgroundColor)).not.toBe(activeColor);
+  await page.getByRole('textbox',{name:'状況',exact:true}).fill('廊下で友人を呼ぶ');
+  await secondPanelButton.click();
+  await expect(secondPanelButton).toHaveAttribute('aria-pressed','true');
+  await expect(page.getByRole('heading',{name:'2コマ目',exact:true})).toBeVisible();
+  await firstPanelButton.click();
+  await expect(page.getByRole('textbox',{name:'状況',exact:true})).toHaveValue('廊下で友人を呼ぶ');
+  await page.locator('[data-template-id="climax_2"]').click();
+  expect(appliedTemplates).toHaveLength(0);
+  await expect(page.getByRole('textbox',{name:'状況',exact:true})).toHaveValue('廊下で友人を呼ぶ');
+  await expect(page.getByRole('checkbox',{name:/コマ内に.*含める/})).toHaveCount(0);
+  await expect(page.getByText('コマ枠の配置を調整する',{exact:true})).toHaveCount(0);
+  const assignments=page.getByRole('heading',{name:'キャラ割り当て',exact:true});
+  const dialogue=page.getByRole('heading',{name:'セリフ',exact:true});
+  expect((await assignments.boundingBox())!.y).toBeLessThan((await dialogue.boundingBox())!.y);
   failSave=true;await page.getByRole('textbox',{name:'状況',exact:true}).fill('廊下で友人を呼ぶ');
   await page.getByRole('button',{name:'保存してカラーで再生成',exact:true}).click();
-  await expect(page.getByRole('alert')).toContainText('入力内容に不足または不整合');expect(regenerations).toBe(0);
+  await expect(page.getByRole('alert')).toContainText('保存できません');expect(regenerations).toBe(0);expect(appliedTemplates).toHaveLength(0);
   failSave=false;await page.getByRole('button',{name:'保存してカラーで再生成',exact:true}).click();
   await expect.poll(()=>regenerations).toBe(1);
+  expect(appliedTemplates).toEqual(['climax_2']);
+  expect(savedPanels.find(item=>item.id===panel.id)?.body.situation_text).toBe('廊下で友人を呼ぶ');
+  expect(savedPanels.find(item=>item.id===secondPanel.id)?.body.situation_text).toBe('友人が笑う');
+  const layoutSaved=calls.indexOf(`POST /api/pages/${panel.page_id}/layout-template`);
+  expect(layoutSaved).toBeGreaterThan(calls.indexOf(`PUT /api/panels/${secondPanel.id}`));
+  expect(layoutSaved).toBeLessThan(calls.indexOf(`POST /api/pages/${panel.page_id}/generate`));
   await page.screenshot({path:info.outputPath('orihime-pages.png'),fullPage:true});
   await page.getByRole('button',{name:'スマホ受取QRを表示',exact:true}).click();
   await expect(page.getByAltText('漫画PDFを受け取るQRコード')).toBeVisible();

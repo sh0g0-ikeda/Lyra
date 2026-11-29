@@ -113,7 +113,8 @@ export function OrihimeStudio(props: { token: string; sessionKey: string }): Rea
         <div className="ori-bottom"><button disabled={busy || (step===3 && entities.length>0)} onClick={()=>setStep(step===3?2:3)}>戻る</button><button className="ori-primary" disabled={busy || !entities.length || !charactersComplete} onClick={()=>setStep(step===3?4:5)}>次へ</button></div>
       </section>}
       {step===5 && session && <section><div className="ori-heading"><div><p className="ori-kicker">漫画</p><h1>物語を、カラー漫画に。</h1></div><button className="ori-primary" disabled={busy} onClick={()=>void run(async flow=>{await flow.pages(session);})}>漫画を生成</button></div>
-        <div className="ori-page-grid">{pages.map(item=><PageCard key={item.id} api={api} page={item} scope={scope} selected={page?.id===item.id} onSelect={()=>setSelectedPage(item.id)} onZoom={url=>setZoom({url,label:`${item.page_number}ページ`})}/>)}</div>
+        {pages.length > 0 && <p className="ori-page-hint">右から左へ、横にスクロールして4ページを確認できます。直したいページを選んでください。</p>}
+        <div className="ori-page-grid" role="region" aria-label="漫画ページ一覧（右から左）" tabIndex={0}>{pages.map(item=><PageCard key={item.id} api={api} page={item} scope={scope} selected={page?.id===item.id} onSelect={()=>setSelectedPage(item.id)} onZoom={url=>setZoom({url,label:`${item.page_number}ページ`})}/>)}</div>
         {!pages.length && <div className="ori-empty"><PenLine size={32}/><p>「漫画を生成」を押して、4ページをまとめて作成します。</p></div>}
         {page && <PageEditor key={`${page.id}:${page.updated_at}`} api={api} page={page} entities={entities} busy={busy} onRegenerate={()=>readVisit(storageKey)?.session.workId===session.workId?run(async flow=>{await flow.regeneratePage(page.id);}):Promise.resolve()} onChanged={refresh}/>}
         {pages.length===4 && pages.every(p=>p.generated_image!==null) && <Delivery api={api} token={props.token} session={session} pages={pages} story={story}/>}
