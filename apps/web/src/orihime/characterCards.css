@@ -183,10 +183,7 @@
   left: 13px;
   border: 1px solid rgba(217, 199, 255, .13);
   border-radius: 48% 52% 45% 55% / 41% 38% 62% 59%;
-  box-shadow:
-    -30px 47px 0 -30px rgba(230, 194, 124, .78),
-    47px 82px 0 -46px rgba(217, 199, 255, .65),
-    20px 130px 0 -19px rgba(230, 194, 124, .58);
+  box-shadow: 0 0 20px rgba(143, 107, 255, .08);
   pointer-events: none;
 }
 
