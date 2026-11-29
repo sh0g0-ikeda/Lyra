@@ -77,7 +77,7 @@ async function waitForFonts(document: Document): Promise<void> {
 async function waitForImages(document: Document): Promise<void> {
   await Promise.all(Array.from(document.images).map((image) => new Promise<void>((resolve, reject) => {
     const timer = window.setTimeout(() => reject(new OrihimePrintInputError('印刷用の画像を読み込めませんでした。')), imageTimeoutMs);
-    const done = (): void => { window.clearTimeout(timer); image.naturalWidth > 0 ? resolve() : reject(new OrihimePrintInputError('印刷用の画像を読み込めませんでした。')); };
+    const done = (): void => { window.clearTimeout(timer); if (image.naturalWidth > 0) resolve(); else reject(new OrihimePrintInputError('印刷用の画像を読み込めませんでした。')); };
     if (image.complete) { done(); return; }
     image.addEventListener('load', done, { once:true });
     image.addEventListener('error', () => { window.clearTimeout(timer); reject(new OrihimePrintInputError('印刷用の画像を読み込めませんでした。')); }, { once:true });

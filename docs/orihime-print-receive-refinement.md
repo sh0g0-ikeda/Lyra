@@ -17,7 +17,7 @@ Spec basis: Unified Spec §§2–5 (product, architecture, authentication, image
 
 Remove direct PDF-save controls from the exhibition frontend. A QR opens a login-free receipt page. Two separately labelled Apple/Android logo buttons open the corresponding Lyra store and initiate the manga PDF download irrespective of installation. Explain this actual behavior in the receipt text; never imply that installation can be verified.
 
-The current production PDF exporter is disabled. Investigate reuse of its authorized, bounded artifact flow before choosing the narrowest compatible delivery path. Do not merely reveal a button that invokes a disabled API. Never put the exhibition access token or a privileged upload credential in the QR/browser bundle, or make the private image bucket public. Any required additive delivery contract must have bounded inputs, owner-checked creation, capability-scoped public receipt and explicit expiry.
+The production PDF exporter has been enabled with the user's approval and its existing authorized, bounded artifact flow is reused. Readable QR codes now use the short, five-minute receipt contract in `orihime-readable-qr-design.md`. Never put the exhibition access token or a privileged upload credential in the QR/browser bundle, or make the private image bucket public. The isolated relay retains owner-checked creation, capability-scoped public receipt and explicit expiry.
 
 ## Delegation and validation
 

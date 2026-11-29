@@ -49,7 +49,7 @@ export function parseOrihimeScreenplay(script: string): OrihimeScreenplay {
 }
 
 export function filenameStemForTitle(title: string): string {
-  const stem = title.replace(/[\\/:*?"<>|\u0000-\u001f]/gu, '').trim().replace(/\s+/gu, ' ');
+  const stem = Array.from(title).filter(char => char.charCodeAt(0) > 31).join('').replace(/[\\/:*?"<>|]/gu, '').trim().replace(/\s+/gu, ' ');
   return stem.length > 0 ? stem.slice(0, MAX_TITLE_LENGTH) : '作品';
 }
 

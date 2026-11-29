@@ -211,6 +211,20 @@ jobs:
           retention-days: 3
           if-no-files-found: ignore
 
+  orihime-live-receipt:
+    if: github.head_ref == 'feature/orihime-exhibition-20261129'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Verify deployed public receipt boundaries and available synthetic fixture
+        run: node ops/orihime-receipts/live-smoke.mjs
+
   mobile-verify:
     # Keep browser dependency installation reproducible across runner-image rollouts.
     runs-on: ubuntu-24.04
