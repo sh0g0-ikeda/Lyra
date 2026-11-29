@@ -36,6 +36,16 @@ Parameters:
     Default: app.lyra-editor.com
     Description: Existing HTTPS API origin. Must not resolve to another CloudFront distribution.
     AllowedPattern: '^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$'
+  ReceiptRelayDomainName:
+    Type: String
+    Default: ''
+    Description: Optional AWS_IAM Lambda Function URL hostname for short receipt links.
+    AllowedPattern: '^$|^[a-z0-9]+\.lambda-url\.[a-z0-9-]+\.on\.aws$'
+  ReceiptRelayOacId:
+    Type: String
+    Default: ''
+    Description: Lambda origin access control ID from the isolated receipt relay stack.
+    AllowedPattern: '^$|^E[A-Z0-9]+$'
   PriceClass:
     Type: String
     Default: PriceClass_100
@@ -46,6 +56,7 @@ Parameters:
     Description: CloudFront price class. PriceClass_100 is the lowest-cost option.
 
 Conditions:
+  ReceiptRelayEnabled: !Not [!Equals [!Ref ReceiptRelayDomainName, '']]
   CustomDomainEnabled: !Equals [!Ref UseCustomDomain, 'true']
   Route53DnsEnabled: !And
     - !Condition CustomDomainEnabled
@@ -120,6 +131,17 @@ Resources:
             - EventType: viewer-request
               FunctionARN: !GetAtt FrontendSpaRouter.FunctionARN
         CacheBehaviors:
+          - !If
+            - ReceiptRelayEnabled
+            - PathPattern: '/orihime-receipts*'
+              TargetOriginId: orihime-receipt-relay
+              ViewerProtocolPolicy: redirect-to-https
+              AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+              CachedMethods: [GET, HEAD]
+              CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+              OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+              Compress: true
+            - !Ref 'AWS::NoValue'
           - PathPattern: '/api'
             TargetOriginId: lyra-existing-api
             ViewerProtocolPolicy: redirect-to-https
@@ -141,6 +163,16 @@ Resources:
         HttpVersion: http2and3
         IPV6Enabled: true
         Origins:
+          - !If
+            - ReceiptRelayEnabled
+            - Id: orihime-receipt-relay
+              DomainName: !Ref ReceiptRelayDomainName
+              OriginAccessControlId: !Ref ReceiptRelayOacId
+              CustomOriginConfig:
+                OriginProtocolPolicy: https-only
+                OriginSSLProtocols: [TLSv1.2]
+                OriginReadTimeout: 30
+            - !Ref 'AWS::NoValue'
           - DomainName: !GetAtt FrontendBucket.RegionalDomainName
             Id: frontend-s3-origin
             OriginAccessControlId: !GetAtt FrontendOriginAccessControl.Id
@@ -172,6 +204,7 @@ Resources:
         function handler(event) {
           var request = event.request;
           if (request.uri === '/api' || request.uri.indexOf('/api/') === 0) return request;
+          if (request.uri === '/orihime-receipts' || request.uri.indexOf('/orihime-receipts/') === 0) return request;
           var last = request.uri.substring(request.uri.lastIndexOf('/') + 1);
           if (last.indexOf('.') === -1) request.uri = '/index.html';
           return request;

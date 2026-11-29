@@ -1,0 +1,318 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Private, isolated receipt relay resources for Orihime readable QR codes.",
+  "Parameters": {
+    "CodeBucket": {
+      "Type": "String",
+      "Description": "Existing us-east-1 artifact bucket containing the verified Lambda ZIP."
+    },
+    "CodeKey": {
+      "Type": "String",
+      "Description": "Object key of the verified Lambda ZIP in CodeBucket."
+    },
+    "DistributionId": {
+      "Type": "String",
+      "Description": "Existing Orihime CloudFront distribution ID allowed to invoke the Function URL.",
+      "AllowedPattern": "^[A-Z0-9]+$",
+      "ConstraintDescription": "Use a CloudFront distribution ID."
+    },
+    "PublicOrigin": {
+      "Type": "String",
+      "Description": "HTTPS public origin used in receipt URLs.",
+      "AllowedPattern": "^https://[^/]+$",
+      "ConstraintDescription": "Use an HTTPS origin without a path."
+    },
+    "ApiOrigin": {
+      "Type": "String",
+      "Default": "https://app.lyra-editor.com",
+      "Description": "Fixed existing Lyra API HTTPS origin used only for export-status requests.",
+      "AllowedPattern": "^https://[^/]+$",
+      "ConstraintDescription": "Use an HTTPS origin without a path."
+    },
+    "TrustedExportHosts": {
+      "Type": "String",
+      "Description": "Comma-separated allowlist of signed-PDF export hosts."
+    },
+    "ReservedConcurrentExecutions": {
+      "Type": "Number",
+      "Default": 0,
+      "MinValue": 0,
+      "MaxValue": 1000,
+      "Description": "Optional Lambda reserved concurrency. Set 0 to omit the property."
+    }
+  },
+  "Conditions": {
+    "HasReservedConcurrency": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "ReservedConcurrentExecutions"
+            },
+            "0"
+          ]
+        }
+      ]
+    }
+  },
+  "Resources": {
+    "ReceiptBucket": {
+      "Type": "AWS::S3::Bucket",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            {
+              "ServerSideEncryptionByDefault": {
+                "SSEAlgorithm": "AES256"
+              }
+            }
+          ]
+        },
+        "OwnershipControls": {
+          "Rules": [
+            {
+              "ObjectOwnership": "BucketOwnerEnforced"
+            }
+          ]
+        },
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "BlockPublicPolicy": true,
+          "IgnorePublicAcls": true,
+          "RestrictPublicBuckets": true
+        },
+        "LifecycleConfiguration": {
+          "Rules": [
+            {
+              "Id": "ExpireReceiptsAfterOneDay",
+              "Status": "Enabled",
+              "Prefix": "receipts/",
+              "ExpirationInDays": 1
+            }
+          ]
+        }
+      }
+    },
+    "ReceiptBucketPolicy": {
+      "Type": "AWS::S3::BucketPolicy",
+      "Properties": {
+        "Bucket": { "Ref": "ReceiptBucket" },
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Sid": "RequireSecureTransport",
+            "Effect": "Deny",
+            "Principal": "*",
+            "Action": "s3:*",
+            "Resource": [{ "Fn::GetAtt": ["ReceiptBucket", "Arn"] }, { "Fn::Sub": "${ReceiptBucket.Arn}/*" }],
+            "Condition": { "Bool": { "aws:SecureTransport": "false" } }
+          }]
+        }
+      }
+    },
+    "ReceiptFunctionRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "ReceiptBucketAndOwnLogsOnly",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "ReceiptObjectsOnly",
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:GetObject",
+                    "s3:PutObject",
+                    "s3:DeleteObject"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "${ReceiptBucket.Arn}/receipts/*"
+                  }
+                },
+                {
+                  "Sid": "OwnLogStreamsOnly",
+                  "Effect": "Allow",
+                  "Action": [
+                    "logs:CreateLogStream",
+                    "logs:PutLogEvents"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-orihime-receipts:*"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "ReceiptFunction": {
+      "Type": "AWS::Lambda::Function",
+      "DependsOn": "ReceiptFunctionLogGroup",
+      "Properties": {
+        "Code": {
+          "S3Bucket": {
+            "Ref": "CodeBucket"
+          },
+          "S3Key": {
+            "Ref": "CodeKey"
+          }
+        },
+        "Environment": {
+          "Variables": {
+            "API_ORIGIN": {
+              "Ref": "ApiOrigin"
+            },
+            "PUBLIC_ORIGIN": {
+              "Ref": "PublicOrigin"
+            },
+            "RECEIPT_BUCKET": {
+              "Ref": "ReceiptBucket"
+            },
+            "TRUSTED_EXPORT_HOSTS": {
+              "Ref": "TrustedExportHosts"
+            }
+          }
+        },
+        "Handler": "lambda.handler",
+        "FunctionName": {
+          "Fn::Sub": "${AWS::StackName}-orihime-receipts"
+        },
+        "MemorySize": 256,
+        "ReservedConcurrentExecutions": {
+          "Fn::If": [
+            "HasReservedConcurrency",
+            {
+              "Ref": "ReservedConcurrentExecutions"
+            },
+            {
+              "Ref": "AWS::NoValue"
+            }
+          ]
+        },
+        "Role": {
+          "Fn::GetAtt": [
+            "ReceiptFunctionRole",
+            "Arn"
+          ]
+        },
+        "Runtime": "nodejs22.x",
+        "Timeout": 15
+      }
+    },
+    "ReceiptFunctionLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/${AWS::StackName}-orihime-receipts"
+        },
+        "RetentionInDays": 3
+      }
+    },
+    "ReceiptFunctionUrl": {
+      "Type": "AWS::Lambda::Url",
+      "Properties": {
+        "AuthType": "AWS_IAM",
+        "TargetFunctionArn": {
+          "Fn::GetAtt": [
+            "ReceiptFunction",
+            "Arn"
+          ]
+        }
+      }
+    },
+    "ReceiptFunctionUrlCloudFrontPermission": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunctionUrl",
+        "FunctionName": {
+          "Ref": "ReceiptFunction"
+        },
+        "FunctionUrlAuthType": "AWS_IAM",
+        "Principal": "cloudfront.amazonaws.com",
+        "SourceArn": {
+          "Fn::Sub": "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${DistributionId}"
+        }
+      }
+    },
+    "ReceiptFunctionInvokeCloudFrontPermission": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Ref": "ReceiptFunction"
+        },
+        "InvokedViaFunctionUrl": true,
+        "Principal": "cloudfront.amazonaws.com",
+        "SourceArn": {
+          "Fn::Sub": "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${DistributionId}"
+        }
+      }
+    },
+    "ReceiptFunctionUrlOriginAccessControl": {
+      "Type": "AWS::CloudFront::OriginAccessControl",
+      "Properties": {
+        "OriginAccessControlConfig": {
+          "Name": {
+            "Fn::Sub": "${AWS::StackName}-orihime-receipts-lambda"
+          },
+          "Description": "SigV4 OAC for the Orihime receipt relay Lambda Function URL.",
+          "OriginAccessControlOriginType": "lambda",
+          "SigningBehavior": "always",
+          "SigningProtocol": "sigv4"
+        }
+      }
+    }
+  },
+  "Outputs": {
+    "FunctionUrl": {
+      "Description": "AWS_IAM protected receipt relay Function URL for the CloudFront origin.",
+      "Value": {
+        "Fn::GetAtt": [
+          "ReceiptFunctionUrl",
+          "FunctionUrl"
+        ]
+      }
+    },
+    "FunctionArn": {
+      "Description": "Receipt relay Lambda function ARN.",
+      "Value": {
+        "Fn::GetAtt": [
+          "ReceiptFunction",
+          "Arn"
+        ]
+      }
+    },
+    "OACId": {
+      "Description": "CloudFront Lambda Function URL origin access control ID.",
+      "Value": {
+        "Fn::GetAtt": [
+          "ReceiptFunctionUrlOriginAccessControl",
+          "Id"
+        ]
+      }
+    },
+    "ReceiptBucket": {
+      "Description": "Private receipt bucket name.",
+      "Value": {
+        "Ref": "ReceiptBucket"
+      }
+    }
+  }
+}

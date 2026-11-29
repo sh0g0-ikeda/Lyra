@@ -1,0 +1,118 @@
+import { z } from 'zod';
+import { createHash } from 'node:crypto';
+
+const MAX_BODY_BYTES = 1024;
+const MAX_JWT_BYTES = 8192;
+const MAX_UPSTREAM_BYTES = 8192;
+const TOKEN_PATTERN = /^[A-Za-z0-9_-]{22}$/u;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
+const UUID_SOURCE = '[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
+const SIGNATURE_PATTERN = /^[0-9a-f]{64}$/iu;
+const createSchema = z.object({ job_id: z.string().regex(UUID_PATTERN) }).strict();
+const resolveSchema = z.object({ receipt_token: z.string().regex(TOKEN_PATTERN) }).strict();
+const upstreamSchema = z.object({ status: z.literal('completed'), format: z.literal('pdf'), download_url: z.string().url() }).passthrough();
+
+export interface ReceiptRecord { downloadUrl: string; expiresAt: string; }
+export interface ReceiptStore { put(token: string, record: ReceiptRecord): Promise<boolean>; get(token: string): Promise<ReceiptRecord | null>; }
+export interface FunctionUrlEvent { rawPath?: string; requestContext: { http: { method: string } }; headers?: Record<string, string | undefined>; body?: string; isBase64Encoded?: boolean; }
+export interface FunctionUrlResponse { statusCode: number; headers: Record<string, string>; body: string; }
+export interface ReceiptRelayDependencies {
+  store: ReceiptStore;
+  fetch: typeof fetch;
+  now?: () => Date;
+  randomBytes?: (size: number) => Uint8Array;
+  trustedExportHosts: readonly string[];
+  apiOrigin: string;
+  publicOrigin: string;
+}
+
+export function createReceiptHandler(dependencies: ReceiptRelayDependencies): (event: FunctionUrlEvent) => Promise<FunctionUrlResponse> {
+  const now = dependencies.now ?? (() => new Date());
+  const randomBytes = dependencies.randomBytes ?? secureRandomBytes;
+  const apiOrigin = parseApiOrigin(dependencies.apiOrigin);
+  const publicOrigin = parseFixedHttpsOrigin(dependencies.publicOrigin);
+  const hosts = new Set(dependencies.trustedExportHosts.map(host => host.trim().toLowerCase()).filter(host => host.length > 0));
+  if (hosts.size === 0) throw new Error('Trusted export hosts are required');
+
+  return async (event): Promise<FunctionUrlResponse> => {
+    const method = event.requestContext.http.method.toUpperCase();
+    const path = event.rawPath ?? '';
+    if (method !== 'POST') return response(405, { error: 'method_not_allowed' }, { Allow: 'POST' });
+    const origin = header(event, 'origin');
+    if (origin !== undefined && origin !== publicOrigin.origin) return response(403, { error: 'forbidden' });
+    if (!hasValidBodyHash(event)) return response(400, { error: 'invalid_request' });
+    if (path === '/orihime-receipts') return create(event, dependencies, now, randomBytes, apiOrigin, hosts);
+    if (path === '/orihime-receipts/resolve') return resolve(event, dependencies.store, now, hosts);
+    return response(404, { error: 'not_found' });
+  };
+}
+
+async function create(event: FunctionUrlEvent, dependencies: ReceiptRelayDependencies, now: () => Date, randomBytes: (size: number) => Uint8Array, apiOrigin: URL, hosts: ReadonlySet<string>): Promise<FunctionUrlResponse> {
+  const authorization = header(event, 'x-orihime-authorization');
+  if (!isBearerAuthorization(authorization)) return response(401, { error: 'unauthorized' });
+  const parsed = parseBody(event, createSchema);
+  if ('error' in parsed) return response(parsed.error, { error: parsed.error === 413 ? 'payload_too_large' : 'invalid_request' });
+  let upstream: Response;
+  try {
+    upstream = await dependencies.fetch(new URL(`/api/web/exports/${parsed.value.job_id}`, apiOrigin), { method: 'GET', redirect: 'error', headers: { Authorization: authorization, Accept: 'application/json' }, signal: AbortSignal.timeout(10_000) });
+  } catch { return response(502, { error: 'export_unavailable' }); }
+  if (upstream.status === 401 || upstream.status === 403 || upstream.status === 404) return response(upstream.status, { error: upstream.status === 404 ? 'not_found' : 'unauthorized' });
+  if (!upstream.ok) return response(502, { error: 'export_unavailable' });
+  const upstreamBody = await boundedResponseText(upstream);
+  if (upstreamBody === null) return response(502, { error: 'export_unavailable' });
+  let status: z.infer<typeof upstreamSchema>;
+  try { status = upstreamSchema.parse(JSON.parse(upstreamBody)); } catch { return response(422, { error: 'export_not_ready' }); }
+  const expiresAt = signedUrlExpiry(status.download_url, hosts, now());
+  if (expiresAt === null) return response(422, { error: 'export_not_ready' });
+  const capped = new Date(Math.min(expiresAt.getTime(), now().getTime() + 5 * 60_000));
+  if (capped.getTime() <= now().getTime()) return response(422, { error: 'export_not_ready' });
+  const record = { downloadUrl: status.download_url, expiresAt: capped.toISOString() };
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const token = base64url(randomBytes(16));
+    if (!TOKEN_PATTERN.test(token)) return response(503, { error: 'receipt_unavailable' });
+    try { if (await dependencies.store.put(token, record)) return response(201, { receipt_token: token, expires_at: record.expiresAt }); }
+    catch { return response(503, { error: 'receipt_unavailable' }); }
+  }
+  return response(503, { error: 'receipt_unavailable' });
+}
+
+async function resolve(event: FunctionUrlEvent, store: ReceiptStore, now: () => Date, hosts: ReadonlySet<string>): Promise<FunctionUrlResponse> {
+  const parsed = parseBody(event, resolveSchema);
+  if ('error' in parsed) return response(parsed.error, { error: parsed.error === 413 ? 'payload_too_large' : 'invalid_request' });
+  let record: ReceiptRecord | null;
+  try { record = await store.get(parsed.value.receipt_token); } catch { return response(503, { error: 'receipt_unavailable' }); }
+  if (record === null) return response(404, { error: 'not_found' });
+  const expires = new Date(record.expiresAt);
+  if (!Number.isFinite(expires.getTime()) || expires.getTime() <= now().getTime()) return response(410, { error: 'expired' });
+  const signedExpiry = signedUrlExpiry(record.downloadUrl, hosts, now());
+  if (signedExpiry === null || signedExpiry.getTime() < expires.getTime()) return response(410, { error: 'expired' });
+  return response(200, { download_url: record.downloadUrl, expires_at: record.expiresAt });
+}
+
+function parseBody<T extends z.ZodType>(event: FunctionUrlEvent, schema: T): { value: z.infer<T> } | { error: 400 | 413 } {
+  if (event.isBase64Encoded || event.body === undefined || byteLength(event.body) > MAX_BODY_BYTES) return { error: event.body !== undefined && byteLength(event.body) > MAX_BODY_BYTES ? 413 : 400 };
+  try { const result = schema.safeParse(JSON.parse(event.body)); return result.success ? { value: result.data } : { error: 400 }; } catch { return { error: 400 }; }
+}
+function isBearerAuthorization(value: string | undefined): value is string { return value !== undefined && value.length <= MAX_JWT_BYTES + 7 && /^Bearer [^\s]+$/u.test(value); }
+function hasValidBodyHash(event: FunctionUrlEvent): boolean { const body = event.body; const provided = header(event, 'x-amz-content-sha256'); return body !== undefined && provided !== undefined && /^[0-9a-f]{64}$/iu.test(provided) && createHash('sha256').update(body).digest('hex') === provided.toLowerCase(); }
+function header(event: FunctionUrlEvent, name: string): string | undefined { const headers = event.headers ?? {}; const key = Object.keys(headers).find(candidate => candidate.toLowerCase() === name); return key === undefined ? undefined : headers[key]; }
+function response(statusCode: number, payload: Record<string, string>, extra: Record<string, string> = {}): FunctionUrlResponse { return { statusCode, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff', ...extra }, body: JSON.stringify(payload) }; }
+
+function signedUrlExpiry(value: string, hosts: ReadonlySet<string>, current: Date): Date | null {
+  let url: URL;
+  try { url = new URL(value); } catch { return null; }
+  if (url.protocol !== 'https:' || url.username !== '' || url.password !== '' || url.port !== '' || !hosts.has(url.hostname.toLowerCase())) return null;
+  if (!(new RegExp(`^/exports/${UUID_SOURCE}/episodes/${UUID_SOURCE}/${UUID_SOURCE}\\.pdf$`, 'iu')).test(url.pathname)) return null;
+  const date = url.searchParams.get('X-Amz-Date'); const seconds = url.searchParams.get('X-Amz-Expires'); const signature = url.searchParams.get('X-Amz-Signature');
+  if (date === null || seconds === null || signature === null || !SIGNATURE_PATTERN.test(signature) || !/^\d{8}T\d{6}Z$/u.test(date) || !/^\d+$/u.test(seconds)) return null;
+  const issued = new Date(`${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6, 8)}T${date.slice(9, 11)}:${date.slice(11, 13)}:${date.slice(13, 15)}Z`);
+  const ttl = Number(seconds); if (!Number.isSafeInteger(ttl) || ttl < 1 || ttl > 604800 || !Number.isFinite(issued.getTime())) return null;
+  const expiry = new Date(issued.getTime() + ttl * 1000); return expiry.getTime() > current.getTime() ? expiry : null;
+}
+async function boundedResponseText(response: Response): Promise<string | null> { const length = response.headers.get('content-length'); if (length !== null && (!/^\d+$/u.test(length) || Number(length) > MAX_UPSTREAM_BYTES)) return null; const body = response.body; if (body === null) return ''; const reader = body.getReader(); const chunks: Uint8Array[] = []; let total = 0; try { for (;;) { const part = await reader.read(); if (part.done) break; total += part.value.byteLength; if (total > MAX_UPSTREAM_BYTES) { await reader.cancel(); return null; } chunks.push(part.value); } return new TextDecoder().decode(concat(chunks, total)); } catch { return null; } finally { reader.releaseLock(); } }
+function concat(chunks: readonly Uint8Array[], total: number): Uint8Array { const result = new Uint8Array(total); let offset = 0; for (const chunk of chunks) { result.set(chunk, offset); offset += chunk.length; } return result; }
+function byteLength(value: string): number { return new TextEncoder().encode(value).byteLength; }
+function parseFixedHttpsOrigin(value: string): URL { const url = new URL(value); if (url.protocol !== 'https:' || url.pathname !== '/' || url.search || url.hash || url.username || url.password || url.port) throw new Error('Configured origin must be an HTTPS origin'); return url; }
+function parseApiOrigin(value: string): URL { const url = parseFixedHttpsOrigin(value); if (url.origin !== 'https://app.lyra-editor.com') throw new Error('API origin is not allowed'); return url; }
+function base64url(bytes: Uint8Array): string { return Buffer.from(bytes).toString('base64url'); }
+function secureRandomBytes(size: number): Uint8Array { return crypto.getRandomValues(new Uint8Array(size)); }

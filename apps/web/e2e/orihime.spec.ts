@@ -1,5 +1,8 @@
 import {test,expect} from '@playwright/test';
 import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import QRCode from 'qrcode';
+import {buildReceiptLandingUrl} from '../src/orihime/receipt';
 import {applyPageLayoutTemplateBodySchema,updatePageSettingsBodySchema} from '../../../src/lib/validators/page.schema';
 import {updatePanelBodySchema} from '../../../src/lib/validators/panel.schema';
 import {replacePanelFramesBodySchema} from '../../../src/lib/validators/panelFrame.schema';
@@ -10,6 +13,7 @@ import {updateEntityBodySchema,parseStructuredFields,confirmEntityReferenceBodyS
 const stamp='2026-11-29T00:00:00.000Z';
 const ids={work:'11111111-1111-4111-8111-111111111111',chapter:'22222222-2222-4222-8222-222222222222',episode:'33333333-3333-4333-8333-333333333333',entity:'44444444-4444-4444-8444-444444444444',batch:'55555555-5555-4555-8555-555555555555'};
 const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7ZkAAAAASUVORK5CYII=','base64');
+const receiptToken='a'.repeat(22);
 test.beforeEach(async({context})=>{
   await context.route('**/*',route=>{const url=new URL(route.request().url());return url.hostname==='127.0.0.1'||url.hostname==='localhost'?route.continue():route.abort();});
 });
@@ -28,6 +32,13 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   let currentFrames=[frame,{...frame,id:'88888888-8888-4888-8888-888888888889',panel_id:secondPanel.id,vertices:[{x:0,y:0.5},{x:1,y:0.5},{x:1,y:1},{x:0,y:1}],reading_order:2}];
   const appliedTemplates:string[]=[];
   const savedPanels:Array<{id:string;body:Record<string,unknown>}>=[];
+  await page.route('**/orihime-receipts',async route=>{
+    expect(route.request().method()).toBe('POST');
+    expect(route.request().postDataJSON()).toEqual({job_id:ids.batch});
+    expect(route.request().headers()['x-orihime-authorization']).toBeTruthy();
+    expect(route.request().headers()['x-amz-content-sha256']).toBe(createHash('sha256').update(route.request().postData()!).digest('hex'));
+    return route.fulfill({status:201,json:{receipt_token:receiptToken,expires_at:'2099-01-01T00:00:00.000Z'}});
+  });
   await page.route('**/api/**',async route=>{
     const path=new URL(route.request().url()).pathname;const method=route.request().method();calls.push(method+' '+path);
     if(path==='/api/work-bootstraps'){bootstrap++;return route.fulfill({json:{work:{id:ids.work,title:'織姫 '+bootstrap},chapter:{id:ids.chapter},episode,mode:'one_shot'}});}
@@ -162,7 +173,14 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   expect(layoutSaved).toBeLessThan(calls.indexOf(`POST /api/pages/${panel.page_id}/generate`));
   await page.screenshot({path:info.outputPath('orihime-pages.png'),fullPage:true});
   await page.getByRole('button',{name:'スマホ受取QRを表示',exact:true}).click();
-  await expect(page.getByAltText('漫画PDFを受け取るQRコード')).toBeVisible();
+  const qrImage=page.getByAltText('漫画PDFを受け取るQRコード');
+  await expect(qrImage).toBeVisible();
+  expect((await qrImage.boundingBox())!.width).toBeGreaterThanOrEqual(440);
+  expect(await qrImage.evaluate(element=>(element as HTMLImageElement).naturalWidth)).toBeGreaterThanOrEqual(600);
+  const shortLink=buildReceiptLandingUrl('https://df7vyg7vsoo4d.cloudfront.net',receiptToken);
+  expect(shortLink.length).toBeLessThan(100);
+  expect(QRCode.create(shortLink,{errorCorrectionLevel:'M'}).version).toBeLessThanOrEqual(6);
+  await page.locator('.ori-receipt-qr').screenshot({path:info.outputPath('orihime-readable-qr.png')});
   expect(calls.some(c=>c==='GET /api/works')).toBe(false);
   page.on('dialog',d=>d.accept());await page.getByRole('button',{name:'終了',exact:true}).first().click();
   await page.reload();await expect(page.getByRole('button',{name:'新規作成',exact:true})).toBeVisible();
@@ -173,7 +191,14 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
 
 test('QRの受取画面はログイン不要でAppleとAndroidそれぞれのストアとPDFの両方を開く',async({page},info)=>{
   let apiCalls=0;await page.route('**/api/**',async route=>{apiCalls++;await route.abort();});
-  await page.goto('/?receive=1#'+new URLSearchParams({url:'https://downloads.example.test/comic.pdf?signature=test'}).toString());
+  let relayCalls=0,expired=false;
+  await page.route('**/orihime-receipts/resolve',async route=>{
+    relayCalls++;
+    expect(route.request().postDataJSON()).toEqual({receipt_token:receiptToken});
+    expect(route.request().headers()['x-orihime-authorization']).toBeUndefined();
+    return route.fulfill(expired?{status:410,json:{error:'expired'}}:{json:{download_url:'https://downloads.example.test/comic.pdf?signature=test',expires_at:'2099-01-01T00:00:00.000Z'}});
+  });
+  await page.goto('/?receive=1#r='+receiptToken);
   await expect(page.getByRole('heading',{name:'作った漫画を、スマホへ。'})).toBeVisible();
   await page.evaluate(()=>{const opened:string[]=[];Object.assign(window,{__opened:opened});window.open=(url)=>{opened.push(String(url));return null;};document.addEventListener('click',event=>{const link=(event.target as Element).closest('a');if(link){opened.push(link.href);event.preventDefault();}},true);});
   await page.getByRole('button',{name:'Apple：ストアを開いて漫画PDFをダウンロード',exact:true}).click();
@@ -182,8 +207,15 @@ test('QRの受取画面はログイン不要でAppleとAndroidそれぞれのス
   await expect(page.getByRole('button',{name:'漫画PDFをもう一度保存',exact:true})).toHaveCount(0);
   await page.screenshot({path:info.outputPath('orihime-receive.png'),fullPage:true});
   expect(apiCalls).toBe(0);
+  expect(relayCalls).toBe(1);
+  await page.goto('/?receive=1#'+new URLSearchParams({url:'https://downloads.example.test/comic.pdf?signature=test'}).toString());
+  await expect(page.getByRole('heading',{name:'作った漫画を、スマホへ。'})).toBeVisible();
+  expect(relayCalls).toBe(1);
   await page.goto('/?receive=1#'+new URLSearchParams({url:'https://attacker.example.test/comic.pdf'}).toString());
   await expect(page.getByRole('heading',{name:'受取リンクを確認できません'})).toBeVisible();
+  expired=true;
+  await page.goto('/?receive=1#r='+receiptToken);
+  await expect(page.getByRole('heading',{name:'受取リンクの有効期限が切れています'})).toBeVisible();
 });
 
 test('縦書き脚本全文と右開きの漫画4ページをA4両面に配置する',async({page},info)=>{
