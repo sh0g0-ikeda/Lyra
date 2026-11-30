@@ -13,6 +13,17 @@ import {
 import type { StoryAiClientPort } from '../../../../src/services/story/StoryAiClientPort.js';
 
 describe('CharacterAutofillService', () => {
+  it('必須話者が未確定の抽出結果は保存処理を呼ばず失敗する', async () => {
+    const repository = new FakeCharacterAutofillRepository();
+    const savedEpisode = { ...episode(4), storyFullDraft: 'ユイ「いるよ」' };
+    const service = new CharacterAutofillService(storyRepository([savedEpisode, savedEpisode]), {} as StoryAiClientPort,
+      repository, async () => ({ candidates: [{ name: 'ユイ', entityType: null, freeDescription: null, structuredFields: {}, changes: [] }], unresolved: [] }));
+
+    await expect(service.autofillEpisodeCharacters('user', 'episode', 4, null))
+      .rejects.toMatchObject({ code: 'CHARACTER_AUTOFILL_INCOMPLETE' });
+    expect(repository.input).toBeNull();
+  });
+
   it('抽出の前後と保存境界で同じ話versionを引き渡す', async () => {
     const repository = new FakeCharacterAutofillRepository();
     const extractor: CharacterAutofillExtractor = async (_client, episode) => ({ candidates: [{

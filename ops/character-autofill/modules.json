@@ -1,0 +1,10 @@
+[
+  "dist/src/domain/constants/entityReference.js",
+  "dist/src/infrastructure/openai/OpenAIEntityReferencePromptCompiler.js",
+  "dist/src/repositories/CharacterAutofillRepository.js",
+  "dist/src/services/entity/EntityReferencePromptBuilder.js",
+  "dist/src/services/story/CharacterAppearanceCoverage.js",
+  "dist/src/services/story/CharacterAutofillFields.js",
+  "dist/src/services/story/CharacterAutofillService.js",
+  "dist/src/services/story/CharacterCastCoverage.js"
+]

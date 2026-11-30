@@ -10,6 +10,72 @@ import type {
 } from '../../../../src/services/story/StoryAiClientPort.js';
 
 describe('CharacterAppearanceCoverage', () => {
+  it('初回で不正だった名前の根拠を照合の正しい話者ラベルで修復する', async () => {
+    const manuscript = 'アキ「ユイではない」\nユイ「知らないよ」';
+    const client = new FakeStoryAiClient([
+      { name: 'アキ', name_quote: 'アキ「ユイではない」', entity_type: 'character', appearance: [], changes: [] },
+      { name: 'ユイ', name_quote: 'ユイではない', entity_type: 'character', appearance: [], changes: [] },
+    ], { additions: [{ name: 'ユイ', name_quote: 'ユイ「知らないよ」', entity_type: 'character', appearance: [], changes: [] }], unresolved: [] });
+
+    const result = await extractCharacterAutofillWithCoverage(client, episode(manuscript));
+
+    expect(result.candidates.map(candidate => candidate.name)).toEqual(['アキ', 'ユイ']);
+  });
+
+  it('話者が両パスから欠けた場合に一度だけ対象を絞って照合し不足を回収する', async () => {
+    const client = new FakeStoryAiClient([
+      { name: 'アキ', name_quote: 'アキ「おはよう」', entity_type: 'character', appearance: [], changes: [] },
+    ], [emptyCoverage(), { additions: [{ name: 'ユイ', name_quote: 'ユイ「おはよう」', entity_type: 'character', appearance: [], changes: [] }], unresolved: [] }]);
+
+    const result = await extractCharacterAutofillWithCoverage(client, episode('アキ「おはよう」\nユイ「おはよう」'));
+
+    expect(result.candidates.map(candidate => candidate.name)).toEqual(['アキ', 'ユイ']);
+    expect(client.coverageRequests).toHaveLength(2);
+    expect(JSON.parse(client.coverageRequests[1]!.userPrompt).required_missing_names).toEqual(['ユイ']);
+  });
+
+  it('必須話者の種類が未確定なら無言で欠落させず保存前に安定したエラーにする', async () => {
+    const client = new FakeStoryAiClient([
+      { name: 'ユイ', name_quote: 'ユイ「いるよ」', entity_type: null, appearance: [], changes: [] },
+    ], emptyCoverage());
+
+    await expect(extractCharacterAutofillWithCoverage(client, episode('ユイ「いるよ」')))
+      .rejects.toMatchObject({ code: 'CHARACTER_AUTOFILL_INCOMPLETE', statusCode: 503 });
+    expect(client.coverageRequests).toHaveLength(2);
+  });
+
+  it('外見の根拠がない人外判定を照合の人間判定と競合させて欠落させない', async () => {
+    const client = new FakeStoryAiClient([
+      { name: 'ユイ', name_quote: 'ユイ「いるよ」', entity_type: 'nonhuman', appearance: [], changes: [] },
+    ], { additions: [{ name: 'ユイ', name_quote: 'ユイ「いるよ」', entity_type: 'character', appearance: [], changes: [] }], unresolved: [] });
+
+    const result = await extractCharacterAutofillWithCoverage(client, episode('ユイは人間の学生だ。\nユイ「いるよ」'));
+
+    expect(result.candidates).toMatchObject([{ name: 'ユイ', entityType: 'character' }]);
+  });
+
+  it('明記された竜を照合の根拠なし人間判定で人間化しない', async () => {
+    const body = 'ルゥは青い竜だ。';
+    const client = new FakeStoryAiClient([
+      { name: 'ルゥ', name_quote: body, entity_type: 'nonhuman', appearance: [{ field: 'base_form', value: '青い竜', quote: body }], changes: [] },
+    ], { additions: [{ name: 'ルゥ', name_quote: 'ルゥ「いるよ」', entity_type: 'character', appearance: [], changes: [] }], unresolved: [] });
+
+    const result = await extractCharacterAutofillWithCoverage(client, episode(`${body}\nルゥ「いるよ」`));
+
+    expect(result.candidates).toMatchObject([{ name: 'ルゥ', entityType: 'nonhuman', structuredFields: { base_form: 'dragon' } }]);
+  });
+
+  it('原文に根拠のある人間と竜の矛盾を三度目のラベルだけで上書きしない', async () => {
+    const human = 'ユイは人間だ。';
+    const dragon = 'ユイは竜だ。';
+    const client = new FakeStoryAiClient([
+      { name: 'ユイ', name_quote: dragon, entity_type: 'nonhuman', appearance: [{ field: 'base_form', value: '竜', quote: dragon }], changes: [] },
+    ], { additions: [{ name: 'ユイ', name_quote: human, entity_type: 'character', appearance: [], changes: [] }], unresolved: [] });
+
+    await expect(extractCharacterAutofillWithCoverage(client, episode(`${human}\n${dragon}\nユイ「いるよ」`)))
+      .rejects.toMatchObject({ code: 'CHARACTER_AUTOFILL_INCOMPLETE' });
+  });
+
   it('初回と照合が落とした明示的な髪色と目色を原文から補う', async () => {
     const client = new FakeStoryAiClient(
       [{
@@ -439,10 +505,11 @@ describe('CharacterAppearanceCoverage', () => {
 
 class FakeStoryAiClient implements StoryAiClientPort {
   public coverageRequest: StoryAiModelRequest | null = null;
+  public coverageRequests: StoryAiModelRequest[] = [];
 
   public constructor(
     private readonly extraction: Awaited<ReturnType<NonNullable<StoryAiClientPort['extractCharacterAutofill']>>>,
-    private readonly coverage: CharacterAppearanceCoverageResponse,
+    private readonly coverage: CharacterAppearanceCoverageResponse | CharacterAppearanceCoverageResponse[],
   ) {}
 
   public async *streamCollaboration(): AsyncGenerator<string, void, void> {}
@@ -451,7 +518,8 @@ class FakeStoryAiClient implements StoryAiClientPort {
   public async extractCharacterAutofill() { return this.extraction; }
   public async reconcileCharacterAutofillCoverage(request: StoryAiModelRequest) {
     this.coverageRequest = request;
-    return this.coverage;
+    this.coverageRequests.push(request);
+    return Array.isArray(this.coverage) ? this.coverage[Math.min(this.coverageRequests.length - 1, this.coverage.length - 1)]! : this.coverage;
   }
 }
 

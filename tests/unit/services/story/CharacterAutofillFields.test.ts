@@ -6,6 +6,18 @@ import {
 } from '../../../../src/services/story/CharacterAutofillFields.js';
 
 describe('ストーリーからキャラクター編集欄へ自動入力', () => {
+  it.each(['青い目', '黒髪'])('通常の人物の特徴「%s」だけを人外の根拠にしない', value => {
+    const source = `ユイは${value}の学生だ。`;
+    const result = buildCharacterAutofillCandidates([source], [{ name: 'ユイ', name_quote: source, entity_type: 'nonhuman', appearance: [{ field: value === '黒髪' ? 'base_form' : 'distinctive_features', value, quote: source }], changes: [] }]);
+    expect(result[0]?.entityType).toBeNull();
+  });
+  it('人間の少年の姿をした幽霊は衣装と人型を保持して人間用の編集欄にする', () => {
+    const source = 'ユイは学ランを着た人間の少年の姿をした幽霊だ。';
+    const value = '学ランを着た人間の少年の姿をした幽霊';
+    const result = buildCharacterAutofillCandidates([source], [{ name: 'ユイ', name_quote: source, entity_type: 'nonhuman', appearance: [{ field: 'base_form', value, quote: source }], changes: [] }]);
+    expect(result[0]?.entityType).toBe('character');
+    expect(JSON.stringify(result[0]?.structuredFields)).toContain(value);
+  });
   // A literal screenplay speaker label proves that the named cast member is
   // present; negation inside that character's dialogue must not negate the name.
   it.each([

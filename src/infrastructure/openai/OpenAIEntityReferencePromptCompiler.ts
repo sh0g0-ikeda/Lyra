@@ -32,7 +32,7 @@ export class OpenAIEntityReferencePromptCompiler implements EntityReferencePromp
           content: [
             {
               type: 'input_text',
-              text: buildSystemPrompt(input.context.entityType),
+              text: buildSystemPrompt(input.context),
             },
           ],
         },
@@ -62,9 +62,11 @@ export class OpenAIEntityReferencePromptCompiler implements EntityReferencePromp
   }
 }
 
-function buildSystemPrompt(entityType: CompileEntityReferencePromptInput['context']['entityType']): string {
-  if (entityType === 'nonhuman') {
-    return buildNonhumanSystemPrompt();
+function buildSystemPrompt(context: CompileEntityReferencePromptInput['context']): string {
+  if (context.entityType === 'nonhuman') {
+    return hasNonEmptyNonhumanBaseForm(context.structuredFields)
+      ? buildNonhumanSystemPrompt()
+      : buildFormUnspecifiedNonhumanSystemPrompt();
   }
 
   return [
@@ -77,6 +79,21 @@ function buildSystemPrompt(entityType: CompileEntityReferencePromptInput['contex
     'Convert abstract personality traits into visible design cues, but do not add action, props, weapons, dramatic background, camera effects, text, or extra characters unless explicitly requested.',
     'Preserve all hard constraints exactly.',
     'The subject must be centered, single, fully visible from head to toe, with both hands and both feet visible, on a plain neutral background.',
+    'Use clear concrete visual language. Avoid vague praise words like beautiful, cool, high-quality, masterpiece, cinematic, or stunning.',
+    'Keep the final prompt between 150 and 220 words unless the brief is very simple.',
+  ].join(' ');
+}
+
+function buildFormUnspecifiedNonhumanSystemPrompt(): string {
+  return [
+    'Rewrite the provided manga non-human entity design brief into one optimized GPT Image 2 prompt for a neutral full-body entity reference.',
+    'Return only the final prompt text.',
+    'Write a compact natural-language art direction brief, not JSON and not a field-by-field list.',
+    'If the brief contains a named style reference title, preserve that title explicitly in the final prompt and honor the accompanying generalized style interpretation and style anchors as hard rendering constraints.',
+    'Treat the style reference as rendering treatment only. Do not let it override authored identity or silhouette details.',
+    'Preserve only the body, silhouette, clothing, and features expressly authored in the brief. Preserve an authored human-shaped silhouette and clothing when the brief provides them.',
+    'Do not infer a species, animal anatomy, horns, wings, tail, scales, or dragon traits. Do not add action, props, weapons, dramatic background, camera effects, text, or extra characters unless explicitly requested.',
+    'The subject must be centered, single, fully visible in its complete authored form, on a plain neutral background.',
     'Use clear concrete visual language. Avoid vague praise words like beautiful, cool, high-quality, masterpiece, cinematic, or stunning.',
     'Keep the final prompt between 150 and 220 words unless the brief is very simple.',
   ].join(' ');
@@ -97,6 +114,11 @@ function buildNonhumanSystemPrompt(): string {
     'Use clear concrete visual language. Avoid vague praise words like beautiful, cool, high-quality, masterpiece, cinematic, or stunning.',
     'Keep the final prompt between 150 and 220 words unless the brief is very simple.',
   ].join(' ');
+}
+
+function hasNonEmptyNonhumanBaseForm(structuredFields: Record<string, unknown>): boolean {
+  const baseForm = structuredFields.base_form;
+  return typeof baseForm === 'string' && baseForm.trim().length > 0;
 }
 
 function buildUserPrompt(compilerBrief: string): string {

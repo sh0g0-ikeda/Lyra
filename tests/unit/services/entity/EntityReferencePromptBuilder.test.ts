@@ -327,4 +327,27 @@ describe('EntityReferencePromptBuilder', () => {
     expect(brief).not.toContain('アダルト');
     expect(brief).not.toContain('both hands visible');
   });
+
+  it('does not default a form-unspecified nonhuman to a creature and preserves an authored human-shaped silhouette and clothing', () => {
+    const builder = new EntityReferencePromptBuilder();
+    const context: EntityReferenceContext = {
+      ...baseContext,
+      entityType: 'nonhuman',
+      name: 'Haru',
+      freeDescription: 'A human-shaped ghost wearing a black school uniform.',
+      structuredFields: {},
+      promptSupplement: null,
+    };
+
+    const prompt = builder.buildGenerationPrompt(context);
+    const brief = builder.buildCompilerBrief(context);
+
+    expect(prompt).toContain('manga non-human entity reference');
+    expect(prompt).toContain('human-shaped silhouette and clothing');
+    expect(prompt).toContain('Do not invent a species, animal anatomy, horns, wings, tail, scales, or dragon traits');
+    expect(prompt).not.toContain('manga creature reference');
+    expect(brief).toContain('Target image: manga non-human entity reference');
+    expect(brief).toContain('Preserve an authored human-shaped silhouette and clothing');
+    expect(brief).not.toContain('Target image: manga creature reference');
+  });
 });
