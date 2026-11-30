@@ -1,8 +1,19 @@
 // Run inside the candidate ARM image with --network none, before publication.
-import {createRequire} from 'node:module';
+import {createRequire,syncBuiltinESMExports} from 'node:module';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 const root=process.env.CAST_RUNTIME_ROOT??'/app';
 const require=createRequire(root+'/package.json');
+const block=()=>{throw Error('Application network is disabled during runtime proof');};
+globalThis.fetch=block;
+for(const protocol of ['node:http','node:https']){const module=require(protocol);module.request=block;module.get=block;}
+syncBuiltinESMExports();
+const expected=JSON.parse(process.env.CAST_EXPECTED_MODULES??'[]');
+for(const row of expected){
+  assert.match(row.path,/^dist\/src\/[A-Za-z/]+\.js$/u);
+  assert.equal(createHash('sha256').update(readFileSync(root+'/'+row.path)).digest('hex'),row.sha256);
+}
 const sharp=require('sharp');
 assert.equal(process.arch,'arm64');
 assert.equal(process.getuid(),65532);
@@ -26,4 +37,4 @@ const prompt=new EntityReferencePromptBuilder().buildGenerationPrompt({name:'テ
 assert.ok(!prompt.includes('manga creature reference'));
 assert.ok(prompt.includes('学ラン'));
 assert.ok(prompt.includes('Do not invent a species'));
-console.log(JSON.stringify({runtime:Bun.version,architecture:process.arch,uid:process.getuid(),imageDecode:'passed',castRecovery:'passed',incompleteFailsBeforeSave:'passed',neutralNonhumanPrompt:'passed',compilerVersion:ENTITY_REFERENCE_PROMPT_COMPILER_VERSION,network:'none'}));
+console.log(JSON.stringify({runtime:Bun.version,architecture:process.arch,uid:process.getuid(),moduleChecks:expected.length,imageDecode:'passed',castRecovery:'passed',incompleteFailsBeforeSave:'passed',neutralNonhumanPrompt:'passed',compilerVersion:ENTITY_REFERENCE_PROMPT_COMPILER_VERSION,applicationNetwork:'blocked'}));

@@ -1,0 +1,41 @@
+name: Character cast patch artifact
+on:
+  push:
+    branches: [fix/character-cast-completeness-20261130]
+permissions:
+  contents: read
+jobs:
+  verify-patch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      DO_NOT_TRACK: '1'
+      OTEL_SDK_DISABLED: 'true'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.2'
+      - run: bun install --frozen-lockfile
+      - name: Verify cast and reference regressions
+        run: node node_modules/vitest/vitest.mjs run tests/unit/services/story/CharacterAutofillFields.test.ts tests/unit/services/story/CharacterAppearanceCoverage.test.ts tests/unit/services/story/CharacterAutofillService.test.ts tests/unit/services/story/CharacterCastCoverage.test.ts tests/unit/services/entity/EntityReferencePromptBuilder.test.ts tests/unit/infrastructure/openai/OpenAIEntityReferencePromptCompiler.test.ts
+      - run: bun run build
+      - name: Stage exact-source compiled modules
+        env:
+          CAST_SOURCE_COMMIT: ${{ github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$CAST_SOURCE_COMMIT"
+          node ops/character-autofill/stage-patch.mjs
+          python -m py_compile ops/character-autofill/assemble-patch.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: character-cast-patch-${{ github.sha }}
+          path: artifacts/character-cast-patch/
+          retention-days: 3
+          if-no-files-found: error
