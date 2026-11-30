@@ -58,6 +58,46 @@ describe('OrihimeWorkflow', () => {
     expect(resumed).toEqual(['paused']);
   });
 
+  it('受付直後に残高不足で停止した場合は自動再開せず理由を表示する', async () => {
+    const resumed: string[] = [];
+    const quoted = { ...emptyBatch('character_references'), status: 'quoted', accepted_at: null, expires_at: '2099-01-01T00:00:00.000Z' };
+    const paused = { ...emptyBatch('character_references'), status: 'paused', blockers: [{ code: 'INSUFFICIENT_CREDITS', item_id: null, target_id: null, message: 'Credit balance is insufficient', retryable: true }] };
+    const api = {
+      listGenerationBatches: async () => [quoted],
+      acceptGenerationBatch: async () => paused,
+      resumeGenerationBatch: async (id: string) => { resumed.push(id); return emptyBatch('character_references'); },
+    };
+    const workflow = new OrihimeWorkflow(api as never, { storage: mapStorage(new Map()) });
+
+    await expect(workflow.characters({ workId: 'work-1', chapterId: 'chapter-1', episodeId: 'episode-1', title: 'test' })).rejects.toThrow('展示用アカウントのクレジットが不足');
+    expect(resumed).toEqual([]);
+  });
+
+  it('停止中の一括生成を明示的に再試行した場合は一度だけ再開する', async () => {
+    const resumed: string[] = [];
+    const paused = { ...emptyBatch('character_references'), batch_id: 'paused', status: 'paused', blockers: [{ code: 'CAPACITY_WAIT', item_id: null, target_id: null, message: 'Generation capacity is temporarily unavailable', retryable: true }] };
+    const api = {
+      listGenerationBatches: async () => [paused],
+      resumeGenerationBatch: async (id: string) => { resumed.push(id); return { ...paused, status: 'running', blockers: [] }; },
+      getGenerationBatch: async () => paused,
+    };
+    const storage = new Map([['orihime.batch.paused.request-key', '00000000-0000-4000-8000-000000000001']]);
+    const workflow = new OrihimeWorkflow(api as never, { storage: mapStorage(storage) });
+
+    await expect(workflow.characters({ workId: 'work-1', chapterId: 'chapter-1', episodeId: 'episode-1', title: 'test' })).rejects.toThrow('混み合っています');
+    expect(resumed).toEqual(['paused']);
+    expect(storage.get('orihime.batch.paused.request-key')).toBe('00000000-0000-4000-8000-000000000001');
+  });
+
+  it('入力内容の変更を検出した場合は確認方法を日本語で表示する', async () => {
+    const review = { ...emptyBatch('character_references'), status: 'needs_review', blockers: [{ code: 'INPUT_CHANGED', item_id: null, target_id: null, message: 'Generation target changed after batch approval', retryable: false }] };
+    const running = { ...emptyBatch('character_references'), status: 'running' };
+    const api = { listGenerationBatches: async () => [running], getGenerationBatch: async () => review };
+    const workflow = new OrihimeWorkflow(api as never);
+
+    await expect(workflow.characters({ workId: 'work-1', chapterId: 'chapter-1', episodeId: 'episode-1', title: 'test' })).rejects.toThrow('入力内容が更新');
+  });
+
   it('画像生成が完了していても最新の脚本からキャラを抽出し不足分だけ生成する', async () => {
     const calls: unknown[] = [];
     const api = {

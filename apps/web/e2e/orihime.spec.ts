@@ -19,6 +19,54 @@ const receiptToken='a'.repeat(22);
 test.beforeEach(async({context})=>{
   await context.route('**/*',route=>{const url=new URL(route.request().url());return url.hostname==='127.0.0.1'||url.hostname==='localhost'?route.continue():route.abort();});
 });
+
+test('paused manga batch stops with a staff message and resumes the same batch once after funding',async({page})=>{
+  const pageIds=['66666666-6666-4666-8666-666666666660','66666666-6666-4666-8666-666666666661','66666666-6666-4666-8666-666666666662','66666666-6666-4666-8666-666666666663'];
+  const requestKey='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  let funded=false;let generated=false;let resumeCalls=0;let quoteCalls=0;
+  const pages=()=>pageIds.map((id,index)=>({id,episode_id:ids.episode,page_number:index+1,layout_config:{},story_source_scene_ids:[],story_page_purpose:null,story_continuity_note:null,dialogue_mode:'image_baked',page_dialogue_toggle:true,generation_mode:'standard',generated_image:generated?{generated_at:stamp,generation_mode:'standard'}:null,status:generated?'generated':'draft',panel_count:2,frame_count:2,balloon_count:0,created_at:stamp,updated_at:stamp}));
+  const paused=()=>({batch_id:ids.batch,work_id:ids.work,kind:'pages',episode_id:ids.episode,status:'paused',selection:'missing_only',render_style:'color',image_model:'gpt-image-2.5-sunburst',pricing_version:'v1',maximum_credits:12,auto_confirm:true,expires_at:'2099-01-01T00:00:00.000Z',accepted_at:stamp,created_at:stamp,updated_at:stamp,progress:{total:4,completed:0,skipped:0,failed:0,active:0,pending:4},items:[],blockers:[{code:'INSUFFICIENT_CREDITS',item_id:null,target_id:null,message:'Credit balance is insufficient',retryable:true}],active_job_ids:[]});
+  const completed=()=>({...paused(),status:'completed',blockers:[],progress:{total:4,completed:4,skipped:0,failed:0,active:0,pending:0}});
+  await page.route('**/api/**',async route=>{
+    const path=new URL(route.request().url()).pathname;const method=route.request().method();
+    if(path==='/api/work-bootstraps')return route.fulfill({json:{work:{id:ids.work,title:'test'},chapter:{id:ids.chapter},episode:{id:ids.episode},mode:'one_shot'}});
+    if(path===`/api/episodes/${ids.episode}/pages`)return route.fulfill({json:{pages:pages()}});
+    if(path===`/api/works/${ids.work}/entities`)return route.fulfill({json:{entities:[]}});
+    if(path==='/api/generation-batches')return route.fulfill({json:{batches:[paused()]}});
+    if(path===`/api/generation-batches/${ids.batch}/resume`){
+      resumeCalls+=1;expect(route.request().postDataJSON()).toEqual({request_key:requestKey});if(funded)generated=true;
+      return route.fulfill({json:funded?completed():paused()});
+    }
+    if(path==='/api/generation-batch-quotes'){quoteCalls+=1;return route.fulfill({json:paused()});}
+    return route.fulfill({status:404,json:{error:{code:'NOT_FOUND',message:`not mocked: ${method} ${path}`}}});
+  });
+  await page.goto('/');
+  await page.locator('.ori-start .ori-primary').click();
+  await expect(page.locator('#ori-story')).toBeVisible();
+  await page.evaluate(({requestKey})=>{
+    const visitKey=Object.keys(sessionStorage).find(key=>key.startsWith('lyra:orihime:')&&key.endsWith(':visit'));
+    if(!visitKey)throw new Error('Orihime visit key was not created');
+    sessionStorage.setItem(visitKey,JSON.stringify({session:{workId:'11111111-1111-4111-8111-111111111111',chapterId:'22222222-2222-4222-8222-222222222222',episodeId:'33333333-3333-4333-8333-333333333333',title:'test'},story:'test',step:5}));
+    sessionStorage.setItem(`${visitKey}:characters-complete`,'true');
+    sessionStorage.setItem('orihime.pages.33333333-3333-4333-8333-333333333333.stage','autofilled');
+    sessionStorage.setItem('orihime.batch.55555555-5555-4555-8555-555555555555.request-key',requestKey);
+  },{requestKey});
+  await page.reload();
+  const generate=page.locator('.ori-heading .ori-primary');
+  await generate.click();
+  await expect(page.locator('.ori-progress')).toHaveCount(0);
+  await expect(page.locator('.ori-error')).toContainText('展示用アカウントのクレジットが不足しています。スタッフにお声がけください。補充後、同じボタンから再試行できます。');
+  expect(resumeCalls).toBe(1);expect(quoteCalls).toBe(0);
+  await page.waitForTimeout(250);
+  expect(resumeCalls).toBe(1);
+  funded=true;
+  await page.locator('.ori-error button').click();
+  await generate.click();
+  await expect(page.locator('.ori-error')).toHaveCount(0);
+  await expect.poll(()=>resumeCalls).toBe(2);
+  expect(quoteCalls).toBe(0);
+  await expect(page.locator('.ori-page-card')).toHaveCount(4);
+});
 for(const entityType of ['character','nonhuman','object'] as const){
 test(`新規作成からキャラ修正と4ページ生成を完了し終了で履歴を消す（${entityType}）`,async({page},info)=>{
   const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));

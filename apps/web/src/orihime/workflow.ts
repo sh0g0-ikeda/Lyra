@@ -96,6 +96,9 @@ export class OrihimeWorkflow {
     const key = `${BATCH_KEY}${batch.batch_id}.request-key`;
     let requestKey = this.storage?.getItem(key);
     let current = batch;
+    // A persisted paused batch represents an explicit retry by this new visit.
+    // A pause observed after acceptance/resume must be surfaced, not retried in a loop.
+    let mayResumePausedBatch = current.status === 'paused';
     for (let attempt = 0; attempt < MAX_POLLS; attempt += 1) {
       this.checkAbort(); this.progress(message);
       if (current.status === 'completed') { this.storage?.removeItem(key); return; }
@@ -106,11 +109,15 @@ export class OrihimeWorkflow {
         current = await this.apiCall(() => this.api.acceptGenerationBatch(current.batch_id, { request_key: requestKey!, auto_confirm: true }));
         continue;
       }
-      await delay(POLL_MS, this.options.signal);
       if (current.status === 'paused') {
         if (!requestKey) throw new Error(batchError(current, '一括生成を再開する情報がありません。スタッフにお声がけください。'));
+        if (!mayResumePausedBatch) throw new Error(batchPauseError(current));
+        mayResumePausedBatch = false;
         current = await this.apiCall(() => this.api.resumeGenerationBatch(current.batch_id, { request_key: requestKey! }));
-      } else current = await this.apiCall(() => this.api.getGenerationBatch(current.batch_id));
+        continue;
+      }
+      await delay(POLL_MS, this.options.signal);
+      current = await this.apiCall(() => this.api.getGenerationBatch(current.batch_id));
     }
     throw new Error('一括生成の待機上限（15分）に達しました。');
   }
@@ -125,7 +132,17 @@ export class OrihimeWorkflow {
 }
 function terminal(status: GenerationBatch['status']): boolean { return status === 'completed' || status === 'cancelled' || status === 'needs_review'; }
 function resumable(batch: GenerationBatch): boolean { return !terminal(batch.status) && (batch.status !== 'quoted' || Date.parse(batch.expires_at) > Date.now()); }
-function batchError(batch: GenerationBatch, fallback: string): string { return batch.blockers.map((blocker) => blocker.message).join(' / ') || fallback; }
+function batchError(batch: GenerationBatch, fallback: string): string {
+  const blocker = batch.blockers[0];
+  if (blocker?.code === 'INPUT_CHANGED') return '入力内容が更新されたため、一括生成を停止しました。保存済みの内容を確認してから、もう一度生成してください。';
+  return batch.blockers.map((item) => item.message).join(' / ') || fallback;
+}
+function batchPauseError(batch: GenerationBatch): string {
+  const blocker = batch.blockers[0];
+  if (blocker?.code === 'INSUFFICIENT_CREDITS') return '展示用アカウントのクレジットが不足しています。スタッフにお声がけください。補充後、同じボタンから再試行できます。';
+  if (blocker?.code === 'CAPACITY_WAIT') return '画像生成が混み合っています。しばらくしてから、もう一度画像を生成してください。';
+  return batchError(batch, '一括生成は停止しています。内容を確認してから、もう一度画像を生成してください。');
+}
 function validSession(value: OrihimeSession): boolean { return typeof value.workId === 'string' && typeof value.chapterId === 'string' && typeof value.episodeId === 'string' && typeof value.title === 'string'; }
 function requiredCandidateToken(job: GenerationJobRecord): string { const candidate = findCandidateToken(job.result) ?? findCandidateToken(job.params); if (candidate === null) throw new Error('生成済み候補の確認トークンを取得できませんでした。'); return candidate; }
 function findCandidateToken(value: unknown): string | null { if (typeof value !== 'object' || value === null) return null; const record = value as Record<string, unknown>; if (typeof record.candidate_token === 'string') return record.candidate_token; if (!Array.isArray(record.candidates)) return null; const first = record.candidates.find((candidate): candidate is Record<string, unknown> => typeof candidate === 'object' && candidate !== null); return first !== undefined && typeof first.candidate_token === 'string' ? first.candidate_token : null; }
