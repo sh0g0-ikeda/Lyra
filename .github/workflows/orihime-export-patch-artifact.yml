@@ -1,0 +1,41 @@
+name: Orihime export patch artifact
+on:
+  push:
+    branches: [fix/orihime-export-wake-20261130]
+permissions:
+  contents: read
+jobs:
+  verify-patch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      DO_NOT_TRACK: '1'
+      OTEL_SDK_DISABLED: 'true'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.2'
+      - run: bun install --frozen-lockfile
+      - name: Verify export queue and warm-control regressions
+        run: node node_modules/vitest/vitest.mjs run tests/unit/infrastructure/aws/SqsEpisodeExportQueue.test.ts tests/unit/infrastructure/aws/GenerationWorkerWarmQueue.test.ts tests/unit/lib/episodeExportRuntime.test.ts tests/unit/lib/episodeExportMaintenanceRuntime.test.ts
+      - run: bun run build
+      - name: Stage exact-source compiled modules
+        env:
+          EXPORT_SOURCE_COMMIT: ${{ github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPORT_SOURCE_COMMIT"
+          node ops/orihime-export/stage-patch.mjs
+          python -m py_compile ops/orihime-export/assemble-patch.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orihime-export-patch-${{ github.sha }}
+          path: artifacts/orihime-export-patch/
+          retention-days: 3
+          if-no-files-found: error

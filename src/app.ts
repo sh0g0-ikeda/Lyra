@@ -1622,6 +1622,7 @@ function resolveConfiguredEpisodeExportService():
       createEpisodeExportQueueClient(env.AWS_REGION),
       queue.queueUrl,
       queue.shared ? 'deployed' : 'v1',
+      queue.shared ? resolveGenerationWorkerWarmService() : null,
     ),
   );
   return new EpisodeExportService(
