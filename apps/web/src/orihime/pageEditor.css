@@ -1,0 +1,48 @@
+.orihime .ori-page-edit-fields { display: block; padding: 26px; }
+.orihime .ori-page-editor-heading h2 { font-size: 30px; margin-bottom: 8px; }
+.ori-editor-help { color: #526b72; font-size: 14px; margin: 8px 0 18px; }
+.ori-template-choices { display: flex; flex-wrap: wrap; gap: 14px; }
+.orihime .ori-template-choice {
+  display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+  gap: 10px; width: 150px; padding: 14px; text-align: center; border: 2px solid var(--ori-line);
+}
+.orihime .ori-template-choice[aria-pressed=true] {
+  border-color: var(--ori-accent); background: #e5f2ef; box-shadow: inset 0 0 0 1px var(--ori-accent);
+}
+.ori-template-choice > span { font-size: 14px; font-weight: 700; }
+.ori-template-choice > small { color: var(--ori-accent); font-size: 12px; }
+.ori-layout-preview { display: block; width: 90px; height: 126px; overflow: visible; }
+.ori-layout-preview polygon { fill: #fff; stroke: #526b72; stroke-width: 1.1; }
+.ori-layout-preview text { fill: #172b35; font-size: 10px; font-weight: 700; }
+.ori-layout-pending { color: var(--ori-accent); font-size: 14px; margin-bottom: 0; }
+.ori-page-dialogue-options { padding-bottom: 18px; border-bottom: 1px solid var(--ori-line); }
+.ori-panel-selection { padding-top: 12px; }
+.ori-panel-tabs { display: flex; flex-wrap: wrap; gap: 10px; }
+.orihime .ori-panel-tabs button { min-width: 96px; }
+.orihime .ori-panel-tabs button[aria-pressed=true] {
+  color: #fff; background: var(--ori-accent); border-color: var(--ori-accent); font-weight: 700;
+}
+.ori-selected-panel { margin-top: 30px; padding-top: 26px; border-top: 2px solid var(--ori-ink); }
+.orihime .ori-selected-panel > h3 { font-size: 24px; margin: 0 0 22px; }
+.ori-page-fields-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.ori-page-fields-grid > label { min-width: 0; margin-bottom: 0; }
+.ori-page-fields-grid .ori-field-wide { grid-column: 1 / -1; }
+.orihime .ori-page-fields-grid textarea { width: 100%; resize: vertical; }
+.orihime .ori-checkbox-label { align-self: center; }
+.ori-panel-character-section,
+.ori-panel-dialogue-section { margin-top: 34px; padding-top: 26px; border-top: 1px solid var(--ori-line); }
+.ori-panel-fields h4 { font-size: 20px; margin: 0 0 18px; }
+.orihime .ori-assignment-card,
+.orihime .ori-dialogue-card { background: #f3f7f6; padding: 20px; margin: 20px 0; }
+.ori-assignment-card > button,
+.ori-dialogue-card > button { margin-top: 18px; }
+.ori-add-character { max-width: 440px; margin-top: 22px; }
+@media (max-width: 760px) {
+  .orihime .ori-page-edit-fields { padding: 18px; }
+  .ori-page-fields-grid { grid-template-columns: 1fr; }
+  .orihime .ori-template-choice { width: 132px; padding: 12px; }
+  .orihime .ori-assignment-card,
+  .orihime .ori-dialogue-card { padding: 16px; }
+}
+
+.ori-page-editor-actions { display:flex; justify-content:flex-end; margin-top:24px; }

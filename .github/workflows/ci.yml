@@ -119,6 +119,116 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  orihime-verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      DO_NOT_TRACK: '1'
+      OTEL_SDK_DISABLED: 'true'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.2'
+
+      - name: Install backend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install frontend dependencies
+        run: npm --prefix apps/web ci
+
+      - name: Verify Orihime receipt relay
+        run: |
+          node node_modules/typescript/bin/tsc -p ops/orihime-receipts/tsconfig.json
+          node node_modules/vitest/vitest.mjs run tests/unit/orihimeReceiptRelay.test.ts tests/unit/web/orihimeReceipt.test.ts tests/unit/web/orihimePdfExport.test.ts
+          node ops/orihime-receipts/build.mjs
+          RECEIPT_BUCKET=orihime-ci-receipts API_ORIGIN=https://app.lyra-editor.com PUBLIC_ORIGIN=https://df7vyg7vsoo4d.cloudfront.net TRUSTED_EXPORT_HOSTS=downloads.example.test AWS_REGION=us-east-1 AWS_EC2_METADATA_DISABLED=true node --input-type=module -e 'const {handler}=await import("./artifacts/orihime-receipts/lambda.mjs"); if(typeof handler!=="function")throw Error("Lambda handler export missing"); const result=await handler({rawPath:"/orihime-receipts",requestContext:{http:{method:"GET"}}});if(result.statusCode!==405)throw Error("Lambda smoke failed");'
+
+      - name: Upload verified Orihime receipt relay
+        uses: actions/upload-artifact@v4
+        with:
+          name: orihime-receipt-relay-${{ github.sha }}
+          path: artifacts/orihime-receipts/
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Lint Orihime frontend
+        working-directory: apps/web
+        run: npx eslint src/orihime
+
+      - name: Build Orihime frontend
+        env:
+          ORIHIME_PUBLIC_ORIGIN: https://df7vyg7vsoo4d.cloudfront.net
+        run: npm --prefix apps/web run build:orihime
+
+      - name: Install Playwright Chromium
+        working-directory: apps/web
+        run: npx playwright install --with-deps chromium
+
+      - name: Install Japanese print fonts
+        run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk poppler-utils
+
+      - name: Run Orihime browser workflow
+        working-directory: apps/web
+        run: npx playwright test --config playwright.orihime.config.ts
+
+      - name: Upload verified Orihime frontend
+        uses: actions/upload-artifact@v4
+        with:
+          name: orihime-frontend-${{ github.sha }}
+          path: apps/web/dist-orihime/
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Build Orihime without shared PDF receipt
+        env:
+          ORIHIME_PUBLIC_ORIGIN: https://df7vyg7vsoo4d.cloudfront.net
+          ORIHIME_QR_ENABLED: 'false'
+        run: npm --prefix apps/web run build:orihime
+
+      - name: Upload Orihime print-only frontend
+        uses: actions/upload-artifact@v4
+        with:
+          name: orihime-frontend-print-only-${{ github.sha }}
+          path: apps/web/dist-orihime/
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Upload Orihime browser results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: orihime-browser-results-${{ github.sha }}
+          path: apps/web/test-results/
+          retention-days: 3
+          if-no-files-found: ignore
+
+  orihime-live-receipt:
+    if: github.head_ref == 'feature/orihime-exhibition-20261129'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Verify deployed public receipt boundaries and available synthetic fixture
+        run: node ops/orihime-receipts/live-smoke.mjs
+
   mobile-verify:
     # Keep browser dependency installation reproducible across runner-image rollouts.
     runs-on: ubuntu-24.04

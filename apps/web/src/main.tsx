@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import './index.css';
 import App from './App';
+import { ReceivePage } from './orihime/Delivery';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { ApiError } from './lib/api';
 import { assertSafeWebRuntimeConfig } from './lib/webRuntimeGuards';
@@ -38,7 +39,7 @@ async function startApp(): Promise<void> {
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <AppErrorBoundary>
-        <App />
+        {import.meta.env.VITE_ORIHIME === 'true' && new URLSearchParams(window.location.search).get('receive') === '1' ? <ReceivePage /> : <App />}
       </AppErrorBoundary>
     </QueryClientProvider>
   </StrictMode>,

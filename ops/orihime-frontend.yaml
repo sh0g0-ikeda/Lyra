@@ -1,0 +1,266 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Private S3 and CloudFront hosting for the Orihime static frontend. This
+  stack does not modify the existing Lyra API, Cognito, or production frontend.
+
+Parameters:
+  DomainName:
+    Type: String
+    Default: orihime.lyra-editor.com
+    Description: Fully qualified hostname for this frontend.
+    AllowedPattern: '^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$'
+    ConstraintDescription: Use a lowercase fully qualified DNS name without a trailing dot.
+  HostedZoneId:
+    Type: String
+    Default: ''
+    Description: Route 53 public hosted-zone ID that is authoritative for DomainName.
+    AllowedPattern: '^$|^Z[A-Z0-9]+$'
+  UseCustomDomain:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Enable only after the custom certificate and authoritative DNS are ready.
+  CreateRoute53Records:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Enable only if the supplied hosted zone is authoritative. Current DNS is Cloudflare.
+  ViewerCertificateArn:
+    Type: String
+    Default: ''
+    Description: Existing issued ACM certificate ARN in us-east-1 that covers DomainName.
+    AllowedPattern: '^$|^arn:aws:acm:us-east-1:[0-9]{12}:certificate/[0-9a-f-]+$'
+    ConstraintDescription: Supply an issued us-east-1 ACM certificate ARN for the hostname.
+  ApiDomainName:
+    Type: String
+    Default: app.lyra-editor.com
+    Description: Existing HTTPS API origin. Must not resolve to another CloudFront distribution.
+    AllowedPattern: '^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$'
+  ReceiptRelayDomainName:
+    Type: String
+    Default: ''
+    Description: Optional AWS_IAM Lambda Function URL hostname for short receipt links.
+    AllowedPattern: '^$|^[a-z0-9]+\.lambda-url\.[a-z0-9-]+\.on\.aws$'
+  ReceiptRelayOacId:
+    Type: String
+    Default: ''
+    Description: Lambda origin access control ID from the isolated receipt relay stack.
+    AllowedPattern: '^$|^E[A-Z0-9]+$'
+  PriceClass:
+    Type: String
+    Default: PriceClass_100
+    AllowedValues:
+      - PriceClass_100
+      - PriceClass_200
+      - PriceClass_All
+    Description: CloudFront price class. PriceClass_100 is the lowest-cost option.
+
+Conditions:
+  ReceiptRelayEnabled: !Not [!Equals [!Ref ReceiptRelayDomainName, '']]
+  CustomDomainEnabled: !Equals [!Ref UseCustomDomain, 'true']
+  Route53DnsEnabled: !And
+    - !Condition CustomDomainEnabled
+    - !Equals [!Ref CreateRoute53Records, 'true']
+
+Resources:
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+  FrontendOriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub '${AWS::StackName}-orihime-s3-oac'
+        Description: CloudFront-only read access to the Orihime frontend bucket.
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  FrontendCachePolicy:
+    Type: AWS::CloudFront::CachePolicy
+    Properties:
+      CachePolicyConfig:
+        Name: !Sub '${AWS::StackName}-orihime-static'
+        DefaultTTL: 86400
+        MaxTTL: 31536000
+        MinTTL: 0
+        ParametersInCacheKeyAndForwardedToOrigin:
+          CookiesConfig:
+            CookieBehavior: none
+          EnableAcceptEncodingBrotli: true
+          EnableAcceptEncodingGzip: true
+          HeadersConfig:
+            HeaderBehavior: none
+          QueryStringsConfig:
+            QueryStringBehavior: none
+
+  FrontendDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Aliases: !If [CustomDomainEnabled, [!Ref DomainName], !Ref 'AWS::NoValue']
+        Comment: !Sub 'Orihime static frontend for ${DomainName}'
+        DefaultCacheBehavior:
+          AllowedMethods:
+            - GET
+            - HEAD
+            - OPTIONS
+          CachedMethods:
+            - GET
+            - HEAD
+            - OPTIONS
+          CachePolicyId: !Ref FrontendCachePolicy
+          Compress: true
+          TargetOriginId: frontend-s3-origin
+          ViewerProtocolPolicy: redirect-to-https
+          FunctionAssociations:
+            - EventType: viewer-request
+              FunctionARN: !GetAtt FrontendSpaRouter.FunctionARN
+        CacheBehaviors:
+          - !If
+            - ReceiptRelayEnabled
+            - PathPattern: '/orihime-receipts*'
+              TargetOriginId: orihime-receipt-relay
+              ViewerProtocolPolicy: redirect-to-https
+              AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+              CachedMethods: [GET, HEAD]
+              CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+              OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+              Compress: true
+            - !Ref 'AWS::NoValue'
+          - PathPattern: '/api'
+            TargetOriginId: lyra-existing-api
+            ViewerProtocolPolicy: redirect-to-https
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+            CachedMethods: [GET, HEAD]
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+            Compress: true
+          - PathPattern: '/api/*'
+            TargetOriginId: lyra-existing-api
+            ViewerProtocolPolicy: redirect-to-https
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+            CachedMethods: [GET, HEAD]
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+            Compress: true
+        DefaultRootObject: index.html
+        Enabled: true
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        Origins:
+          - !If
+            - ReceiptRelayEnabled
+            - Id: orihime-receipt-relay
+              DomainName: !Ref ReceiptRelayDomainName
+              OriginAccessControlId: !Ref ReceiptRelayOacId
+              CustomOriginConfig:
+                OriginProtocolPolicy: https-only
+                OriginSSLProtocols: [TLSv1.2]
+                OriginReadTimeout: 30
+            - !Ref 'AWS::NoValue'
+          - DomainName: !GetAtt FrontendBucket.RegionalDomainName
+            Id: frontend-s3-origin
+            OriginAccessControlId: !GetAtt FrontendOriginAccessControl.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+          - DomainName: !Ref ApiDomainName
+            Id: lyra-existing-api
+            CustomOriginConfig:
+              OriginProtocolPolicy: https-only
+              OriginSSLProtocols: [TLSv1.2]
+              OriginReadTimeout: 60
+        PriceClass: !Ref PriceClass
+        ViewerCertificate: !If
+          - CustomDomainEnabled
+          - AcmCertificateArn: !Ref ViewerCertificateArn
+            MinimumProtocolVersion: TLSv1.2_2021
+            SslSupportMethod: sni-only
+          - CloudFrontDefaultCertificate: true
+
+  FrontendSpaRouter:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: !Sub '${AWS::StackName}-spa-router'
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Route only static SPA paths; preserve API error responses.
+        Runtime: cloudfront-js-2.0
+      FunctionCode: |
+        function handler(event) {
+          var request = event.request;
+          if (request.uri === '/api' || request.uri.indexOf('/api/') === 0) return request;
+          if (request.uri === '/orihime-receipts' || request.uri.indexOf('/orihime-receipts/') === 0) return request;
+          var last = request.uri.substring(request.uri.lastIndexOf('/') + 1);
+          if (last.indexOf('.') === -1) request.uri = '/index.html';
+          return request;
+        }
+
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FrontendBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowCloudFrontReadOnly
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub '${FrontendBucket.Arn}/*'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${FrontendDistribution}'
+
+  FrontendDnsARecord:
+    Type: AWS::Route53::RecordSet
+    Condition: Route53DnsEnabled
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref DomainName
+      Type: A
+      AliasTarget:
+        DNSName: !GetAtt FrontendDistribution.DomainName
+        HostedZoneId: Z2FDTNDATAQYW2
+        EvaluateTargetHealth: false
+
+  FrontendDnsAaaaRecord:
+    Type: AWS::Route53::RecordSet
+    Condition: Route53DnsEnabled
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref DomainName
+      Type: AAAA
+      AliasTarget:
+        DNSName: !GetAtt FrontendDistribution.DomainName
+        HostedZoneId: Z2FDTNDATAQYW2
+        EvaluateTargetHealth: false
+
+Outputs:
+  FrontendUrl:
+    Description: Public custom-domain URL after the CloudFront deployment is complete.
+    Value: !If [CustomDomainEnabled, !Sub 'https://${DomainName}', !Sub 'https://${FrontendDistribution.DomainName}']
+  FrontendBucketName:
+    Description: Destination bucket for dist-orihime uploads.
+    Value: !Ref FrontendBucket
+  DistributionId:
+    Description: CloudFront distribution ID used for cache invalidations.
+    Value: !Ref FrontendDistribution
+  DistributionDomainName:
+    Description: CloudFront-assigned hostname for troubleshooting before DNS propagation.
+    Value: !GetAtt FrontendDistribution.DomainName
