@@ -81,6 +81,7 @@ body:has(.orihime) { background: #0b0814; }
 .ori-page-hint { padding-left: 14px; border-left: 2px solid #b89560; }
 .ori-bottom { padding-top: 16px; }
 .ori-story .ori-bottom { justify-content: flex-end; }
+.ori-start h1 .ori-title-tail { white-space: nowrap; }
 .orihime .ori-page-card { border: 1px solid #7d638c; background: #171021; border-radius: 9px; box-shadow: 0 10px 28px #0005; }
 .orihime .ori-page-card.selected { border: 2px solid #e6c27c; box-shadow: 0 0 0 3px #e6c27c15, 0 12px 30px #0005; }
 .ori-page-picture { background: #1b1526; }
