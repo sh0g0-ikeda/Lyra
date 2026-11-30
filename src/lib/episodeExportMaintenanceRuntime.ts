@@ -2,6 +2,7 @@ import { ConfigurationError } from '../domain/errors/index.js';
 import { createPageImageStorageClient } from '../infrastructure/aws/S3PageImageStorage.js';
 import { S3EpisodeExportArtifactStorage } from '../infrastructure/aws/S3EpisodeExportStorage.js';
 import { createEpisodeExportQueueClient, SqsEpisodeExportQueue } from '../infrastructure/aws/SqsEpisodeExportQueue.js';
+import { resolveGenerationWorkerWarmService } from '../infrastructure/aws/GenerationWorkerWarmRuntime.js';
 import { PostgresEpisodeExportJobRepository } from '../repositories/EpisodeExportJobRepository.js';
 import { EpisodeExportDispatchService } from '../services/export/EpisodeExportDispatchService.js';
 import { EpisodeExportCleanupService } from '../services/export/EpisodeExportCleanupService.js';
@@ -14,7 +15,7 @@ export function createEpisodeExportMaintenanceRuntime(config: EpisodeExportQueue
   if (config.S3_BUCKET_IMAGES === undefined) throw new ConfigurationError('Episode export requires configured artifact storage');
   const repository = new PostgresEpisodeExportJobRepository(database, database);
   return {
-    dispatcher: new EpisodeExportDispatchService(repository, new SqsEpisodeExportQueue(createEpisodeExportQueueClient(config.AWS_REGION), queue.queueUrl, queue.shared ? 'deployed' : 'v1')),
+    dispatcher: new EpisodeExportDispatchService(repository, new SqsEpisodeExportQueue(createEpisodeExportQueueClient(config.AWS_REGION), queue.queueUrl, queue.shared ? 'deployed' : 'v1', queue.shared ? resolveGenerationWorkerWarmService() : null)),
     cleanup: new EpisodeExportCleanupService(repository, new S3EpisodeExportArtifactStorage(createPageImageStorageClient(config.AWS_REGION), { bucketName: config.S3_BUCKET_IMAGES }))
   };
 }

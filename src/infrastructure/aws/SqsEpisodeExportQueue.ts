@@ -6,6 +6,7 @@ import { ConfigurationError } from '../../domain/errors/index.js';
 import type {
   EpisodeExportQueuePort,
 } from '../../services/export/EpisodeExportDispatchService.js';
+import type { GenerationWorkerWarmPort } from '../../services/generation/GenerationWorkerWarmService.js';
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
@@ -20,6 +21,7 @@ export class SqsEpisodeExportQueue implements EpisodeExportQueuePort {
     private readonly client: EpisodeExportQueueClient,
     private readonly queueUrl: string,
     private readonly envelope: 'v1' | 'deployed' = 'v1',
+    private readonly warm: GenerationWorkerWarmPort | null = null,
   ) {
     assertHttpsUrl(queueUrl);
   }
@@ -44,9 +46,23 @@ export class SqsEpisodeExportQueue implements EpisodeExportQueuePort {
       ) {
         throw unavailable();
       }
+      // Shared generation queues can request capacity only after SQS has durably
+      // accepted the export. Capacity control is advisory; dedicated queues never wake it.
+      if (this.envelope === 'deployed') {
+        await this.wakeWorker();
+      }
       return { messageId };
     } catch {
       throw unavailable();
+    }
+  }
+
+  private async wakeWorker(): Promise<void> {
+    if (this.warm === null) return;
+    try {
+      await this.warm.requestWarm();
+    } catch {
+      console.warn('[generation-worker-warm] export enqueue wake unavailable; durable queue fallback remains active');
     }
   }
 }

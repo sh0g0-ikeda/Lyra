@@ -1,0 +1,5 @@
+[
+  "dist/src/app.js",
+  "dist/src/infrastructure/aws/SqsEpisodeExportQueue.js",
+  "dist/src/lib/episodeExportMaintenanceRuntime.js"
+]
