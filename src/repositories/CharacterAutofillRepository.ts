@@ -14,6 +14,7 @@ import {
   isCharacterAppearanceChoice,
   readCharacterAppearanceChoice,
 } from '../services/entity/CharacterAppearanceReview.js';
+import { CharacterAutofillIncompleteError, castNameKey } from '../services/story/CharacterCastCoverage.js';
 import {
   CANONICAL_REPOSITORY_SCHEMA_PROFILE,
   hasPreVariantEntitySchema,
@@ -26,6 +27,7 @@ export interface SaveCharacterAutofillCandidatesInput {
   version: number;
   organizationId: string | null;
   candidates: readonly CharacterAutofillCandidate[];
+  requiredNames?: readonly string[];
   review?: {
     unresolved: NonNullable<CharacterAutofillResult['appearance_review']>['unresolved'];
   };
@@ -97,6 +99,7 @@ export class PostgresCharacterAutofillRepository implements CharacterAutofillRep
       const statesByEntity = await this.lockStates(transactionClient, roster.map((entry) => entry.id));
       const characters: CharacterAutofillResult['characters'] = [];
       const skippedNames: string[] = [];
+      const savedCandidateNames = new Set<string>();
       const resultByEntityId = new Map<string, CharacterAutofillResult['characters'][number]>();
       const appearanceSuggestions: NonNullable<CharacterAutofillResult['appearance_review']>['suggestions'] = [];
       const appearanceSuggestionKeys = new Set<string>();
@@ -123,6 +126,7 @@ export class PostgresCharacterAutofillRepository implements CharacterAutofillRep
           statesByEntity.set(entry.id, []);
           created = true;
         }
+        savedCandidateNames.add(castNameKey(candidate.name));
 
         if (input.review !== undefined && !created && entry.entityType === 'character') {
           for (const evidence of candidate.choiceEvidence ?? []) {
@@ -186,6 +190,9 @@ export class PostgresCharacterAutofillRepository implements CharacterAutofillRep
         characters.push(result);
       }
 
+      if (input.requiredNames?.some(name => !savedCandidateNames.has(castNameKey(name)))) {
+        throw new CharacterAutofillIncompleteError();
+      }
       return {
         version: input.version,
         characters,

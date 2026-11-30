@@ -1,0 +1,25 @@
+# Compile reviewed source without replacing unrelated production files.
+ARG BASE_IMAGE
+FROM --platform=$BUILDPLATFORM oven/bun:1.4.2@sha256:9114c058aeae42162ee16dd5084b95fe9473970bb6bcb5b232ab1630f0546895 AS compiler
+WORKDIR /app
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
+COPY tsconfig.json ./
+COPY src ./src
+COPY packages ./packages
+COPY scripts ./scripts
+COPY worker ./worker
+COPY tests ./tests
+RUN bun run build
+
+FROM ${BASE_IMAGE} AS runtime
+ARG SOURCE_COMMIT
+LABEL org.opencontainers.image.revision=${SOURCE_COMMIT}
+COPY --chown=65532:65532 --from=compiler /app/dist/src/domain/constants/entityReference.js /app/dist/src/domain/constants/entityReference.js
+COPY --chown=65532:65532 --from=compiler /app/dist/src/infrastructure/openai/OpenAIEntityReferencePromptCompiler.js /app/dist/src/infrastructure/openai/OpenAIEntityReferencePromptCompiler.js
+COPY --chown=65532:65532 --from=compiler /app/dist/src/repositories/CharacterAutofillRepository.js /app/dist/src/repositories/CharacterAutofillRepository.js
+COPY --chown=65532:65532 --from=compiler /app/dist/src/services/entity/EntityReferencePromptBuilder.js /app/dist/src/services/entity/EntityReferencePromptBuilder.js
+COPY --chown=65532:65532 --from=compiler /app/dist/src/services/story/CharacterAppearanceCoverage.js /app/dist/src/services/story/CharacterAppearanceCoverage.js
+COPY --chown=65532:65532 --from=compiler /app/dist/src/services/story/CharacterAutofillFields.js /app/dist/src/services/story/CharacterAutofillFields.js
+COPY --chown=65532:65532 --from=compiler /app/dist/src/services/story/CharacterAutofillService.js /app/dist/src/services/story/CharacterAutofillService.js
+COPY --chown=65532:65532 --from=compiler /app/dist/src/services/story/CharacterCastCoverage.js /app/dist/src/services/story/CharacterCastCoverage.js

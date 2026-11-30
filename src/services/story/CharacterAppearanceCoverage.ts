@@ -11,10 +11,15 @@ import {
   extractCharacterAutofillEvidence,
   isCharacterAppearanceEvidenceGrounded,
   normalizeHumanAppearanceChoiceEvidence,
+  isCharacterAutofillNameGrounded,
+  normalizeCharacterAutofillIdentityEvidence,
+  hasGroundedHumanIdentity,
+  hasGroundedNonhumanIdentity,
   type CharacterAutofillCandidate,
   type CharacterAutofillExtraction,
 } from './CharacterAutofillFields.js';
 import type { StoryAiClientPort } from './StoryAiClientPort.js';
+import { CHARACTER_AUTOFILL_IDENTITY_RULES, CharacterAutofillIncompleteError, castNameKey, missingRequiredCast, namedScreenplaySpeakers } from './CharacterCastCoverage.js';
 
 export const characterAppearanceCoverageReasons = [
   'ambiguous_character', 'conflicting_traits', 'unverified_trait',
@@ -75,6 +80,7 @@ export async function extractCharacterAutofillWithCoverage(
   }
   const { source, extraction: first } = await extractCharacterAutofillEvidence(client, episode);
   if (source.length === 0) return { candidates: [], unresolved: [] };
+  const required = namedScreenplaySpeakers(source);
   // Reconciliation must compare the manuscript with usable evidence. Passing
   // rejected first-pass quotes as completed extraction hides missing details.
   const unresolved: CharacterAppearanceCoverageResult['unresolved'] = [];
@@ -82,17 +88,40 @@ export async function extractCharacterAutofillWithCoverage(
   const normalizedFirst = mergeExtractions(source, [], first, unresolved, conflictedFields);
   const coverage = await client.reconcileCharacterAutofillCoverage({
     systemPrompt: COVERAGE_SYSTEM_PROMPT,
-    userPrompt: JSON.stringify({ original_manuscript: source, first_extraction: normalizedFirst, allowed_human_catalog: characterAppearanceCatalogForModel }),
+    userPrompt: JSON.stringify({ original_manuscript: source, first_extraction: normalizedFirst.filter(person => isCharacterAutofillNameGrounded(source, person)), required_named_speakers: required, allowed_human_catalog: characterAppearanceCatalogForModel }),
   });
   unresolved.push(...coverage.unresolved.filter(item => source.some(part => part.includes(item.quote))));
   const additions = toExtraction(coverage.additions);
-  const providerMerged = mergeExtractions(
+  let providerMerged = mergeExtractions(
     source, normalizedFirst, additions, unresolved, conflictedFields,
   );
+  const missing = missingRequiredCast(required, buildCharacterAutofillCandidates(source, providerMerged));
+  if (missing.length > 0) {
+    // This is a bounded semantic reconciliation, not a retry of a failed HTTP request.
+    const repair = await client.reconcileCharacterAutofillCoverage({
+      systemPrompt: COVERAGE_SYSTEM_PROMPT,
+      userPrompt: JSON.stringify({ original_manuscript: source, first_extraction: providerMerged.filter(person => isCharacterAutofillNameGrounded(source, person)), required_named_speakers: required, required_missing_names: missing.map(speaker => speaker.name), allowed_human_catalog: characterAppearanceCatalogForModel }),
+    });
+    unresolved.push(...repair.unresolved.filter(item => source.some(part => part.includes(item.quote))));
+    const requested = new Set(missing.map(speaker => castNameKey(speaker.name)));
+    const repaired = toExtraction(repair.additions).filter(person => requested.has(castNameKey(person.name)));
+    // A complete repair replaces only conflicted/incomplete identities. Other cast
+    // and their accepted traits remain intact, and the same evidence gates still apply.
+    const repairedMerged = mergeExtractions(source, [], repaired, unresolved, conflictedFields);
+    const repairedNames = new Set(buildCharacterAutofillCandidates(source, repairedMerged).filter(person => {
+      if (person.entityType === null) return false;
+      const prior = providerMerged.filter(entry => castNameKey(entry.name) === castNameKey(person.name));
+      return !prior.some(entry => (person.entityType === 'character' && entry.entity_type === 'nonhuman' && hasGroundedNonhumanIdentity(source, entry, providerMerged))
+        || (person.entityType === 'nonhuman' && entry.entity_type === 'character' && hasGroundedHumanIdentity(source, entry, providerMerged)));
+    }).map(person => castNameKey(person.name)));
+    providerMerged = mergeExtractions(source, providerMerged.filter(person => !repairedNames.has(castNameKey(person.name))), repairedMerged, unresolved, conflictedFields);
+  }
   const scanned = scanDeterministicOmissions(source, providerMerged, unresolved);
   const combined = mergeExtractions(source, providerMerged, scanned, unresolved, conflictedFields);
   unresolved.push(...rejectedAppearanceWarnings(source, [...first, ...additions], combined));
-  return { candidates: buildCharacterAutofillCandidates(source, combined), unresolved: deduplicateUnresolved(unresolved) };
+  const candidates = buildCharacterAutofillCandidates(source, combined);
+  if (missingRequiredCast(required, candidates).length > 0) throw new CharacterAutofillIncompleteError();
+  return { candidates, unresolved: deduplicateUnresolved(unresolved) };
 }
 
 export const characterAppearanceCatalogForModel: Readonly<Record<string, readonly string[]>> = Object.freeze(
@@ -102,6 +131,7 @@ export const characterAppearanceCatalogForModel: Readonly<Record<string, readonl
 );
 
 const COVERAGE_SYSTEM_PROMPT = [
+  ...CHARACTER_AUTOFILL_IDENTITY_RULES,
   'Independently reconcile character appearance coverage against the entire ORIGINAL manuscript.',
   'Compare the first extraction with the manuscript. Return only omitted literal source-grounded traits or omitted individually named characters in additions.',
   'first_extraction contains only evidence accepted by source checks. Re-extract missing details from the original manuscript, including clothes and equipment described after several appearance sentences.',
@@ -141,12 +171,15 @@ function mergeExtractions(
 ): CharacterAutofillExtraction {
   const merged = first.map(toMutable);
   const allNames = [...merged.map(character => character.name), ...additions.map(character => character.name)];
-  for (const addition of additions.map(toMutable)) {
+  for (const addition of normalizeCharacterAutofillIdentityEvidence(source, additions).map(toMutable)) {
     let existing = merged.find(character => normalizeName(character.name) === normalizeName(addition.name)
       && character.entity_type === addition.entity_type);
     if (existing === undefined) {
       existing = { ...addition, appearance: [], changes: [] };
       merged.push(existing);
+    }
+    if (!isCharacterAutofillNameGrounded(source, existing) && isCharacterAutofillNameGrounded(source, addition)) {
+      existing.name_quote = addition.name_quote;
     }
     for (const trait of addition.appearance) {
       if (existing.appearance.some(current => sameTrait(current, trait))) continue;

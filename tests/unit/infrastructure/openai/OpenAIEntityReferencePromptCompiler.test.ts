@@ -46,7 +46,7 @@ describe('OpenAIEntityReferencePromptCompiler', () => {
       prompt: 'A clean full-body manga character reference with stable silhouette and subtle tension in the eyes.',
       compilerProvider: 'openai',
       compilerModel: 'gpt-5.4-mini',
-      compilerPromptVersion: 'entity_ref_v2',
+      compilerPromptVersion: 'entity_ref_v3',
     });
 
     const request = requests[0];
@@ -82,7 +82,7 @@ describe('OpenAIEntityReferencePromptCompiler', () => {
         entityType: 'nonhuman',
         name: 'Luca',
         freeDescription: 'A limbless floating creature with an asymmetric left-side marking.',
-        structuredFields: {},
+        structuredFields: { base_form: 'custom' },
         promptSupplement: null,
         status: 'draft',
         referenceSet: {
@@ -104,5 +104,35 @@ describe('OpenAIEntityReferencePromptCompiler', () => {
     expect(systemPrompt).toContain('preserve its overall silhouette, anatomy, part count, connections, proportions, and markings');
     expect(systemPrompt).toContain('Do not invent a human head, hands, feet, limbs, clothing, hair, or humanoid pose');
     expect(systemPrompt).not.toContain('with both hands and both feet visible');
+  });
+
+  it('does not infer species or animal anatomy for a form-unspecified nonhuman', async () => {
+    const requests: Array<Record<string, unknown>> = [];
+    const client = {
+      postJson: async (_path: string, payload: Record<string, unknown>) => {
+        requests.push(payload);
+        return { body: { output_text: 'A neutral human-shaped ghost reference in a school uniform.' }, requestId: 'req-neutral' };
+      },
+    } as unknown as OpenAIClient;
+    const compiler = new OpenAIEntityReferencePromptCompiler(client);
+
+    await compiler.compilePrompt({
+      context: {
+        entityId: 'entity-nonhuman-2', workId: 'work-1', userId: 'user-1', entityType: 'nonhuman',
+        name: 'Haru', freeDescription: 'A human-shaped ghost wearing a black school uniform.', structuredFields: {},
+        promptSupplement: null, status: 'draft',
+        referenceSet: { entityId: 'entity-nonhuman-2', images: [], primaryRefId: null, status: 'empty', updatedAt: new Date('2026-05-25T00:00:00.000Z') },
+      },
+      draftPrompt: 'draft prompt',
+      compilerBrief: 'Target image: manga non-human entity reference',
+    });
+
+    const request = requests[0];
+    const input = request.input as Array<{ content: Array<{ text: string }> }>;
+    const systemPrompt = input[0].content[0].text;
+
+    expect(systemPrompt).toContain('Preserve an authored human-shaped silhouette and clothing when the brief provides them');
+    expect(systemPrompt).toContain('Do not infer a species, animal anatomy, horns, wings, tail, scales, or dragon traits');
+    expect(systemPrompt).not.toContain('Do not invent a human head, hands, feet, limbs, clothing, hair, or humanoid pose');
   });
 });

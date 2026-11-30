@@ -317,6 +317,20 @@ ListBucketVersions/GetBucketVersioning on the bucket; production scope is exclud
 
 ## 6. Generation jobs
 
+Episode character extraction reconciles a conservative set of literal named
+Japanese screenplay speakers before saving. A corrected grounded name quote can
+repair rejected first-pass evidence. Unsupported empty nonhuman classifications
+remain unresolved; grounded authored species cannot be overridden by a weaker
+human label. Both provider passes share the same identity policy, and at most one
+targeted reconciliation repairs an incomplete required cast. Unresolved required
+speakers return `CHARACTER_AUTOFILL_INCOMPLETE` (503), and the repository checks
+required names within its existing transaction so no partial roster is committed.
+This guard does not claim exhaustive speaker recognition for arbitrary prose.
+Legacy optional unknown prose identities retain their nullable-type skip behavior.
+Reference prompts with no authored nonhuman base form use neutral entity framing
+and preserve any supplied human-shaped silhouette and clothing without inventing
+species or anatomy. See `docs/character-autofill-completeness-repair-design.md`.
+
 Long-running page, entity, page-skeleton, and story-autofill work is represented by
 `generation_jobs`. Active jobs use `queued` or `processing`; terminal jobs use
 `completed`, `failed`, or `cancelled`. Active-job uniqueness prevents duplicate work

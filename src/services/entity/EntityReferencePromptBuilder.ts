@@ -123,7 +123,7 @@ export class EntityReferencePromptBuilder implements EntityReferencePromptBuilde
   public buildCompilerBrief(context: EntityReferenceContext): string {
     if (context.entityType !== 'character') {
       return [
-        `Target image: ${context.entityType === 'object' ? 'manga object reference' : 'manga creature reference'}`,
+        `Target image: ${nonCharacterTargetImage(context)}`,
         `Subject name: ${context.name}`,
         context.freeDescription === null
           ? null
@@ -138,6 +138,9 @@ export class EntityReferencePromptBuilder implements EntityReferencePromptBuilde
               context.promptSupplement,
               ENTITY_PROMPT_TEXT_LIMITS.promptSupplement,
             )}`,
+        context.entityType === 'nonhuman' && !hasNonEmptyNonhumanBaseForm(context.structuredFields)
+          ? 'Preserve an authored human-shaped silhouette and clothing when provided; do not invent a species or animal anatomy.'
+          : null,
         buildImageSafetyInterpretationLine(context),
         `Hard constraints: ${hardConstraintsTextForEntityType(context.entityType)}`,
       ]
@@ -400,10 +403,14 @@ function buildSupplementSentence(promptSupplement: string | null): string | null
 
 function buildNonCharacterPrompt(context: EntityReferenceContext): string {
   const summary = summarizeLooseStructuredFields(context.structuredFields);
+  const isObject = context.entityType === 'object';
+  const hasAuthoredNonhumanForm = !isObject && hasNonEmptyNonhumanBaseForm(context.structuredFields);
   const parts = [
-    context.entityType === 'object'
+    isObject
       ? `Create a clean manga object reference of ${context.name}.`
-      : `Create a clean manga creature reference of ${context.name}.`,
+      : hasAuthoredNonhumanForm
+        ? `Create a clean manga creature reference of ${context.name}.`
+        : `Create a clean manga non-human entity reference of ${context.name}.`,
     context.freeDescription === null
       ? null
       : `Core concept: ${ensureTerminalPunctuation(
@@ -412,12 +419,29 @@ function buildNonCharacterPrompt(context: EntityReferenceContext): string {
     summary.length === 0 ? null : `Design details: ${summary}.`,
     buildSupplementSentence(context.promptSupplement),
     buildImageSafetyInterpretationLine(context),
-    context.entityType === 'object'
+    isObject
       ? 'Keep one centered subject on a plain neutral background with no text or watermark.'
-      : 'Keep one centered subject fully visible on a plain neutral background with no text or watermark.',
+      : hasAuthoredNonhumanForm
+        ? 'Keep one centered subject fully visible on a plain neutral background with no text or watermark.'
+        : 'Preserve an authored human-shaped silhouette and clothing when provided. Do not invent a species, animal anatomy, horns, wings, tail, scales, or dragon traits. Keep one centered subject fully visible on a plain neutral background with no text or watermark.',
   ];
 
   return parts.filter(isNonEmpty).join(' ');
+}
+
+function nonCharacterTargetImage(context: EntityReferenceContext): string {
+  if (context.entityType === 'object') {
+    return 'manga object reference';
+  }
+
+  return hasNonEmptyNonhumanBaseForm(context.structuredFields)
+    ? 'manga creature reference'
+    : 'manga non-human entity reference';
+}
+
+function hasNonEmptyNonhumanBaseForm(structuredFields: Record<string, unknown>): boolean {
+  const baseForm = structuredFields.base_form;
+  return typeof baseForm === 'string' && baseForm.trim().length > 0;
 }
 
 function buildSilhouetteValues(details: CharacterPromptDetails): string[] {

@@ -49,6 +49,19 @@ describePostgres('character autofill persistence', () => {
     return { user, work, episode };
   }
 
+  it('必須話者を保存できない場合は先行する新規キャラもまとめてロールバックする', async () => {
+    const ids = await fixture();
+    await expect(repository.saveCandidates({
+      userId: ids.user, episodeId: ids.episode, version: 1, organizationId: null,
+      requiredNames: ['ミオ', 'ノア'], candidates: [
+        { name: 'ミオ', entityType: 'character', freeDescription: null, structuredFields: {}, changes: [] },
+        { name: 'ノア', entityType: null, freeDescription: null, structuredFields: {}, changes: [] },
+      ],
+    })).rejects.toMatchObject({ code: 'CHARACTER_AUTOFILL_INCOMPLETE' });
+    expect((await pool.query('SELECT COUNT(*)::int AS count FROM entities WHERE work_id=$1', [ids.work])).rows[0])
+      .toEqual({ count: 0 });
+  });
+
   it('同時再実行でも既存本体を上書きせず、新規キャラと引用単位の状態を一度だけ追加する', async () => {
     const ids = await fixture();
     const existingId = randomUUID();

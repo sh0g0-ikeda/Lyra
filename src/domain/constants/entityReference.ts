@@ -19,7 +19,7 @@ export function isEntityImportAnalysisModel(model: string): model is EntityImpor
 }
 export const ENTITY_REFERENCE_PROMPT_COMPILER_OPENAI_MODEL = 'gpt-5.4-mini';
 export const ENTITY_REFERENCE_PROMPT_COMPILER_MAX_TOKENS = 600;
-export const ENTITY_REFERENCE_PROMPT_COMPILER_VERSION = 'entity_ref_v2';
+export const ENTITY_REFERENCE_PROMPT_COMPILER_VERSION = 'entity_ref_v3';
 
 export const ENTITY_REFERENCE_LIMITS = {
   MIN_CONFIRM_COUNT: 1,
