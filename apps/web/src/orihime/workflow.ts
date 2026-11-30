@@ -35,9 +35,9 @@ export class OrihimeWorkflow {
   public async characters(session: OrihimeSession): Promise<void> {
     const existing = await this.apiCall(() => this.api.listGenerationBatches(session.workId, null)); const active = existing.find((batch) => batch.kind === 'character_references' && resumable(batch));
     if (active !== undefined) return this.finishBatch(active, 'キャラクター画像を生成しています');
-    if (!existing.some((batch) => batch.kind === 'character_references' && batch.status === 'completed')) {
-      const episode = await this.latestEpisode(session); this.progress('キャラクターと状態を抽出しています'); await this.apiCall(() => this.api.autofillEpisodeCharacters(session.episodeId, { version: episode.version }));
-    }
+    // A completed image batch does not prove the latest script's cast is complete.
+    // Refresh extraction on an explicit retry; missing_only preserves confirmed images.
+    const episode = await this.latestEpisode(session); this.progress('キャラクターと状態を抽出しています'); await this.apiCall(() => this.api.autofillEpisodeCharacters(session.episodeId, { version: episode.version }));
     const batch = await this.apiCall(() => this.api.createGenerationBatchQuote({ work_id: session.workId, kind: 'character_references', selection: 'missing_only', render_style: 'color' })); await this.acceptAndFinish(batch, 'キャラクター画像を生成しています');
   }
   public async pages(session: OrihimeSession): Promise<void> {

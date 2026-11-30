@@ -85,7 +85,7 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
     return route.fulfill({status:404,json:{error:{code:'NOT_FOUND',message:'not mocked: '+path}}});
   });
   await page.goto('/');
-  await expect(page.getByRole('heading',{name:/あなたの物語を、.*4ページの漫画に。/})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'シナロウで作った脚本を漫画に！',exact:true})).toBeVisible();
   await expect(page.getByAltText('Lyra Orihimeのロゴ')).toBeVisible();
   await expect.poll(()=>page.getByAltText('Lyra Orihimeのロゴ').evaluate(element=>(element as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   await expect(page.getByText('クレジット',{exact:true})).toHaveCount(0);
@@ -118,6 +118,7 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   }
   await page.screenshot({path:info.outputPath('orihime-start.png'),fullPage:true});
   await page.getByRole('button',{name:'新規作成',exact:true}).click();
+  await expect(page.getByText('漫画は4ページで作成します。',{exact:true})).toHaveCount(0);
   await page.getByRole('textbox',{name:'漫画4ページ分のストーリー'}).fill('春が放課後の教室で友人と出会う。');
   await page.getByRole('button',{name:'次へ',exact:true}).click();
   await page.getByRole('button',{name:'キャラを自動で作成する',exact:true}).click();

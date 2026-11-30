@@ -58,6 +58,24 @@ describe('OrihimeWorkflow', () => {
     expect(resumed).toEqual(['paused']);
   });
 
+  it('画像生成が完了していても最新の脚本からキャラを抽出し不足分だけ生成する', async () => {
+    const calls: unknown[] = [];
+    const api = {
+      listGenerationBatches: async () => [emptyBatch('character_references')],
+      getEpisodes: async () => ({ episodes: [{ id: 'episode-1', version: 9 }] }),
+      autofillEpisodeCharacters: async (id: string, body: { version: number }) => { calls.push(['extract', id, body]); return {}; },
+      createGenerationBatchQuote: async (body: unknown) => { calls.push(['quote', body]); return emptyBatch('character_references'); },
+    };
+    const workflow = new OrihimeWorkflow(api as never);
+
+    await workflow.characters({ workId: 'work-1', chapterId: 'chapter-1', episodeId: 'episode-1', title: 'test' });
+
+    expect(calls).toEqual([
+      ['extract', 'episode-1', { version: 9 }],
+      ['quote', { work_id: 'work-1', kind: 'character_references', selection: 'missing_only', render_style: 'color' }],
+    ]);
+  });
+
   it('生成したキャラと状態の候補を現行APIの形式で確定する', async () => {
     const confirmations: Record<string, unknown>[] = [];
     const stateConfirmations: Record<string, unknown>[] = [];
