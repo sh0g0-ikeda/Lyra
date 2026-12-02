@@ -41,8 +41,11 @@ test('paused manga batch stops with a staff message and resumes the same batch o
     return route.fulfill({status:404,json:{error:{code:'NOT_FOUND',message:`not mocked: ${method} ${path}`}}});
   });
   await page.goto('/');
+  await expect(page.getByRole('button',{name:'終了',exact:true})).toHaveCount(0);
   await page.locator('.ori-start .ori-primary').click();
   await expect(page.locator('#ori-story')).toBeVisible();
+  await expect(page.locator('header').getByRole('button',{name:'終了',exact:true})).toHaveCount(0);
+  await expect(page.locator('main .ori-session-end').getByRole('button',{name:'終了',exact:true})).toHaveCount(1);
   await page.evaluate(({requestKey})=>{
     const visitKey=Object.keys(sessionStorage).find(key=>key.startsWith('lyra:orihime:')&&key.endsWith(':visit'));
     if(!visitKey)throw new Error('Orihime visit key was not created');
@@ -69,6 +72,8 @@ test('paused manga batch stops with a staff message and resumes the same batch o
 });
 for(const entityType of ['character','nonhuman','object'] as const){
 test(`新規作成からキャラ修正と4ページ生成を完了し終了で履歴を消す（${entityType}）`,async({page},info)=>{
+  // Spec §§2/3/10: keep the session-ending action inside the final delivery step,
+  // after its user-facing delivery controls, so intermediate authoring has no exit affordance.
   const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
   const calls:string[]=[];let extracted=false;let ready=false;let designed=false;let generated=false;let kind='character_references';let bootstrap=0;let failSave=false;let regenerations=0;let exportAdmissions=0;let exportPolls=0;
   const episode={id:ids.episode,chapter_id:ids.chapter,order:1,title:'織姫 001',version:1,updated_at:stamp,estimated_pages:4,story_full_draft:'',page_skeleton_generated:false};
@@ -84,7 +89,13 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   const savedPanels:Array<{id:string;body:Record<string,unknown>}>=[];
   await page.route('**/orihime-receipts',async route=>{
     expect(route.request().method()).toBe('POST');
-    expect(route.request().postDataJSON()).toEqual({job_id:ids.batch});
+    const receiptBody=route.request().postDataJSON() as {job_id:string;scenario_page?:unknown};
+    expect(receiptBody.job_id).toBe(ids.batch);
+    expect(receiptBody.scenario_page).toMatch(/^iVBORw0KGgo/u);
+    const scenarioPng=Buffer.from(receiptBody.scenario_page as string,'base64');
+    expect(scenarioPng.subarray(12,16).toString('ascii')).toBe('IHDR');
+    expect(scenarioPng.readUInt32BE(16)).toBe(1588);
+    expect(scenarioPng.readUInt32BE(20)).toBe(2246);
     expect(route.request().headers()['x-orihime-authorization']).toBeTruthy();
     expect(route.request().headers()['x-amz-content-sha256']).toBe(createHash('sha256').update(route.request().postData()!).digest('hex'));
     return route.fulfill({status:201,json:{receipt_token:receiptToken,expires_at:'2099-01-01T00:00:00.000Z'}});
@@ -134,6 +145,7 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   });
   await page.goto('/');
   await expect(page.getByRole('heading',{name:'シナロウで作った脚本を漫画に！',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'終了',exact:true})).toHaveCount(0);
   await expect(page.getByAltText('Lyra Orihimeのロゴ')).toBeVisible();
   await expect.poll(()=>page.getByAltText('Lyra Orihimeのロゴ').evaluate(element=>(element as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   await expect(page.getByText('クレジット',{exact:true})).toHaveCount(0);
@@ -166,13 +178,19 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   }
   await page.screenshot({path:info.outputPath('orihime-start.png'),fullPage:true});
   await page.getByRole('button',{name:'新規作成',exact:true}).click();
+  await expect(page.locator('header').getByRole('button',{name:'終了',exact:true})).toHaveCount(0);
+  await expect(page.locator('main .ori-session-end').getByRole('button',{name:'終了',exact:true})).toHaveCount(1);
   await expect(page.getByText('漫画は4ページで作成します。',{exact:true})).toHaveCount(0);
   await page.getByRole('textbox',{name:'漫画4ページ分のストーリー'}).fill('春が放課後の教室で友人と出会う。');
   await page.getByRole('button',{name:'次へ',exact:true}).click();
+  await expect(page.locator('main .ori-session-end').getByRole('button',{name:'終了',exact:true})).toHaveCount(1);
   await page.getByRole('button',{name:'キャラを自動で作成する',exact:true}).click();
   await expect(page.getByRole('button',{name:'次へ',exact:true})).toBeEnabled();
   await page.getByRole('button',{name:'次へ',exact:true}).click();
-  await expect(page.getByRole('button',{name:'保存して再生成',exact:true})).toBeVisible();
+  await expect(page.locator('main .ori-session-end').getByRole('button',{name:'終了',exact:true})).toHaveCount(1);
+  const characterSave=page.getByRole('button',{name:'キャラを保存して生成しなおす',exact:true});
+  await expect(characterSave).toBeVisible();
+  expect(await characterSave.evaluate(button=>getComputedStyle(button).backgroundColor==='rgb(242, 201, 76)')).toBe(true);
   if(entityType==='character'){
     await page.emulateMedia({reducedMotion:'reduce'});
     expect(await page.locator('.ori-character-card').first().evaluate(element=>getComputedStyle(element).animationName)).toBe('none');
@@ -192,14 +210,14 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
     if(entityType==='nonhuman')await page.getByLabel('基本の姿',{exact:true}).selectOption('dragon');
     else await page.getByLabel('素材',{exact:true}).selectOption('wood');
   }
-  await page.getByRole('button',{name:'保存して再生成',exact:true}).click();
+  await characterSave.click();
   await expect.poll(()=>referenceConfirmations).toBe(1);
   expect(entityUpdates).toHaveLength(1);
   if(entityType==='character')expect(entityUpdates[0]?.structured_fields).toMatchObject({first_impression:'bright_friendly',face_detail:{mouth_default:'closed'},clothing:{impression:'neat'}});
   if(entityType==='nonhuman'){
     await page.getByLabel('キャラの種類',{exact:true}).selectOption('character');
     await page.getByLabel('髪色',{exact:true}).selectOption('black');
-    await page.getByRole('button',{name:'保存して再生成',exact:true}).click();
+    await characterSave.click();
     await expect.poll(()=>referenceConfirmations).toBe(2);
     expect(entityUpdates[1]?.entity_type).toBe('character');
     expect(entityUpdates[1]?.structured_fields).not.toHaveProperty('base_form');
@@ -208,8 +226,10 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   expect(savedAt).toBeLessThan(generatedAt);expect(generatedAt).toBeLessThan(confirmedAt);
   await expect(page.getByRole('button',{name:'次へ',exact:true})).toBeEnabled();
   await page.getByRole('button',{name:'次へ',exact:true}).click();
+  await expect(page.locator('main .ori-session-end').getByRole('button',{name:'終了',exact:true})).toHaveCount(1);
   await page.getByRole('button',{name:'漫画を生成',exact:true}).click();
   await expect(page.getByRole('button',{name:'完成',exact:true})).toBeEnabled();
+  await expect(page.locator('main .ori-session-end').getByRole('button',{name:'終了',exact:true})).toHaveCount(1);
   await expect(page.getByRole('button',{name:'A4両面を印刷',exact:true})).toHaveCount(0);
   await expect(page.getByRole('button',{name:'スマホ受取QRを表示',exact:true})).toHaveCount(0);
   await expect(page.getByRole('button',{name:'漫画PDFを保存',exact:true})).toHaveCount(0);
@@ -268,6 +288,15 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   await expect(page.locator('.ori-takeaway h1')).toContainText('持ち帰り');
   await expect(page.locator('.ori-steps button').nth(5)).toHaveAttribute('aria-current','step');
   await expect(page.getByRole('button',{name:'A4両面を印刷',exact:true})).toBeVisible();
+  const endButton=page.getByRole('button',{name:'終了',exact:true});
+  await expect(endButton).toHaveCount(1);
+  await expect(page.locator('.ori-takeaway .ori-session-end')).toContainText('漫画に戻る');
+  expect(await endButton.evaluate(button=>{
+    const footer=button.closest('.ori-session-end');
+    if(footer===null)return false;
+    const footerRect=footer.getBoundingClientRect(), buttonRect=button.getBoundingClientRect();
+    return buttonRect.right>=footerRect.right-1 && buttonRect.top>=footerRect.top;
+  })).toBe(true);
   if(entityType==='character'){
     await page.getByRole('button',{name:'漫画に戻る',exact:true}).click();
     await expect(page.getByRole('button',{name:'A4両面を印刷',exact:true})).toHaveCount(0);
@@ -295,6 +324,12 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   if(entityType==='character'){
     await page.setViewportSize({width:390,height:844});
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1)).toBe(true);
+    expect(await endButton.evaluate(button=>{
+      const footer=button.closest('.ori-session-end');
+      if(footer===null)return false;
+      const footerRect=footer.getBoundingClientRect(), buttonRect=button.getBoundingClientRect();
+      return buttonRect.right>=footerRect.right-1 && buttonRect.top>=footerRect.top;
+    })).toBe(true);
     await page.screenshot({path:info.outputPath('orihime-takeaway-mobile.png'),fullPage:true});
     await page.setViewportSize({width:1365,height:900});
   }

@@ -101,7 +101,7 @@ export function OrihimeStudio(props: { token: string; sessionKey: string }): Rea
 
   return <div className="orihime">
     <Stardust/>
-    <header className="ori-header"><a className="ori-wordmark" href="#" onClick={e=>e.preventDefault()}><img className="ori-brand-mark" src="/orihime/brand/orihime-logo.png" alt="" aria-hidden="true"/><span className="ori-brand-type">Lyra <em>Orihime</em></span></a><span className="ori-event">4ページの漫画制作体験</span>{session && <button className="ori-end" onClick={finish}>終了</button>}</header>
+    <header className="ori-header"><a className="ori-wordmark" href="#" onClick={e=>e.preventDefault()}><img className="ori-brand-mark" src="/orihime/brand/orihime-logo.png" alt="" aria-hidden="true"/><span className="ori-brand-type">Lyra <em>Orihime</em></span></a><span className="ori-event">4ページの漫画制作体験</span></header>
     <nav className="ori-steps" aria-label="制作の手順">{labels.map((label,index)=><button key={label} type="button" disabled={busy || index===0 || index+1>step || (index===1 && entities.length>0)} aria-current={step===index+1?'step':undefined} onClick={()=>setStep(index+1)}><span>{index+1<step?<Check size={17}/>:index+1}</span>{label}</button>)}</nav>
     <main className="ori-main" aria-busy={busy}>
       {error && <div className="ori-error" role="alert"><strong>処理を完了できませんでした。</strong><p>{error}</p><p>保存済みの内容は残っています。同じボタンから再試行するか、スタッフにお声がけください。</p><button onClick={()=>setError('')}>閉じる</button></div>}
@@ -129,8 +129,9 @@ export function OrihimeStudio(props: { token: string; sessionKey: string }): Rea
         {pagesQuery.isError && <p className="ori-takeaway-status" role="alert">漫画を読み込めませんでした。漫画に戻って、もう一度お試しください。</p>}
         {!pagesQuery.isFetching && !pagesQuery.isError && !hasCompleteBook && <p className="ori-takeaway-status" role="alert">4ページの画像がそろっていないため、持ち帰りを表示できません。漫画に戻って内容を確認してください。</p>}
         {hasCompleteBook && <Delivery api={api} token={props.token} session={session} pages={pages} story={story}/>}
-        <div className="ori-bottom"><button disabled={busy} onClick={()=>setStep(5)}>漫画に戻る</button></div>
+        <div className="ori-bottom ori-session-end"><button disabled={busy} onClick={()=>setStep(5)}>漫画に戻る</button><button className="ori-end" onClick={finish}>終了</button></div>
       </section>}
+      {session !== null && step !== 6 && <div className="ori-bottom ori-session-end"><button className="ori-end" onClick={finish}>終了</button></div>}
     </main>
     <footer className="ori-footer">Lyra Orihime <span>わからないことがあれば、スタッフにお声がけください。</span></footer>
     {zoom && <div className="ori-lightbox" role="dialog" aria-modal="true" aria-label={zoom.label} onClick={()=>setZoom(null)}><button autoFocus aria-label="拡大表示を閉じる" onClick={()=>setZoom(null)}><X/></button><img src={zoom.url} alt={zoom.label} onClick={e=>e.stopPropagation()}/></div>}
