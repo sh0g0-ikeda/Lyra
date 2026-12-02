@@ -61,7 +61,7 @@ describe('orihime receipt relay', () => {
       if (requested.startsWith('https://app.lyra-editor.com/')) {
         return new Response(JSON.stringify({ status: 'completed', format: 'pdf', download_url: url }));
       }
-      return new Response(source, { headers: { 'content-type': 'application/pdf' } });
+      return new Response(new Uint8Array(source), { headers: { 'content-type': 'application/pdf' } });
     };
     const run = createReceiptHandler({ store, fetch: fetcher, now: () => now,
       randomBytes: () => new Uint8Array(16), trustedExportHosts: ['private-pdf.example.test'],
@@ -92,7 +92,7 @@ describe('orihime receipt relay', () => {
     expect((await denied(event('POST', '/orihime-receipts', JSON.stringify({ job_id: jobId, scenario_page: 'bm90LXBuZw==' })))).statusCode).toBe(401);
 
     for (const sourceResponse of [
-      new Response(await sourcePdf(3), { headers: { 'content-type': 'application/pdf' } }),
+      new Response(new Uint8Array(await sourcePdf(3)), { headers: { 'content-type': 'application/pdf' } }),
       new Response('not pdf', { headers: { 'content-type': 'text/plain' } }),
     ]) {
       let requestIndex = 0;
