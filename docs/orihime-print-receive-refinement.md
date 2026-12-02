@@ -15,6 +15,42 @@ Spec basis: Unified Spec §§2–5 (product, architecture, authentication, image
 
 ## Receipt design
 
+### Downloaded screenplay appendix (2026-12-02)
+
+The downloaded manga contains its four original image pages followed by one A4
+portrait screenplay page, using the same authored title, vertical writing and two
+bands as the print back. Physical duplex printing remains exactly two sides.
+Sol owns design/review; Terra owns only the end-button placement and browser
+regression. Root owns the appendix renderer, receipt integration and validation.
+Spec basis: Unified Spec §§2–5, 8 and 10.
+
+Render a bounded, fixed-size PNG in the exhibition browser after fonts are ready;
+use native SVG text, never foreignObject or executable manuscript HTML. Reject
+overflow rather than omit text. The isolated receipt relay accepts this optional
+PNG with the export job ID, verifies existing API ownership first, then downloads
+only the validated signed PDF (no redirects, bounded time and 20 MiB input).
+Append exactly one A4 page and cap the result at 24 MiB. PNG signature, dimensions
+and a 2 MiB JSON body limit are checked before decoding. Store the combined PDF
+under the existing private receipts/ prefix, with encryption and expiry. A
+capability-scoped download route rechecks expiry before issuing a short-lived
+private S3 redirect. No shared database, export job or credit contract changes.
+Existing receipts remain compatible. Increase isolated relay timeout/memory for
+PDF composition; record actual verification separately from publication.
+
+Move the end button from the header to the bottom right, beside the return button
+in the carry-home step. Preserve its availability throughout an active visit,
+including the existing confirmation and session cleanup.
+The character edit action uses a high-contrast yellow button labelled
+「キャラを保存して生成しなおす」, including keyboard focus and a distinct disabled
+state. Its save-then-generate behavior and page regeneration remain unchanged.
+
+The local root checkout has unrelated tracked and untracked changes, including
+the untracked orihime/ source snapshot. Do not switch or pull this checkout.
+Base the scoped PR on the published frontend revision
+1d25cda6d8f3848a2d7843fd511f72ee9d10cb83 and include only this change's files.
+TDD covers PNG layout/escaping/overflow, owner denial, bounded malformed inputs,
+4-to-5-page PDF composition, expiry and legacy receipts, plus end-button geometry.
+
 Remove direct PDF-save controls from the exhibition frontend. A QR opens a login-free receipt page. Two separately labelled Apple/Android logo buttons open the corresponding Lyra store and initiate the manga PDF download irrespective of installation. Explain this actual behavior in the receipt text; never imply that installation can be verified.
 
 The production PDF exporter has been enabled with the user's approval and its existing authorized, bounded artifact flow is reused. Readable QR codes now use the short, five-minute receipt contract in `orihime-readable-qr-design.md`. Never put the exhibition access token or a privileged upload credential in the QR/browser bundle, or make the private image bucket public. The isolated relay retains owner-checked creation, capability-scoped public receipt and explicit expiry.

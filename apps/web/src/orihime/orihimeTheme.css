@@ -107,6 +107,10 @@ body:has(.orihime) { background: #0b0814; }
 .orihime .ori-lightbox > button { color: #fffdf8; background: #2d203d; border: 1px solid #e6c27c; }
 .ori-takeaway { max-width: 1040px; margin: 0 auto; }
 .ori-takeaway .ori-delivery { background: #151020eb; border: 1px solid #b99b68; border-radius: 12px; padding: 32px; margin: 28px 0; box-shadow: inset 0 0 0 4px #e6c27c0c, 0 18px 50px #0006; }
+.orihime-character-editor .ori-character-save-regenerate { background: #f2c94c; border-color: #ffd95a; color: #201708; font-weight: 700; }
+.orihime-character-editor .ori-character-save-regenerate:hover:enabled { background: #ffd85a; border-color: #fff0a8; }
+.orihime-character-editor .ori-character-save-regenerate:focus-visible { outline-color: #fff3a1; }
+.orihime-character-editor .ori-character-save-regenerate:disabled { background: #b39748; border-color: #c6ab5d; color: #30270f; opacity: .7; }
 .ori-delivery > button { margin: 8px 14px 8px 0; }
 .ori-delivery [role=alert] { color: #ffc5af; border-left: 3px solid #e49b83; padding: 10px 15px; }
 .ori-delivery [role=status] { color: #ebd397; }

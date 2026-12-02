@@ -54,6 +54,23 @@ describe('Orihime short receipt', () => {
     await expect(resolveShortReceipt(token)).resolves.toEqual({ download_url: 'https://downloads.example.test/comic.pdf', expires_at: expires });
   });
 
+  it('シナリオ画像を指定した場合にジョブIDと一緒に認証付きで送り、QRには本文を載せない', async () => {
+    stubFetch(vi.fn(async (_path: string, request: RequestInit) => {
+      expect(JSON.parse(String(request.body))).toEqual({ job_id: jobId, scenario_page: 'iVBORw0KGgo=valid-fixture' });
+      return new Response(JSON.stringify({ receipt_token: token, expires_at: expires }), { status: 201 });
+    }));
+    await expect(createShortReceipt('operator-token', jobId, undefined, 'iVBORw0KGgo=valid-fixture')).resolves.toEqual({ receipt_token: token, expires_at: expires });
+    expect(buildReceiptLandingUrl('https://example.test', token)).not.toContain('scenario');
+  });
+
+  it('大きすぎるシナリオ画像や中止済みの場合に送信しない', async () => {
+    const fetcher = vi.fn(); stubFetch(fetcher);
+    await expect(createShortReceipt('operator-token', jobId, undefined, 'x'.repeat(2_000_001))).rejects.toBeInstanceOf(ReceiptError);
+    const controller = new AbortController(); controller.abort();
+    await expect(createShortReceipt('operator-token', jobId, controller.signal, 'iVBORw0KGgo=')).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it('期限切れや不正な応答を安全な受取エラーにする', async () => {
     stubFetch(vi.fn(async () => new Response('{}', { status: 410 })));
     await expect(resolveShortReceipt(token)).rejects.toMatchObject({ kind: 'expired' });

@@ -194,7 +194,7 @@
         "FunctionName": {
           "Fn::Sub": "${AWS::StackName}-orihime-receipts"
         },
-        "MemorySize": 256,
+        "MemorySize": 512,
         "ReservedConcurrentExecutions": {
           "Fn::If": [
             "HasReservedConcurrency",
@@ -213,7 +213,7 @@
           ]
         },
         "Runtime": "nodejs22.x",
-        "Timeout": 15
+        "Timeout": 30
       }
     },
     "ReceiptFunctionLogGroup": {

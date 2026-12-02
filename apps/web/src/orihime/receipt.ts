@@ -1,6 +1,7 @@
 const tokenPattern = /^[A-Za-z0-9_-]{22}$/u;
 const jobPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
-const requestTimeoutMs = 20_000;
+const requestTimeoutMs = 45_000;
+const maxScenarioBase64Length = 2_000_000;
 
 export class ReceiptError extends Error {
   public readonly kind: 'expired' | 'invalid' | 'unavailable';
@@ -32,9 +33,12 @@ export function parseReceiptLocation(hash: string): ReceiptLocation {
   return url !== null && url.length > 0 && url.length <= 6000 ? { type: 'legacy', url } : { type: 'invalid' };
 }
 
-export async function createShortReceipt(authToken: string, jobId: string, signal?: AbortSignal): Promise<ShortReceipt> {
+export async function createShortReceipt(authToken: string, jobId: string, signal?: AbortSignal, scenarioPage?: string): Promise<ShortReceipt> {
   if (!jobPattern.test(jobId) || authToken.length === 0 || authToken.length > 8192) throw new ReceiptError('invalid');
-  const record = await postReceiptJson('/orihime-receipts', { job_id: jobId }, authToken, signal);
+  if (scenarioPage !== undefined && (scenarioPage.length === 0 || scenarioPage.length > maxScenarioBase64Length)) throw new ReceiptError('invalid');
+  const payload: Record<string, string> = { job_id: jobId };
+  if (scenarioPage !== undefined) payload.scenario_page = scenarioPage;
+  const record = await postReceiptJson('/orihime-receipts', payload, authToken, signal);
   if (!isRecord(record) || typeof record.receipt_token !== 'string' || !tokenPattern.test(record.receipt_token) || !isExpiry(record.expires_at)) throw new ReceiptError('unavailable');
   return { receipt_token: record.receipt_token, expires_at: record.expires_at };
 }

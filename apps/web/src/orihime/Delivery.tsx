@@ -7,6 +7,7 @@ import { parseOrihimeScreenplay } from './screenplay';
 import { buildReceiptLandingUrl, createShortReceipt, parseReceiptLocation, ReceiptError, resolveShortReceipt } from './receipt';
 import { OrihimePdfExporter } from './pdfExport';
 import { Stardust } from './Stardust';
+import { renderOrihimeScenarioPage } from './scenarioPage';
 
 const IOS_STORE_URL = 'https://apps.apple.com/jp/app/lyra-mobile/id6797564060';
 const ANDROID_STORE_URL = 'https://play.google.com/store/apps/details?id=com.lyra.mobile';
@@ -83,13 +84,15 @@ async function printFourUp(props: React.ComponentProps<typeof Delivery>, pages: 
 async function createQr(props: React.ComponentProps<typeof Delivery>, pages: readonly PageRecord[], exporter:OrihimePdfExporter, signal:AbortSignal, onProgress:(message:string)=>void): Promise<string> {
   const title=parseOrihimeScreenplay(props.story).filenameStem;
   const jobId=await exporter.prepare({token:props.token,episodeId:props.session.episodeId,pages,filename:`${safeName(title)}.pdf`,organizationId:props.organizationId,signal,onProgress});
+  onProgress('ダウンロード用のシナリオ1ページを作成しています。');
+  const scenarioPage=await renderOrihimeScenarioPage(props.story,signal);
   onProgress('スマホで受け取るQRコードを作成しています。');
-  const receipt=await createShortReceipt(props.token,jobId,signal);
+  const receipt=await createShortReceipt(props.token,jobId,signal,scenarioPage);
   const landing=buildReceiptLandingUrl(window.location.origin,receipt.receipt_token);
   return QRCode.toDataURL(landing,{errorCorrectionLevel:'M',margin:4,width:640});
 }
 async function loadImages(props: React.ComponentProps<typeof Delivery>, pages: readonly PageRecord[]): Promise<Array<{data:string;type:'PNG'|'JPEG'|'WEBP'}>> { return Promise.all(pages.map(async page=>{if(!page.generated_image)throw new Error(`ページ ${page.page_number} の画像がありません。`);const response=await props.api.exportPageImage(page.id,props.organizationId,page.generated_image,true);return{data:await blobData(response.blob),type:response.contentType==='image/jpeg'?'JPEG':response.contentType==='image/webp'?'WEBP':'PNG'};})); }
-function validateSignedExportUrl(value:string):string|null{const configured:unknown=import.meta.env.VITE_TRUSTED_EXPORT_HOST_SUFFIXES;const raw=typeof configured==='string'?configured:'';const allowed=raw.split(',').map((suffix:string)=>suffix.trim().toLowerCase()).filter(Boolean);if(!allowed.length)return null;try{const url=new URL(value);const host=url.hostname.toLowerCase();return url.protocol==='https:'&&!url.username&&!url.password&&!url.port&&allowed.some((suffix:string)=>host===suffix||host.endsWith(`.${suffix}`))?url.toString():null;}catch{return null;}}
+function validateSignedExportUrl(value:string):string|null{const configured:unknown=import.meta.env.VITE_TRUSTED_EXPORT_HOST_SUFFIXES;const raw=typeof configured==='string'?configured:'';const allowed=raw.split(',').map((suffix:string)=>suffix.trim().toLowerCase()).filter(Boolean);try{const url=new URL(value);if(url.origin===window.location.origin&&!url.username&&!url.password&&!url.search&&!url.hash&&/^\/orihime-receipts\/download\/[A-Za-z0-9_-]{22}$/u.test(url.pathname))return url.toString();const host=url.hostname.toLowerCase();return url.protocol==='https:'&&!url.username&&!url.password&&!url.port&&allowed.some((suffix:string)=>host===suffix||host.endsWith(`.${suffix}`))?url.toString():null;}catch{return null;}}
 function downloadSignedPdf(url:string):void{const link=document.createElement('a');link.href=url;link.referrerPolicy='no-referrer';link.rel='noreferrer';link.download='';document.body.append(link);link.click();link.remove();}
 function blobData(blob:Blob):Promise<string>{return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>typeof reader.result==='string'?resolve(reader.result):reject(new Error('画像を読み込めませんでした。'));reader.onerror=()=>reject(new Error('画像を読み込めませんでした。'));reader.readAsDataURL(blob);});}
 function safeName(value:string):string{const name=value.trim().replace(/[^A-Za-z0-9._ -]/gu,'-').replace(/[. ]+$/gu,'').slice(0,120);return name||'lyra-manga';}
