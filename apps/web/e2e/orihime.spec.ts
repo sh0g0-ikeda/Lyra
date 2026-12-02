@@ -342,7 +342,7 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
 });
 }
 
-test('QRの受取画面はログイン不要でAppleとAndroidそれぞれのストアとPDFの両方を開く',async({page},info)=>{
+test('QRの受取画面はログイン不要でストア経由の受取リンクを表示する',async({page},info)=>{
   let apiCalls=0;await page.route('**/api/**',async route=>{apiCalls++;await route.abort();});
   let relayCalls=0,expired=false;
   await page.route('**/orihime-receipts/resolve',async route=>{
@@ -353,11 +353,9 @@ test('QRの受取画面はログイン不要でAppleとAndroidそれぞれのス
   });
   await page.goto('/?receive=1#r='+receiptToken);
   await expect(page.getByRole('heading',{name:'作った漫画を、スマホへ。'})).toBeVisible();
-  await page.evaluate(()=>{const opened:string[]=[];Object.assign(window,{__opened:opened});window.open=(url)=>{opened.push(String(url));return null;};document.addEventListener('click',event=>{const link=(event.target as Element).closest('a');if(link){opened.push(link.href);event.preventDefault();}},true);});
-  await page.getByRole('button',{name:'Apple：ストアを開いて漫画PDFをダウンロード',exact:true}).click();
-  await page.getByRole('button',{name:'Android：ストアを開いて漫画PDFをダウンロード',exact:true}).click();
-  expect(await page.evaluate(()=>(window as unknown as {__opened:string[]}).__opened)).toEqual(['https://apps.apple.com/jp/app/lyra-mobile/id6797564060','https://downloads.example.test/comic.pdf?signature=test','https://play.google.com/store/apps/details?id=com.lyra.mobile','https://downloads.example.test/comic.pdf?signature=test']);
-  await expect(page.getByRole('button',{name:'漫画PDFをもう一度保存',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('link',{name:'漫画PDFをダウンロード',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('link',{name:'App Storeを開いて漫画を受け取る',exact:true})).toHaveAttribute('href','https://apps.apple.com/jp/app/lyra-mobile/id6797564060');
+  await expect(page.getByRole('link',{name:'Google Playを開いて漫画を受け取る',exact:true})).toHaveAttribute('href','https://play.google.com/store/apps/details?id=com.lyra.mobile');
   await page.screenshot({path:info.outputPath('orihime-receive.png'),fullPage:true});
   expect(apiCalls).toBe(0);
   expect(relayCalls).toBe(1);

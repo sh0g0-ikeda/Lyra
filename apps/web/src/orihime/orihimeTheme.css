@@ -119,8 +119,8 @@ body:has(.orihime) { background: #0b0814; }
 .orihime.ori-receive { background: transparent; max-width: 760px; }
 .ori-receive .ori-kicker { font-family: Georgia, serif; }
 .ori-receive .ori-receive-lead { color: #eddbff; }
-.orihime .ori-store-button { background: #22172fe8; border-color: #e6c27c; color: #fffdf8; }
-.orihime .ori-store-button:hover { background: #342241; }
+.orihime .ori-store-button { display: flex; align-items: center; gap: 12px; border: 1px solid #ffecc2; border-radius: 7px; background: linear-gradient(135deg, #fff0c7, #e6c27c 53%, #ca9f56); color: #22152c; padding: 12px 18px; text-decoration: none; font-weight: 700; }
+.orihime .ori-store-button:hover, .orihime .ori-store-button:focus-visible { background: linear-gradient(135deg, #fff6de, #f2d59b 55%, #deb879); color: #22152c; }
 .ori-receive-status { background: #241a31; border-left-color: #e6c27c; }
 .orihime ::selection { background: #8f6bff88; color: #fffdf8; }
 @media (max-width: 1100px) {

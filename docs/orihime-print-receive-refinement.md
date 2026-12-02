@@ -15,6 +15,39 @@ Spec basis: Unified Spec §§2–5 (product, architecture, authentication, image
 
 ## Receipt design
 
+### Smartphone download repair (2026-12-02)
+
+A smartphone report exposed a verification gap: tests replaced anchor clicks and
+window.open, so they did not follow the new same-origin download endpoint through
+its S3 redirect. The latest production receipt contains a composed PDF, but its
+actual receiver/download path must be checked separately from API error responses.
+
+The store visit is a required product step: expose only the Apple/Android store
+CTAs, never an independent PDF-download control. The rejected independent-link
+proposal was not published. Keep each store CTA an ordinary new-tab anchor;
+its click queues navigation of the originating tab to the validated PDF URL after
+2 seconds. Use a real top-level navigation instead of clicking a hidden download
+anchor during the store launch. No installation check is implied.
+
+Sol reviewed this browser-only design. A pending download is dispatched at most
+once, including visibilitychange/pageshow/focus catch-up after a native store
+suspends timers. Cancel it on receipt hash change or unmount, suppress duplicate
+clicks while pending, and permit retry through the same store CTA. Do not claim
+completion: explain the delay and returning to the receipt screen. A discarded
+browser process cannot be recovered by a timer; store-return retry remains valid.
+Preserve capability scope, expiry, screenplay appendix, and exhibition controls.
+
+Spec basis: Unified Spec §§2–5, 8, 10. Only the Web receiver changes; authentication,
+storage, jobs and credits keep their existing contracts. Terra owns Delivery.tsx,
+its CSS, and the two Orihime browser test files; root owns documentation, integration
+and release, and Sol reviews the result. Write failing browser tests before
+implementation: both store CTAs open the correct store, no PDF request precedes
+the click/delay, real HTTP 302 reaches a different-origin attachment with verified
+saved bytes/name, and resume/cancellation/duplicate handling does not repeat it.
+Run targeted Playwright, lint/type/build, then the required CI release gates.
+Base the isolated fix branch on the published 953ebcb revision and exclude all
+unrelated dirty root files.
+
 ### Downloaded screenplay appendix (2026-12-02)
 
 The downloaded manga contains its four original image pages followed by one A4
