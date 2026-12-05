@@ -457,7 +457,7 @@ describe('OpenAIPageEpisodePlanCompiler', () => {
       },
       compilerProvider: 'openai',
       compilerModel: 'gpt-5',
-      compilerPromptVersion: 'episode_page_plan_v19',
+      compilerPromptVersion: 'episode_page_plan_v20',
     });
 
     const request = requests[0];
@@ -474,6 +474,10 @@ describe('OpenAIPageEpisodePlanCompiler', () => {
     expect(systemPrompt).toMatch(/alternating.{0,180}stagger/i);
     expect(systemPrompt).toContain('for EACH spoken turn, in array order');
     expect(systemPrompt).toContain('separate approach paths');
+    expect(systemPrompt).toMatch(/first catches the eye.{0,120}notice last/i);
+    expect(systemPrompt).toMatch(/without reading the dialogue.{0,200}too early/i);
+    expect(systemPrompt).toMatch(/next saved panel/i);
+    expect(systemPrompt).toMatch(/only the character sees it.{0,120}out of frame/i);
     expect(systemPrompt).toMatch(/off-panel.{0,70}frame edge/i);
     expect(systemPrompt).toContain('A generic label such as an explanation, entry, or decision is not a substitute');
     expect(systemPrompt).toContain('return entities=[]');

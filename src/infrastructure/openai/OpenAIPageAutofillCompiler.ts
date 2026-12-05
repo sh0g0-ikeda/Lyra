@@ -128,7 +128,8 @@ function buildSystemPrompt(language: CompilePageAutofillInput['language']): stri
     'Preserve natural questions and replies and the speakers’ knowledge and voice. Emotion and facing characters are not automatic requirements to add text.',
     'Prefer composition source custom unless the brief explicitly supplies an appropriate gallery ID.',
     'Copy each authored line verbatim, including punctuation, into dialogue only. For a free two-shot of a question and reply, the first character has entities[].position=right and the second has position=left. Example staging: first voice at screen right, upper-right space above that face; reply at screen left, lower space beside that face. Substitute the actual speakers. Check that the entity positions, dialogue positions and composition_prompt all describe this same picture. Adapt the paths for fixed seats or off-panel voices. In overlay mode reserve blank space; with display disabled describe only the visual action.',
-    `Write free-text values in natural ${outputLanguage}, concise and suitable for direct editing in the UI.`,
+    'If the opening detail is visible to the camera but hidden from the character, start composition_prompt with the detail itself: its visible face, size and position in the frame. Then place the unaware character on the far side of the obstruction. Say whose view is blocked wherever this is relevant, including situation_text. Check that an illustrator following the composition alone would draw the detail in plain view.',
+    `Write editable free-text values in natural ${outputLanguage}, using the source names for people and objects. Keep the staging short and drawable.`,
   ].join(' ');
 }
 

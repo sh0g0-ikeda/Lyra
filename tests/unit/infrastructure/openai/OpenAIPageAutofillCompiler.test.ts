@@ -86,7 +86,7 @@ describe('OpenAIPageAutofillCompiler', () => {
       },
       compilerProvider: 'openai',
       compilerModel: 'gpt-4o-2024-08-06',
-      compilerPromptVersion: 'page_autofill_v8',
+      compilerPromptVersion: 'page_autofill_v9',
     });
 
     const request = requests[0];
@@ -126,6 +126,11 @@ describe('OpenAIPageAutofillCompiler', () => {
     for (const policy of [STORY_SOURCE_POLICY,STORY_TEXT_POLICY,STORY_SPEAKER_POLICY,STORY_DIALOGUE_FLOW_POLICY,STORY_PANEL_POLICY]) expect(systemPrompt).toContain(policy);
     expect(systemPrompt).toContain('for EACH spoken turn, in array order');
     expect(systemPrompt).toContain('for overlay lettering reserve blank space only');
+    // The editable composition must also guide a silent panel, without adding fields or lettering.
+    expect(systemPrompt).toMatch(/composition_prompt.{0,100}first catches the eye/i);
+    expect(systemPrompt).toMatch(/reader knows before the character/i);
+    expect(systemPrompt).toMatch(/single focus.{0,100}hold/i);
+    expect(systemPrompt).toMatch(/visible to the camera.{0,100}hidden from the character/i);
     expect(systemPrompt).toContain('each authored line verbatim, including punctuation');
     expect(systemPrompt).not.toContain('provide at least one short speech or thought line');
 
