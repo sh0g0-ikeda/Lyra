@@ -17,8 +17,8 @@
 .ori-layout-pending { color: var(--ori-accent); font-size: 14px; margin-bottom: 0; }
 .ori-page-dialogue-options { padding-bottom: 18px; border-bottom: 1px solid var(--ori-line); }
 .ori-panel-selection { padding-top: 12px; }
-.ori-panel-tabs { display: flex; flex-wrap: wrap; gap: 10px; }
-.orihime .ori-panel-tabs button { min-width: 96px; }
+.ori-panel-tabs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); gap: 12px; width: 100%; }
+.orihime .ori-panel-tabs button { min-width: 0; width: 100%; }
 .orihime .ori-panel-tabs button[aria-pressed=true] {
   color: #fff; background: var(--ori-accent); border-color: var(--ori-accent); font-weight: 700;
 }

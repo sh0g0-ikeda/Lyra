@@ -87,6 +87,7 @@ body:has(.orihime) { background: #0b0814; }
 .ori-page-picture { background: #1b1526; }
 .orihime .ori-page-card .ori-card-select { background: #181120; color: #fffdf8; border-top-color: #927447; }
 .ori-card-select span { color: #d4c2e3; }
+.orihime .ori-page-card .ori-card-select > span { font-size: 16px; }
 .orihime .ori-zoom { color: #fffdf8; border-color: #d8bb87; background: #1a1227ed; box-shadow: 0 2px 12px #0006; }
 .orihime .ori-template-choice { border-color: #745e86; background: #191224; }
 .orihime .ori-template-choice[aria-pressed=true] { background: #332141; border-color: #e6c27c; box-shadow: inset 0 0 0 1px #e6c27c55, 0 0 18px #8f6bff25; }
@@ -107,10 +108,10 @@ body:has(.orihime) { background: #0b0814; }
 .orihime .ori-lightbox > button { color: #fffdf8; background: #2d203d; border: 1px solid #e6c27c; }
 .ori-takeaway { max-width: 1040px; margin: 0 auto; }
 .ori-takeaway .ori-delivery { background: #151020eb; border: 1px solid #b99b68; border-radius: 12px; padding: 32px; margin: 28px 0; box-shadow: inset 0 0 0 4px #e6c27c0c, 0 18px 50px #0006; }
-.orihime-character-editor .ori-character-save-regenerate { background: #f2c94c; border-color: #ffd95a; color: #201708; font-weight: 700; }
-.orihime-character-editor .ori-character-save-regenerate:hover:enabled { background: #ffd85a; border-color: #fff0a8; }
-.orihime-character-editor .ori-character-save-regenerate:focus-visible { outline-color: #fff3a1; }
-.orihime-character-editor .ori-character-save-regenerate:disabled { background: #b39748; border-color: #c6ab5d; color: #30270f; opacity: .7; }
+.orihime-character-editor .ori-character-save-regenerate, .orihime .ori-takeaway .ori-end { background: #f2c94c; border-color: #ffd95a; color: #201708; font-weight: 700; }
+.orihime-character-editor .ori-character-save-regenerate:hover:enabled, .orihime .ori-takeaway .ori-end:hover:enabled { background: #ffd85a; border-color: #fff0a8; }
+.orihime-character-editor .ori-character-save-regenerate:focus-visible, .orihime .ori-takeaway .ori-end:focus-visible { outline-color: #fff3a1; }
+.orihime-character-editor .ori-character-save-regenerate:disabled, .orihime .ori-takeaway .ori-end:disabled { background: #b39748; border-color: #c6ab5d; color: #30270f; opacity: .7; }
 .ori-delivery > button { margin: 8px 14px 8px 0; }
 .ori-delivery [role=alert] { color: #ffc5af; border-left: 3px solid #e49b83; padding: 10px 15px; }
 .ori-delivery [role=status] { color: #ebd397; }
