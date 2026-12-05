@@ -10,6 +10,35 @@ import type {
 } from '../../../../src/services/story/StoryAiClientPort.js';
 
 describe('CharacterAppearanceCoverage', () => {
+  it('初回抽出の正式名を同じ台詞行の自己紹介で短い必須話者名へ結び付ける', async () => {
+    const manuscript = '・ミオ 女\n・カブ大臣 男\nミオ「こんにちは」\n大臣「カブ大臣と申します。」';
+    const client = new FakeStoryAiClient([
+      { name: 'ミオ', name_quote: '・ミオ 女', entity_type: 'character', appearance: [], changes: [] },
+      { name: 'カブ大臣', name_quote: '・カブ大臣 男', entity_type: 'character', appearance: [], changes: [] },
+    ], emptyCoverage());
+
+    const result = await extractCharacterAutofillWithCoverage(client, episode(manuscript));
+
+    expect(result.candidates.map(candidate => candidate.name)).toEqual(['ミオ', 'カブ大臣']);
+    expect(client.coverageRequests).toHaveLength(1);
+  });
+
+  it('対象限定repairが返した正式名を自己紹介で短い必須話者名へ結び付ける', async () => {
+    const manuscript = '・ミオ 女\n・カブ大臣 男\nミオ「こんにちは」\n大臣「カブ大臣と申します。」';
+    const client = new FakeStoryAiClient([
+      { name: 'ミオ', name_quote: '・ミオ 女', entity_type: 'character', appearance: [], changes: [] },
+    ], [emptyCoverage(), {
+      additions: [{ name: 'カブ大臣', name_quote: '・カブ大臣 男', entity_type: 'character', appearance: [], changes: [] }],
+      unresolved: [],
+    }]);
+
+    const result = await extractCharacterAutofillWithCoverage(client, episode(manuscript));
+
+    expect(result.candidates.map(candidate => candidate.name)).toEqual(['ミオ', 'カブ大臣']);
+    expect(client.coverageRequests).toHaveLength(2);
+    expect(JSON.parse(client.coverageRequests[1]!.userPrompt).required_missing_names).toEqual(['大臣']);
+  });
+
   it('初回で不正だった名前の根拠を照合の正しい話者ラベルで修復する', async () => {
     const manuscript = 'アキ「ユイではない」\nユイ「知らないよ」';
     const client = new FakeStoryAiClient([

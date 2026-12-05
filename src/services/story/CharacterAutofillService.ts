@@ -6,7 +6,7 @@ import type { StoryRepository } from '../../repositories/StoryRepository.js';
 import type { CharacterAutofillCandidate } from './CharacterAutofillFields.js';
 import { extractCharacterAutofillWithCoverage } from './CharacterAppearanceCoverage.js';
 import type { StoryAiClientPort } from './StoryAiClientPort.js';
-import { CharacterAutofillIncompleteError, missingRequiredCast, namedScreenplaySpeakers } from './CharacterCastCoverage.js';
+import { CharacterAutofillIncompleteError, namedScreenplaySpeakers, resolveRequiredCast } from './CharacterCastCoverage.js';
 import { episodeCharacterSource } from './EpisodeCharacterSuggestions.js';
 
 export interface CharacterAutofillServicePort {
@@ -45,13 +45,15 @@ export class CharacterAutofillService implements CharacterAutofillServicePort {
   ): Promise<CharacterAutofillResult> {
     const episode = await this.readCurrentEpisode(userId, episodeId, organizationId);
     if (episode.version !== version) throw new ResourceStaleError();
-    const required = namedScreenplaySpeakers(episodeCharacterSource(episode, episode.productionNotesEnabled === true));
+    const source = episodeCharacterSource(episode, episode.productionNotesEnabled === true);
+    const required = namedScreenplaySpeakers(source);
 
     const { candidates, unresolved } = await this.extractor(this.storyAiClient, episode);
 
     const current = await this.readCurrentEpisode(userId, episodeId, organizationId);
     if (current.version !== version) throw new ResourceStaleError();
-    if (missingRequiredCast(required, candidates).length > 0) throw new CharacterAutofillIncompleteError();
+    const requiredCast = resolveRequiredCast(source, required, candidates);
+    if (requiredCast.missing.length > 0) throw new CharacterAutofillIncompleteError();
 
     return this.characterAutofillRepository.saveCandidates({
       userId,
@@ -59,7 +61,7 @@ export class CharacterAutofillService implements CharacterAutofillServicePort {
       version,
       organizationId,
       candidates,
-      ...(required.length > 0 ? { requiredNames: required.map(speaker => speaker.name) } : {}),
+      ...(requiredCast.resolvedNames.length > 0 ? { requiredNames: requiredCast.resolvedNames } : {}),
       ...(includeAppearanceReview ? { review: { unresolved } } : {}),
     });
   }
