@@ -86,7 +86,7 @@ describe('OpenAIPageAutofillCompiler', () => {
       },
       compilerProvider: 'openai',
       compilerModel: 'gpt-4o-2024-08-06',
-      compilerPromptVersion: 'page_autofill_v7',
+      compilerPromptVersion: 'page_autofill_v8',
     });
 
     const request = requests[0];
@@ -124,6 +124,8 @@ describe('OpenAIPageAutofillCompiler', () => {
     const systemPrompt = input[0].content[0].text;
     const userPrompt = input[1].content[0].text;
     for (const policy of [STORY_SOURCE_POLICY,STORY_TEXT_POLICY,STORY_SPEAKER_POLICY,STORY_DIALOGUE_FLOW_POLICY,STORY_PANEL_POLICY]) expect(systemPrompt).toContain(policy);
+    expect(systemPrompt).toContain('for EACH spoken turn, in array order');
+    expect(systemPrompt).toContain('for overlay lettering reserve blank space only');
     expect(systemPrompt).not.toContain('provide at least one short speech or thought line');
 
 

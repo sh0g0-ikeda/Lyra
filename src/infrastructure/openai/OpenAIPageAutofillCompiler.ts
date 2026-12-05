@@ -1,5 +1,5 @@
 import { EPISODE_PAGE_PLAN_MAX_DIALOGUE_LINES_PER_PANEL } from '../../domain/constants/generation.js';
-import { STORY_SOURCE_POLICY, STORY_TEXT_POLICY, STORY_SPEAKER_POLICY, STORY_DIALOGUE_FLOW_POLICY, STORY_PANEL_POLICY } from './StoryEditorialPrompts.js';
+import { STORY_SOURCE_POLICY, STORY_TEXT_POLICY, STORY_SPEAKER_POLICY, STORY_DIALOGUE_FLOW_POLICY, STORY_PANEL_POLICY, STORY_PANEL_BLOCKING_POLICY } from './StoryEditorialPrompts.js';
 import {
   PAGE_AUTOFILL_COMPILER_MAX_TOKENS,
   PAGE_AUTOFILL_COMPILER_OPENAI_MODEL,
@@ -123,6 +123,7 @@ function buildSystemPrompt(language: CompilePageAutofillInput['language']): stri
     STORY_SPEAKER_POLICY,
     STORY_DIALOGUE_FLOW_POLICY,
     STORY_PANEL_POLICY,
+    STORY_PANEL_BLOCKING_POLICY,
     'Choose only the actually visible registered subjects; named off-panel voices remain dialogue speakers, not visible entity assignments. A panel centered on a visible registered character must identify that entity.',
     'Preserve natural questions and replies and the speakers’ knowledge and voice. Emotion and facing characters are not automatic requirements to add text.',
     'Prefer composition source custom unless the brief explicitly supplies an appropriate gallery ID.',

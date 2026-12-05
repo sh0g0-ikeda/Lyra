@@ -4,7 +4,7 @@ import { EPISODE_PAGE_PLAN_MAX_DIALOGUE_LINES_PER_PANEL, EPISODE_PAGE_PLAN_MAX_P
 import { ConfigurationError } from '../../domain/errors/index.js';
 import { z } from 'zod';
 import type { OpenAIReasoningEffort, StructuredOpenAIResponseFailureReason } from './StructuredOpenAIResponse.js';
-import { STORY_SOURCE_POLICY, STORY_TEXT_POLICY, STORY_SPEAKER_POLICY, STORY_DIALOGUE_FLOW_POLICY, STORY_PANEL_POLICY } from './StoryEditorialPrompts.js';
+import { STORY_SOURCE_POLICY, STORY_TEXT_POLICY, STORY_SPEAKER_POLICY, STORY_DIALOGUE_FLOW_POLICY, STORY_PANEL_POLICY, STORY_PANEL_BLOCKING_POLICY } from './StoryEditorialPrompts.js';
 import {
   EPISODE_PAGE_PLAN_COMPILER_MAX_TOKENS,
   EPISODE_PAGE_PLAN_COMPILER_OPENAI_MODEL,
@@ -323,6 +323,7 @@ function buildSystemPrompt(
     STORY_SPEAKER_POLICY,
     STORY_DIALOGUE_FLOW_POLICY,
     STORY_PANEL_POLICY,
+    STORY_PANEL_BLOCKING_POLICY,
     'Until the source explicitly ends or changes an ongoing action, keep that action in every relevant visible actor pose/action, including panels where the actor also looks, speaks, reacts, or performs a simultaneous secondary action.',
     'Assign contiguous source scenes where the source supports them. Keep chapter facts as consistency constraints and concrete episode/scene events as content; do not turn every scene mention into a visible entity.',
     'Respect character knowledge, voice, and motive. Each reply responds to its actual predecessor. Do not require dialogue just because characters face each other or express emotion.',
