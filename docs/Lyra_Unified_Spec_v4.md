@@ -327,6 +327,25 @@ speakers return `CHARACTER_AUTOFILL_INCOMPLETE` (503), and the repository checks
 required names within its existing transaction so no partial roster is committed.
 This guard does not claim exhaustive speaker recognition for arbitrary prose.
 Legacy optional unknown prose identities retain their nullable-type skip behavior.
+The independent coverage pass also audits source-backed identity bindings between
+speaker labels and canonical names across dialogue and profile styles, without a
+positive self-introduction phrase list. Its bounded internal binding includes both
+names, an original quotation and an explicit same/different/uncertain verdict.
+Coverage reports identity ambiguity separately from soft appearance review in a
+bounded internal identity_issues array. A source-validated unresolved identity
+triggers the existing bounded repair and blocks the save while unresolved, even
+if a role label was otherwise admitted as an exact name; it cannot create an
+additional person for an ambiguous role. A later empty audit alone cannot clear
+an earlier identity issue. Appearance-only uncertainty retains its review contract.
+Only a unique, grounded, complete mapping with literal source evidence may unify
+rows and supply verified aliases for appearance ownership or roster matching;
+unverified, contradictory, cyclic or ambiguous mappings do not establish identity.
+Quotes and stored prose remain unchanged. Canonical and verified surface names
+are matched together against the locked roster: reuse one existing non-object ID,
+preserve its manually edited fields, and roll back a required identity when it
+collides with multiple IDs or an object. Do not rename existing rows or persist new
+aliases automatically. Keep the public Web/Mobile request and response contracts,
+the existing bounded provider-call count, authorization, credits and version guards.
 Reference prompts with no authored nonhuman base form use neutral entity framing
 and preserve any supplied human-shaped silhouette and clothing without inventing
 species or anatomy. See `docs/character-autofill-completeness-repair-design.md`.

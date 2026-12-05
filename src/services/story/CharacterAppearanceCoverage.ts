@@ -19,7 +19,7 @@ import {
   type CharacterAutofillExtraction,
 } from './CharacterAutofillFields.js';
 import type { StoryAiClientPort } from './StoryAiClientPort.js';
-import { CHARACTER_AUTOFILL_IDENTITY_RULES, CharacterAutofillIncompleteError, castNameKey, missingRequiredCast, namedScreenplaySpeakers, resolveRequiredCast } from './CharacterCastCoverage.js';
+import { CHARACTER_AUTOFILL_IDENTITY_RULES, CharacterAutofillIncompleteError, castNameKey, missingRequiredCast, namedScreenplaySpeakers, resolveRequiredCast, screenplaySpeakerLabels, validateIdentityBindings, type CharacterIdentityBinding, type CharacterIdentityBindingClaim } from './CharacterCastCoverage.js';
 
 export const characterAppearanceCoverageReasons = [
   'ambiguous_character', 'conflicting_traits', 'unverified_trait',
@@ -32,6 +32,7 @@ const MAX_APPEARANCE_REVIEW_ITEMS = 1_920;
 export interface CharacterAppearanceCoverageResult {
   candidates: CharacterAutofillCandidate[];
   unresolved: Array<{ quote: string; reason: CoverageReason }>;
+  identityBindings?: CharacterIdentityBinding[];
 }
 
 const humanFieldSchema = z.enum(asNonEmptyTuple(characterAutofillHumanFieldIds));
@@ -54,6 +55,17 @@ const nonhumanTraitSchema = z.object({
 const changeSchema = z.object({
   name: z.string().trim().min(1).max(100), description: valueSchema, quote: quoteSchema,
 }).strict();
+const identityBindingSchema = z.object({
+  surface_name: z.string().trim().min(1).max(100),
+  canonical_name: z.string().trim().min(1).max(100),
+  quote: quoteSchema,
+  relation: z.enum(['same_character', 'different_characters', 'uncertain']),
+}).strict();
+const identityIssueSchema = z.object({
+  surface_name: z.string().trim().min(1).max(100),
+  quote: quoteSchema,
+  reason: z.enum(['ambiguous_identity', 'conflicting_identity', 'unresolved_identity']),
+}).strict();
 const common = {
   name: z.string().trim().min(1).max(100), name_quote: quoteSchema,
   changes: z.array(changeSchema).max(12),
@@ -66,9 +78,16 @@ const additionSchema = z.union([
 
 export const characterAppearanceCoverageResponseSchema = z.object({
   additions: z.array(additionSchema).max(30),
+  identity_bindings: z.array(identityBindingSchema).max(30),
+  identity_issues: z.array(identityIssueSchema).max(30),
   unresolved: z.array(z.object({ quote: quoteSchema, reason: z.enum(characterAppearanceCoverageReasons) }).strict()).max(120),
 }).strict();
-export type CharacterAppearanceCoverageResponse = z.infer<typeof characterAppearanceCoverageResponseSchema>;
+type CharacterAppearanceCoverageWireResponse = z.infer<typeof characterAppearanceCoverageResponseSchema>;
+export type CharacterAppearanceCoverageResponse = Omit<CharacterAppearanceCoverageWireResponse, 'identity_bindings' | 'identity_issues'> & {
+  identity_bindings?: CharacterAppearanceCoverageWireResponse['identity_bindings'];
+  identity_issues?: CharacterAppearanceCoverageWireResponse['identity_issues'];
+};
+type CharacterIdentityIssue = CharacterAppearanceCoverageWireResponse['identity_issues'][number];
 
 /** Both provider passes finish before any candidate is exposed to persistence. */
 export async function extractCharacterAutofillWithCoverage(
@@ -81,52 +100,115 @@ export async function extractCharacterAutofillWithCoverage(
   const { source, extraction: first } = await extractCharacterAutofillEvidence(client, episode);
   if (source.length === 0) return { candidates: [], unresolved: [] };
   const required = namedScreenplaySpeakers(source);
+  const observedSpeakers = screenplaySpeakerLabels(source);
   // Reconciliation must compare the manuscript with usable evidence. Passing
   // rejected first-pass quotes as completed extraction hides missing details.
   const unresolved: CharacterAppearanceCoverageResult['unresolved'] = [];
   const conflictedFields = new Set<string>();
-  const normalizedFirst = mergeExtractions(source, [], first, unresolved, conflictedFields);
+  const normalizedFirst = mergeExtractions(source, [], first, [], new Set<string>());
   const coverage = await client.reconcileCharacterAutofillCoverage({
     systemPrompt: COVERAGE_SYSTEM_PROMPT,
-    userPrompt: JSON.stringify({ original_manuscript: source, first_extraction: normalizedFirst.filter(person => isCharacterAutofillNameGrounded(source, person)), required_named_speakers: required, allowed_human_catalog: characterAppearanceCatalogForModel }),
+    userPrompt: JSON.stringify({ original_manuscript: source, first_extraction: normalizedFirst.filter(person => isCharacterAutofillNameGrounded(source, person)), required_named_speakers: required, observed_speaker_labels: observedSpeakers, allowed_human_catalog: characterAppearanceCatalogForModel }),
   });
   unresolved.push(...coverage.unresolved.filter(item => source.some(part => part.includes(item.quote))));
   const additions = toExtraction(coverage.additions);
-  let providerMerged = mergeExtractions(
-    source, normalizedFirst, additions, unresolved, conflictedFields,
+  let providerRaw: CharacterAutofillExtraction = [...first, ...additions];
+  let bindingClaims: CharacterIdentityBindingClaim[] = [...(coverage.identity_bindings ?? [])];
+  let identityIssueClaims: CharacterIdentityIssue[] = validateIdentityIssues(
+    source, coverage.identity_issues ?? [],
   );
-  const missing = missingRequiredCast(required, buildCharacterAutofillCandidates(source, providerMerged), source);
-  if (missing.length > 0) {
+  let identityBindings = validateIdentityBindings(
+    source,
+    identityValidationCandidates(source, providerRaw),
+    bindingClaims,
+  );
+  let providerMerged = mergeRawExtractions(
+    source, providerRaw, unresolved, conflictedFields, identityBindings,
+  );
+  const missing = missingRequiredCast(
+    required,
+    buildCharacterAutofillCandidates(source, providerMerged, identityBindings),
+    source,
+    identityBindings,
+  );
+  let pendingIdentityIssues = unresolvedIdentityIssues(identityBindings, identityIssueClaims);
+  const repairTargets = mergeRequiredSpeakers(
+    missing,
+    observedSpeakers.filter(speaker => pendingIdentityIssues.some(issue =>
+      castNameKey(issue.surface_name) === castNameKey(speaker.name))),
+  );
+  if (repairTargets.length > 0) {
     // This is a bounded semantic reconciliation, not a retry of a failed HTTP request.
     const repair = await client.reconcileCharacterAutofillCoverage({
       systemPrompt: COVERAGE_SYSTEM_PROMPT,
-      userPrompt: JSON.stringify({ original_manuscript: source, first_extraction: providerMerged.filter(person => isCharacterAutofillNameGrounded(source, person)), required_named_speakers: required, required_missing_names: missing.map(speaker => speaker.name), allowed_human_catalog: characterAppearanceCatalogForModel }),
+      userPrompt: JSON.stringify({ original_manuscript: source, first_extraction: providerMerged.filter(person => isCharacterAutofillNameGrounded(source, person)), first_identity_bindings: bindingClaims, first_identity_issues: identityIssueClaims, required_named_speakers: required, observed_speaker_labels: observedSpeakers, required_missing_names: repairTargets.map(speaker => speaker.name), allowed_human_catalog: characterAppearanceCatalogForModel }),
     });
     unresolved.push(...repair.unresolved.filter(item => source.some(part => part.includes(item.quote))));
     const repairAdditions = toExtraction(repair.additions);
+    bindingClaims = [...bindingClaims, ...(repair.identity_bindings ?? [])];
+    identityIssueClaims = deduplicateIdentityIssues([
+      ...identityIssueClaims,
+      ...validateIdentityIssues(source, repair.identity_issues ?? []),
+    ]);
+    const repairRawPool: CharacterAutofillExtraction = [...providerRaw, ...repairAdditions];
+    identityBindings = validateIdentityBindings(
+      source,
+      identityValidationCandidates(source, repairRawPool),
+      bindingClaims,
+    );
     const acceptedRepairNames = new Set(resolveRequiredCast(
       source,
-      missing,
-      buildCharacterAutofillCandidates(source, repairAdditions),
+      repairTargets,
+      buildCharacterAutofillCandidates(source, repairAdditions, identityBindings),
+      identityBindings,
     ).resolvedNames.map(castNameKey));
-    const repaired = repairAdditions.filter(person => acceptedRepairNames.has(castNameKey(person.name)));
+    const repaired = repairAdditions.filter(person => acceptedRepairNames.has(
+      castNameKey(canonicalIdentityName(person.name, identityBindings)),
+    ));
     // A complete repair replaces only conflicted/incomplete identities. Other cast
     // and their accepted traits remain intact, and the same evidence gates still apply.
-    const repairedMerged = mergeExtractions(source, [], repaired, unresolved, conflictedFields);
+    const repairedMerged = mergeExtractions(
+      source, [], repaired, unresolved, conflictedFields, identityBindings,
+    );
     const repairedNames = new Set(buildCharacterAutofillCandidates(source, repairedMerged).filter(person => {
       if (person.entityType === null) return false;
-      const prior = providerMerged.filter(entry => castNameKey(entry.name) === castNameKey(person.name));
-      return !prior.some(entry => (person.entityType === 'character' && entry.entity_type === 'nonhuman' && hasGroundedNonhumanIdentity(source, entry, providerMerged))
-        || (person.entityType === 'nonhuman' && entry.entity_type === 'character' && hasGroundedHumanIdentity(source, entry, providerMerged)));
+      const personKey = castNameKey(canonicalIdentityName(person.name, identityBindings));
+      const prior = providerMerged.filter(entry =>
+        castNameKey(canonicalIdentityName(entry.name, identityBindings)) === personKey);
+      return !prior.some(entry => (person.entityType === 'character' && entry.entity_type === 'nonhuman'
+        && hasGroundedNonhumanIdentity(source, entry, providerMerged, identityBindings))
+        || (person.entityType === 'nonhuman' && entry.entity_type === 'character'
+          && hasGroundedHumanIdentity(source, entry, providerMerged, identityBindings)));
     }).map(person => castNameKey(person.name)));
-    providerMerged = mergeExtractions(source, providerMerged.filter(person => !repairedNames.has(castNameKey(person.name))), repairedMerged, unresolved, conflictedFields);
+    providerRaw = [
+      ...providerRaw.filter(person => !repairedNames.has(
+        castNameKey(canonicalIdentityName(person.name, identityBindings)),
+      )),
+      ...repaired,
+    ];
+    providerMerged = mergeRawExtractions(
+      source, providerRaw, unresolved, conflictedFields, identityBindings,
+    );
   }
   const scanned = scanDeterministicOmissions(source, providerMerged, unresolved);
-  const combined = mergeExtractions(source, providerMerged, scanned, unresolved, conflictedFields);
-  unresolved.push(...rejectedAppearanceWarnings(source, [...first, ...additions], combined));
-  const candidates = buildCharacterAutofillCandidates(source, combined);
-  if (missingRequiredCast(required, candidates, source).length > 0) throw new CharacterAutofillIncompleteError();
-  return { candidates, unresolved: deduplicateUnresolved(unresolved) };
+  const combined = mergeExtractions(
+    source, providerMerged, scanned, unresolved, conflictedFields, identityBindings,
+  );
+  unresolved.push(...rejectedAppearanceWarnings(source, providerRaw, combined, identityBindings));
+  identityBindings = validateIdentityBindings(
+    source,
+    buildCharacterAutofillCandidates(source, combined, identityBindings),
+    bindingClaims,
+  );
+  const candidates = buildCharacterAutofillCandidates(source, combined, identityBindings);
+  pendingIdentityIssues = unresolvedIdentityIssues(identityBindings, identityIssueClaims);
+  if (missingRequiredCast(required, candidates, source, identityBindings).length > 0
+    || pendingIdentityIssues.length > 0) throw new CharacterAutofillIncompleteError();
+  return {
+    candidates,
+    unresolved: deduplicateUnresolved(unresolved),
+    ...(identityBindings.length > 0 ? { identityBindings } : {}),
+  };
 }
 
 export const characterAppearanceCatalogForModel: Readonly<Record<string, readonly string[]>> = Object.freeze(
@@ -138,6 +220,9 @@ export const characterAppearanceCatalogForModel: Readonly<Record<string, readonl
 const COVERAGE_SYSTEM_PROMPT = [
   ...CHARACTER_AUTOFILL_IDENTITY_RULES,
   'Independently reconcile character appearance coverage against the entire ORIGINAL manuscript.',
+  'Audit material identity relations throughout the manuscript, including prose and profiles even when observed_speaker_labels is empty. Return source-backed aliases even when first_extraction already uses the full canonical name; these aliases are needed to attribute appearance and reuse existing character IDs. A self-binding that repeats a surface label does not replace checking a full-name introduction elsewhere in the same multiline dialogue block.',
+  'Semantically audit observed_speaker_labels against grounded canonical character names. These are syntax-derived candidates and can include non-character headings, settings or explanatory labels; ignore those structural labels instead of creating a character or identity issue. For each actual character label, return an identity_binding for each material relationship with one exact continuous source quote containing both surface_name and canonical_name. Prefer the formal canonical name when the source establishes one identity. A same_character binding corrects the existing surface extraction row to that canonical identity; it must not create a second person, and its canonical target must correspond to that same row. Use different_characters for a mention of someone else and uncertain when the relationship is not established. Do not rely on name substrings, titles, occupations or a fixed wording.',
+  'Return one identity audit outcome for every observed_speaker_label that actually denotes a character. When the manuscript leaves that character label ambiguous, conflicting, or unresolved, add identity_issues with the exact source quote and do not create a new character solely from that literal label. Keep identity ambiguity separate from appearance unresolved items. A repair may clear an identity issue only by returning a unique source-grounded same_character binding; an empty later audit or profile-like heading does not clear it.',
   'Compare the first extraction with the manuscript. Return only omitted literal source-grounded traits or omitted individually named characters in additions.',
   'first_extraction contains only evidence accepted by source checks. Re-extract missing details from the original manuscript, including clothes and equipment described after several appearance sentences.',
   'Recheck every first-extraction name_quote and appearance value/quote for verbatim containment and single-character ownership. A trait is still omitted when its first-pass quote is invented, paraphrased or joins noncontiguous source text; return corrected literal evidence in additions.',
@@ -167,17 +252,36 @@ function toExtraction(additions: CharacterAppearanceCoverageResponse['additions'
   })) }).characters;
 }
 
+function mergeRawExtractions(
+  source: readonly string[],
+  raw: CharacterAutofillExtraction,
+  unresolved: CharacterAppearanceCoverageResult['unresolved'],
+  conflictedFields: Set<string>,
+  identityBindings: readonly CharacterIdentityBinding[],
+): CharacterAutofillExtraction {
+  let merged: CharacterAutofillExtraction = [];
+  for (let index = 0; index < raw.length; index += 30) {
+    merged = mergeExtractions(
+      source, merged, raw.slice(index, index + 30), unresolved, conflictedFields, identityBindings,
+    );
+  }
+  return merged;
+}
+
 function mergeExtractions(
   source: readonly string[],
   first: CharacterAutofillExtraction,
   additions: CharacterAutofillExtraction,
   unresolved: CharacterAppearanceCoverageResult['unresolved'],
   conflictedFields: Set<string>,
+  identityBindings: readonly CharacterIdentityBinding[] = [],
 ): CharacterAutofillExtraction {
   const merged = first.map(toMutable);
   const allNames = [...merged.map(character => character.name), ...additions.map(character => character.name)];
-  for (const addition of normalizeCharacterAutofillIdentityEvidence(source, additions).map(toMutable)) {
-    let existing = merged.find(character => normalizeName(character.name) === normalizeName(addition.name)
+  for (const addition of normalizeCharacterAutofillIdentityEvidence(source, additions, identityBindings).map(toMutable)) {
+    const additionIdentity = normalizeName(canonicalIdentityName(addition.name, identityBindings));
+    let existing = merged.find(character =>
+      normalizeName(canonicalIdentityName(character.name, identityBindings)) === additionIdentity
       && character.entity_type === addition.entity_type);
     if (existing === undefined) {
       existing = { ...addition, appearance: [], changes: [] };
@@ -188,20 +292,31 @@ function mergeExtractions(
     }
     for (const trait of addition.appearance) {
       if (existing.appearance.some(current => sameTrait(current, trait))) continue;
-      const otherNames = allNames.filter(name => normalizeName(name) !== normalizeName(existing.name));
+      const identityNames = acceptedIdentityNames(existing.name, identityBindings);
+      const existingIdentity = normalizeName(canonicalIdentityName(existing.name, identityBindings));
+      const otherNames = [...new Set(allNames.flatMap(name => {
+        const canonicalName = canonicalIdentityName(name, identityBindings);
+        return normalizeName(canonicalName) === existingIdentity
+          ? []
+          : acceptedIdentityNames(canonicalName, identityBindings);
+      }))];
       if (!isCharacterAppearanceEvidenceGrounded({
-        source, characterName: existing.name, otherCharacterNames: otherNames,
+        source, characterName: existing.name,
+        characterAliases: identityNames.filter(name => normalizeName(name) !== normalizeName(existing.name)),
+        otherCharacterNames: otherNames,
         quote: trait.quote, value: trait.value,
       })) continue;
       const incomingChoices = normalizeHumanAppearanceChoiceEvidence(trait.field, trait.value, trait.quote);
       const alreadyConflicted = incomingChoices.some(choice =>
-        conflictedFields.has(`${normalizeName(existing.name)}\u0000${choice.field}`));
+        conflictedFields.has(`${existingIdentity}\u0000${choice.field}`));
       if (alreadyConflicted) {
         unresolved.push({ quote: trait.quote, reason: 'conflicting_traits' });
         continue;
       }
       const groundedCurrent = existing.appearance.filter(current => isCharacterAppearanceEvidenceGrounded({
-        source, characterName: existing.name, otherCharacterNames: otherNames,
+        source, characterName: existing.name,
+        characterAliases: identityNames.filter(name => normalizeName(name) !== normalizeName(existing.name)),
+        otherCharacterNames: otherNames,
         quote: current.quote, value: current.value,
       }));
       const conflicts = groundedCurrent.filter(current => {
@@ -216,7 +331,7 @@ function mergeExtractions(
         for (const conflict of conflicts) unresolved.push({ quote: conflict.quote, reason: 'conflicting_traits' });
         unresolved.push({ quote: trait.quote, reason: 'conflicting_traits' });
         for (const choice of incomingChoices) {
-          conflictedFields.add(`${normalizeName(existing.name)}\u0000${choice.field}`);
+          conflictedFields.add(`${existingIdentity}\u0000${choice.field}`);
         }
         continue;
       }
@@ -250,18 +365,29 @@ function sameTrait(a: MutableTrait, b: MutableTrait): boolean {
 /** Keep source-backed losses reviewable after all repair passes have finished. */
 function rejectedAppearanceWarnings(
   source: readonly string[], proposed: CharacterAutofillExtraction, accepted: CharacterAutofillExtraction,
+  identityBindings: readonly CharacterIdentityBinding[] = [],
 ): CharacterAppearanceCoverageResult['unresolved'] {
   const warnings: CharacterAppearanceCoverageResult['unresolved'] = [];
   const names = [...new Set(proposed.map(character => character.name))];
   for (const character of proposed) {
-    const final = accepted.find(candidate => normalizeName(candidate.name) === normalizeName(character.name)
+    const characterIdentity = normalizeName(canonicalIdentityName(character.name, identityBindings));
+    const final = accepted.find(candidate =>
+      normalizeName(canonicalIdentityName(candidate.name, identityBindings)) === characterIdentity
       && candidate.entity_type === character.entity_type);
     if (final === undefined) continue;
+    const identityNames = acceptedIdentityNames(character.name, identityBindings);
+    const otherNames = names.flatMap(name => {
+      const canonicalName = canonicalIdentityName(name, identityBindings);
+      return normalizeName(canonicalName) === characterIdentity
+        ? []
+        : acceptedIdentityNames(canonicalName, identityBindings);
+    });
     for (const trait of character.appearance) {
       if (final.appearance.some(candidate => candidate.field === trait.field && candidate.value === trait.value)) continue;
       if (isCharacterAppearanceEvidenceGrounded({
         source, characterName: character.name,
-        otherCharacterNames: names.filter(name => normalizeName(name) !== normalizeName(character.name)),
+        characterAliases: identityNames.filter(name => normalizeName(name) !== normalizeName(character.name)),
+        otherCharacterNames: otherNames,
         quote: trait.quote, value: trait.value,
       })) continue;
       if (trait.quote.includes(trait.value) && source.some(part => part.includes(trait.quote))) {
@@ -400,7 +526,75 @@ function detectUnknownLeadingSubject(
   return !cast.some(character => character.name === subject);
 }
 
+function canonicalIdentityName(
+  name: string,
+  identityBindings: readonly CharacterIdentityBinding[],
+): string {
+  return identityBindings.find(binding => castNameKey(binding.surfaceName) === castNameKey(name))
+    ?.canonicalName ?? name;
+}
+
+function acceptedIdentityNames(
+  name: string,
+  identityBindings: readonly CharacterIdentityBinding[],
+): string[] {
+  const canonicalName = canonicalIdentityName(name, identityBindings);
+  return [...new Map([canonicalName, ...identityBindings
+    .filter(binding => castNameKey(binding.canonicalName) === castNameKey(canonicalName))
+    .map(binding => binding.surfaceName)]
+    .map(identityName => [castNameKey(identityName), identityName])).values()];
+}
+
+function identityValidationCandidates(
+  source: readonly string[],
+  extraction: CharacterAutofillExtraction,
+): Array<{ name: string; entityType: 'character' | 'nonhuman' | null }> {
+  return extraction.filter(person => isCharacterAutofillNameGrounded(source, person)).map(person => ({
+    name: person.name,
+    // This type is provisional only for binding validation. The alias-aware
+    // normalization below must still prove body/species evidence before save.
+    entityType: person.entity_type,
+  }));
+}
+
 function normalizeName(value: string): string { return value.normalize('NFKC').trim().toLowerCase(); }
+function validateIdentityIssues(
+  source: readonly string[],
+  issues: readonly CharacterIdentityIssue[],
+): CharacterIdentityIssue[] {
+  const observed = new Set(screenplaySpeakerLabels(source).map(speaker => castNameKey(speaker.name)));
+  return deduplicateIdentityIssues(issues.filter(issue =>
+    observed.has(castNameKey(issue.surface_name))
+    && source.some(part => part.includes(issue.quote))
+    && issue.quote.normalize('NFKC').includes(issue.surface_name.normalize('NFKC').trim())));
+}
+
+function unresolvedIdentityIssues(
+  bindings: readonly CharacterIdentityBinding[],
+  issues: readonly CharacterIdentityIssue[],
+): CharacterIdentityIssue[] {
+  return issues.filter(issue => {
+    const matchingBindings = new Set(bindings
+      .filter(binding => castNameKey(binding.surfaceName) === castNameKey(issue.surface_name))
+      .map(binding => castNameKey(binding.canonicalName)));
+    return matchingBindings.size !== 1;
+  });
+}
+
+function deduplicateIdentityIssues(issues: readonly CharacterIdentityIssue[]): CharacterIdentityIssue[] {
+  return [...new Map(issues.map(issue => [
+    `${castNameKey(issue.surface_name)}\u0000${issue.reason}\u0000${issue.quote}`,
+    issue,
+  ])).values()];
+}
+
+function mergeRequiredSpeakers(
+  first: readonly { name: string; name_quote: string }[],
+  second: readonly { name: string; name_quote: string }[],
+): Array<{ name: string; name_quote: string }> {
+  return [...new Map([...first, ...second].map(speaker => [castNameKey(speaker.name), speaker])).values()];
+}
+
 function deduplicateUnresolved(items: CharacterAppearanceCoverageResult['unresolved']): CharacterAppearanceCoverageResult['unresolved'] {
   const seen = new Set<string>();
   return items.filter(item => { const key = `${item.reason}\u0000${item.quote}`; if (seen.has(key)) return false; seen.add(key); return true; })

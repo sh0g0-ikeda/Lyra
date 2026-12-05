@@ -1,12 +1,18 @@
-import type { CharacterAppearanceIssue, CharacterAutofillResult } from '../../../packages/api-contract/src/characterAutofill.js';
+import type { CharacterAutofillResult } from '../../../packages/api-contract/src/characterAutofill.js';
 import { NotFoundError, ResourceStaleError } from '../../domain/errors/index.js';
 import type { Episode } from '../../domain/types/story.js';
 import type { CharacterAutofillRepository } from '../../repositories/CharacterAutofillRepository.js';
 import type { StoryRepository } from '../../repositories/StoryRepository.js';
 import type { CharacterAutofillCandidate } from './CharacterAutofillFields.js';
-import { extractCharacterAutofillWithCoverage } from './CharacterAppearanceCoverage.js';
+import { extractCharacterAutofillWithCoverage, type CharacterAppearanceCoverageResult } from './CharacterAppearanceCoverage.js';
 import type { StoryAiClientPort } from './StoryAiClientPort.js';
-import { CharacterAutofillIncompleteError, namedScreenplaySpeakers, resolveRequiredCast } from './CharacterCastCoverage.js';
+import {
+  CharacterAutofillIncompleteError,
+  castNameKey,
+  namedScreenplaySpeakers,
+  resolveRequiredCast,
+  validateIdentityBindings,
+} from './CharacterCastCoverage.js';
 import { episodeCharacterSource } from './EpisodeCharacterSuggestions.js';
 
 export interface CharacterAutofillServicePort {
@@ -22,7 +28,7 @@ export interface CharacterAutofillServicePort {
 export type CharacterAutofillExtractor = (
   client: StoryAiClientPort,
   episode: Episode,
-) => Promise<{ candidates: CharacterAutofillCandidate[]; unresolved: CharacterAppearanceIssue[] }>;
+) => Promise<CharacterAppearanceCoverageResult>;
 
 /**
  * Keeps provider work outside the database transaction, then checks the episode
@@ -45,14 +51,24 @@ export class CharacterAutofillService implements CharacterAutofillServicePort {
   ): Promise<CharacterAutofillResult> {
     const episode = await this.readCurrentEpisode(userId, episodeId, organizationId);
     if (episode.version !== version) throw new ResourceStaleError();
-    const source = episodeCharacterSource(episode, episode.productionNotesEnabled === true);
-    const required = namedScreenplaySpeakers(source);
-
-    const { candidates, unresolved } = await this.extractor(this.storyAiClient, episode);
+    const { candidates, unresolved, identityBindings = [] } = await this.extractor(this.storyAiClient, episode);
 
     const current = await this.readCurrentEpisode(userId, episodeId, organizationId);
     if (current.version !== version) throw new ResourceStaleError();
-    const requiredCast = resolveRequiredCast(source, required, candidates);
+    const currentSource = episodeCharacterSource(current, current.productionNotesEnabled === true);
+    const validatedBindings = validateIdentityBindings(currentSource, candidates, identityBindings.map(binding => ({
+      surface_name: binding.surfaceName,
+      canonical_name: binding.canonicalName,
+      quote: binding.quote,
+      relation: 'same_character' as const,
+    })));
+    const candidatesWithVerifiedAliases = candidates.map(({ verifiedAliases: _unvalidatedAliases, ...candidate }): CharacterAutofillCandidate => {
+      const verifiedAliases = validatedBindings
+        .filter(binding => castNameKey(binding.canonicalName) === castNameKey(candidate.name))
+        .map(binding => binding.surfaceName);
+      return verifiedAliases.length === 0 ? candidate : { ...candidate, verifiedAliases };
+    });
+    const requiredCast = resolveRequiredCast(currentSource, namedScreenplaySpeakers(currentSource), candidatesWithVerifiedAliases, validatedBindings);
     if (requiredCast.missing.length > 0) throw new CharacterAutofillIncompleteError();
 
     return this.characterAutofillRepository.saveCandidates({
@@ -60,7 +76,7 @@ export class CharacterAutofillService implements CharacterAutofillServicePort {
       episodeId,
       version,
       organizationId,
-      candidates,
+      candidates: candidatesWithVerifiedAliases,
       ...(requiredCast.resolvedNames.length > 0 ? { requiredNames: requiredCast.resolvedNames } : {}),
       ...(includeAppearanceReview ? { review: { unresolved } } : {}),
     });

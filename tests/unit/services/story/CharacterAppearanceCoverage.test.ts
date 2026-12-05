@@ -15,7 +15,9 @@ describe('CharacterAppearanceCoverage', () => {
     const client = new FakeStoryAiClient([
       { name: 'ミオ', name_quote: '・ミオ 女', entity_type: 'character', appearance: [], changes: [] },
       { name: 'カブ大臣', name_quote: '・カブ大臣 男', entity_type: 'character', appearance: [], changes: [] },
-    ], emptyCoverage());
+    ], { ...emptyCoverage(), identity_bindings: [
+      { surface_name: '大臣', canonical_name: 'カブ大臣', quote: '大臣「カブ大臣と申します。」', relation: 'same_character' },
+    ] });
 
     const result = await extractCharacterAutofillWithCoverage(client, episode(manuscript));
 
@@ -30,6 +32,9 @@ describe('CharacterAppearanceCoverage', () => {
     ], [emptyCoverage(), {
       additions: [{ name: 'カブ大臣', name_quote: '・カブ大臣 男', entity_type: 'character', appearance: [], changes: [] }],
       unresolved: [],
+      identity_bindings: [
+        { surface_name: '大臣', canonical_name: 'カブ大臣', quote: '大臣「カブ大臣と申します。」', relation: 'same_character' },
+      ],
     }]);
 
     const result = await extractCharacterAutofillWithCoverage(client, episode(manuscript));
@@ -37,6 +42,166 @@ describe('CharacterAppearanceCoverage', () => {
     expect(result.candidates.map(candidate => candidate.name)).toEqual(['ミオ', 'カブ大臣']);
     expect(client.coverageRequests).toHaveLength(2);
     expect(JSON.parse(client.coverageRequests[1]!.userPrompt).required_missing_names).toEqual(['大臣']);
+  });
+
+  it('alias名で記された年齢と衣装を正式名候補へ統合しquoteは改変しない', async () => {
+    const identity = '隊長「俺は青葉隊長だ。」';
+    const appearance = '隊長「隊長は十六歳で、黒い制服を着ている。」';
+    const client = new FakeStoryAiClient([
+      { name: '青葉隊長', name_quote: identity, entity_type: 'character', appearance: [], changes: [] },
+      { name: '隊長', name_quote: appearance, entity_type: 'character', appearance: [
+        { field: 'age_range', value: '十六歳', quote: appearance },
+        { field: 'clothing.category', value: '制服', quote: appearance },
+        { field: 'clothing.main_color', value: '黒い', quote: appearance },
+      ], changes: [] },
+    ], { ...emptyCoverage(), identity_bindings: [
+      { surface_name: '隊長', canonical_name: '青葉隊長', quote: identity, relation: 'same_character' },
+    ] });
+
+    const result = await extractCharacterAutofillWithCoverage(client, episode(`${identity}\n${appearance}`));
+
+    expect(result.candidates).toHaveLength(1);
+    expect(result.candidates[0]).toMatchObject({
+      name: '青葉隊長', verifiedAliases: ['隊長'],
+      structuredFields: { age_range: '十六歳', clothing: { category: 'school', main_color: 'black' } },
+    });
+    expect(result.candidates[0]?.choiceEvidence).toEqual(expect.arrayContaining([
+      { field: 'clothing.category', value: 'school', quote: appearance },
+    ]));
+  });
+
+  it.each([
+    {
+      title: '人名alias', surfaceName: 'リカ', canonicalName: '春野リナ', entityType: 'character' as const,
+      identity: 'リカ「登録名は春野リナです」', body: null,
+    },
+    {
+      title: 'generic role', surfaceName: '館長', canonicalName: '佐藤一郎', entityType: 'character' as const,
+      identity: '館長「登録名は佐藤一郎です」', body: null,
+    },
+    {
+      title: 'nonhuman alias', surfaceName: '隊長', canonicalName: 'ノヴァ', entityType: 'nonhuman' as const,
+      identity: '隊長「俺の登録名はノヴァだ」', body: '隊長は金属の体を持つ四本腕のロボットである。',
+    },
+  ])('正式名rowがなくてもtyped surfaceだけから$canonicalNameへ統合する（$title）', async ({
+    surfaceName, canonicalName, entityType, identity, body,
+  }) => {
+    const source = body === null ? identity : `${identity}\n${body}`;
+    const extraction = entityType === 'nonhuman' && body !== null
+      ? [{
+        name: surfaceName, name_quote: identity, entity_type: 'nonhuman' as const,
+        appearance: [{ field: 'base_form' as const, value: '金属の体を持つ四本腕のロボット', quote: body }],
+        changes: [],
+      }]
+      : [{
+        name: surfaceName, name_quote: identity, entity_type: 'character' as const,
+        appearance: [], changes: [],
+      }];
+    const client = new FakeStoryAiClient(extraction, { ...emptyCoverage(), identity_bindings: [{
+      surface_name: surfaceName, canonical_name: canonicalName, quote: identity, relation: 'same_character',
+    }] });
+
+    const result = await extractCharacterAutofillWithCoverage(client, episode(source));
+
+    expect(result.candidates).toHaveLength(1);
+    expect(result.candidates[0]).toMatchObject({
+      name: canonicalName, entityType, verifiedAliases: [surfaceName],
+      ...(entityType === 'nonhuman' ? { structuredFields: { base_form: 'robot' } } : {}),
+    });
+    expect(client.coverageRequests).toHaveLength(1);
+  });
+
+  it('正式名rowに載ったalias所有の年齢と衣装をbinding後にraw evidenceから再評価する', async () => {
+    const profile = '・青葉馨、28歳。人間の男性。';
+    const identity = '隊長「俺の本名は青葉馨だ。」';
+    const appearance = '隊長は16歳で、黒い制服を着ている。';
+    const client = new FakeStoryAiClient([{
+      name: '青葉馨', name_quote: profile, entity_type: 'character', appearance: [
+        { field: 'age_range', value: '16歳', quote: appearance },
+        { field: 'clothing.category', value: '制服', quote: appearance },
+        { field: 'clothing.main_color', value: '黒い', quote: appearance },
+      ], changes: [],
+    }], { ...emptyCoverage(), identity_bindings: [
+      { surface_name: '隊長', canonical_name: '青葉馨', quote: identity, relation: 'same_character' },
+    ] });
+
+    const result = await extractCharacterAutofillWithCoverage(
+      client,
+      episode(`${profile}\n${identity}\n${appearance}`),
+    );
+
+    expect(result.candidates).toMatchObject([{
+      name: '青葉馨', verifiedAliases: ['隊長'],
+      structuredFields: { age_range: '16歳', clothing: { category: 'school', main_color: 'black' } },
+    }]);
+    expect(result.candidates[0]?.choiceEvidence).toContainEqual({
+      field: 'clothing.main_color', value: 'black', quote: appearance,
+    });
+  });
+
+  it('正式名の人外rowに載ったalias所有の身体根拠をbinding後に再検証して保持する', async () => {
+    const profile = '・ノヴァ。通称は隊長。';
+    const identity = '隊長「俺の登録名はノヴァだ」';
+    const body = '隊長は金属の体を持つ四本腕のロボットである。';
+    const client = new FakeStoryAiClient([{
+      name: 'ノヴァ', name_quote: profile, entity_type: 'nonhuman', appearance: [
+        { field: 'base_form', value: '金属の体を持つ四本腕のロボット', quote: body },
+      ], changes: [],
+    }], { ...emptyCoverage(), identity_bindings: [
+      { surface_name: '隊長', canonical_name: 'ノヴァ', quote: identity, relation: 'same_character' },
+    ] });
+
+    const result = await extractCharacterAutofillWithCoverage(
+      client,
+      episode(`${profile}\n${identity}\n${body}`),
+    );
+
+    expect(result.candidates).toMatchObject([{
+      name: 'ノヴァ', entityType: 'nonhuman', verifiedAliases: ['隊長'],
+      structuredFields: { base_form: 'robot' },
+    }]);
+  });
+
+  it('複数の既存人物に結び付く曖昧な役名を第三の人物として追加しない', async () => {
+    const manuscript = '・三橋透、40歳。北館の館長。\n・三橋響、42歳。南館の館長。\n館長「案内を始めます」\nどちらの館長の発言かは不明である。';
+    const client = new FakeStoryAiClient([
+      { name: '三橋透', name_quote: '・三橋透、40歳。北館の館長。', entity_type: 'character', appearance: [], changes: [] },
+      { name: '三橋響', name_quote: '・三橋響、42歳。南館の館長。', entity_type: 'character', appearance: [], changes: [] },
+      { name: '館長', name_quote: '館長「案内を始めます」', entity_type: 'character', appearance: [], changes: [] },
+    ], { ...emptyCoverage(), identity_issues: [{
+      surface_name: '館長', quote: 'どちらの館長の発言かは不明である。', reason: 'ambiguous_identity',
+    }] });
+
+    await expect(extractCharacterAutofillWithCoverage(client, episode(manuscript)))
+      .rejects.toMatchObject({ code: 'CHARACTER_AUTOFILL_INCOMPLETE', statusCode: 503 });
+    expect(client.coverageRequests).toHaveLength(2);
+  });
+
+  it('英語colon話者の曖昧な呼称もexact候補だけでidentity issueを解除しない', async () => {
+    const manuscript = '・Mina Ross, Director of North Hall.\n・Maya Ross, Director of South Hall.\nDirector: We begin now.\nWhich Director spoke is unclear.';
+    const client = new FakeStoryAiClient([
+      { name: 'Mina Ross', name_quote: '・Mina Ross, Director of North Hall.', entity_type: 'character', appearance: [], changes: [] },
+      { name: 'Maya Ross', name_quote: '・Maya Ross, Director of South Hall.', entity_type: 'character', appearance: [], changes: [] },
+      { name: 'Director', name_quote: 'Director:', entity_type: 'character', appearance: [], changes: [] },
+    ], { ...emptyCoverage(), identity_issues: [{
+      surface_name: 'Director', quote: 'Which Director spoke is unclear.', reason: 'ambiguous_identity',
+    }] });
+
+    await expect(extractCharacterAutofillWithCoverage(client, episode(manuscript)))
+      .rejects.toMatchObject({ code: 'CHARACTER_AUTOFILL_INCOMPLETE', statusCode: 503 });
+    expect(client.coverageRequests).toHaveLength(2);
+  });
+
+  it('外見だけのambiguous reviewはidentity hard gateにせず候補を保持する', async () => {
+    const manuscript = 'ミオ「こんにちは」\nその目は緑色に見える。';
+    const client = new FakeStoryAiClient([
+      { name: 'ミオ', name_quote: 'ミオ「こんにちは」', entity_type: 'character', appearance: [], changes: [] },
+    ], { additions: [], identity_issues: [], unresolved: [
+      { quote: 'その目は緑色に見える。', reason: 'ambiguous_character' },
+    ] });
+
+    await expect(extractCharacterAutofillWithCoverage(client, episode(manuscript)))
+      .resolves.toMatchObject({ candidates: [{ name: 'ミオ' }] });
   });
 
   it('初回で不正だった名前の根拠を照合の正しい話者ラベルで修復する', async () => {

@@ -16,7 +16,7 @@ describe('OpenAI character appearance coverage', () => {
         return {
           body: { output_text: requests.length === 1
             ? JSON.stringify({ characters: [] })
-            : JSON.stringify({ additions: [], unresolved: [] }) },
+            : JSON.stringify({ additions: [], unresolved: [], identity_bindings: [], identity_issues: [] }) },
           requestId: `req-${requests.length}`,
         };
       },
@@ -34,6 +34,44 @@ describe('OpenAI character appearance coverage', () => {
         text: { format: { type: 'json_schema', strict: true } },
       });
     }
+    const coverageText = requests[1]?.text as {
+      format: { schema: { required: string[]; properties: Record<string, unknown> } };
+    };
+    expect(coverageText.format.schema.required).toEqual(
+      expect.arrayContaining(['additions', 'unresolved', 'identity_bindings', 'identity_issues']),
+    );
+    expect(coverageText.format.schema.properties.identity_bindings).toMatchObject({
+          type: 'array', maxItems: 30,
+          items: {
+            additionalProperties: false,
+            required: expect.arrayContaining(['surface_name', 'canonical_name', 'quote', 'relation']),
+            properties: { relation: { enum: ['same_character', 'different_characters', 'uncertain'] } },
+          },
+    });
+    expect(coverageText.format.schema.properties.identity_issues).toMatchObject({
+      type: 'array', maxItems: 30,
+      items: {
+        additionalProperties: false,
+        required: expect.arrayContaining(['surface_name', 'quote', 'reason']),
+        properties: { reason: { enum: ['ambiguous_identity', 'conflicting_identity', 'unresolved_identity'] } },
+      },
+    });
+  });
+
+  it('人物同一性の根拠に未知の関係種別が返された場合はprovider応答を拒否する', async () => {
+    const client = {
+      postJson: async () => ({
+        body: { output_text: JSON.stringify({
+          additions: [], unresolved: [], identity_issues: [], identity_bindings: [{
+            surface_name: '館長', canonical_name: '佐藤一郎',
+            quote: '館長「佐藤一郎です」', relation: 'similar_name',
+          }],
+        }) }, requestId: 'req-invalid-identity-relation',
+      }),
+    } as unknown as OpenAIClient;
+    await expect(new OpenAIStoryAiClient(client).reconcileCharacterAutofillCoverage({
+      systemPrompt: 'audit', userPrompt: 'source',
+    })).rejects.toMatchObject({ reason: 'invalid_payload' });
   });
 
   it('照合の選択肢IDが根拠と不一致でも原文証拠を応答単位で捨てない', async () => {
@@ -50,7 +88,7 @@ describe('OpenAI character appearance coverage', () => {
             name: 'ミオ', name_quote: 'ミオは黒い短髪である。', entity_type: 'character',
             appearance, changes: [],
           }],
-          unresolved: [],
+          unresolved: [], identity_bindings: [], identity_issues: [],
         }) },
         requestId: 'req-invalid-option',
       }),
