@@ -119,7 +119,7 @@ export function PageEditor(props: Props): React.JSX.Element {
   };
 
   return <section className="orihime-page-editor" aria-busy={disabled}>
-    <header className="ori-page-editor-heading"><h2>{props.page.page_number}ページ目</h2><p>ページのコマ割りを選び、各コマの内容を編集します。</p></header>
+    <header className="ori-page-editor-heading"><h2 className="ori-page-editor-intro">納得いかない部分を編集していこう！</h2><h2>{props.page.page_number}ページ目</h2><p>ページのコマ割りを選び、各コマの内容を編集します。</p></header>
     {error !== null ? <p role="alert">{error}</p> : null}
     <fieldset disabled={disabled} className="ori-page-edit-fields">
       <section className="ori-layout-section" aria-labelledby={'ori-layout-' + props.page.id}>

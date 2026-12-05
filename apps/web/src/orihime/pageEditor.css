@@ -1,5 +1,13 @@
 .orihime .ori-page-edit-fields { display: block; padding: 26px; }
 .orihime .ori-page-editor-heading h2 { font-size: 30px; margin-bottom: 8px; }
+.orihime .ori-page-editor-heading .ori-page-editor-intro {
+  max-inline-size: 100%;
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
+  font-size: clamp(24px, 4vw, 32px);
+  font-weight: 700;
+  line-height: 1.5;
+}
 .ori-editor-help { color: #526b72; font-size: 14px; margin: 8px 0 18px; }
 .ori-template-choices { display: flex; flex-wrap: wrap; gap: 14px; }
 .orihime .ori-template-choice {
