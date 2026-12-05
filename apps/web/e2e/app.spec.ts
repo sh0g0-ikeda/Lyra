@@ -82,6 +82,7 @@ const uiLanguageStorageKey = 'lyra:web:ui-language';
 const workspaceViewStorageKey = 'lyra:web:workspace-view:email:session';
 const mangaTutorialStorageKey = 'lyra:web:manga-tutorial:v1:email:session';
 const legacyTrackedJobsStorageKey = 'lyra:web:tracked-jobs:email:session';
+const validFixturePng = 'iVBORw0KGgoAAAANSUhEUgAAAAoAAAAPCAYAAADd/14OAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAGUlEQVQokWNQSDjwnxjMMKpQYTR4EshMFADq+FD6KvaDMAAAAABJRU5ErkJggg==';
 
 // Unified Spec §2/§10: additive bootstrap creates the complete editing target;
 // retries reuse the request ID and one-shots hide only their validated graph.
@@ -190,6 +191,104 @@ test('キャラ画面を開くと写真と空枠が並び、拡大と人物選�
   await expect(page.getByLabel('Name', { exact: true }).first()).toHaveValue('Actor 9');
   await page.getByLabel('Select character', { exact: true }).selectOption(cast[0].id);
   await expect(roster.getByRole('button', { name: 'Actor 1 Character', exact: true })).toHaveAttribute('aria-pressed', 'true');
+});
+
+// Unified Spec §2/§6/§7/§8/§10: Web only changes this editor UI. Keep the
+// authenticated standard preview/confirm API flow intact and reachable.
+test('キャラ編集は通常プレビューを生成・確定でき、画像を虫眼鏡から拡大できる', async ({ page }, testInfo) => {
+  const previewJobId = 'entity-preview-job';
+  let confirmed = false;
+  let previewRequests = 0;
+  let confirmRequests = 0;
+  await seedEnglishUi(page);
+  await seedAuthenticatedSession(page);
+  await page.route('https://cdn.example.test/preview-token.png', async (route) => {
+    await route.fulfill({ contentType: 'image/png', body: Buffer.from(validFixturePng, 'base64') });
+  });
+  await page.route('**/api/**', async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === '/api/me') {
+      await route.fulfill({ json: { ...currentSession, capabilities: { web_image_delivery: true } } });
+      return;
+    }
+    if (pathname === `/api/entities/${entity.id}/reference-set`) {
+      await route.fulfill({ json: confirmed ? {
+        entity_id: entity.id, primary_ref_id: 'confirmed-ref', status: 'ready', updated_at: entity.updated_at,
+        reference_images: [{ ref_id: 'confirmed-ref', source: 'generated', created_at: entity.updated_at }],
+      } : { entity_id: entity.id, primary_ref_id: null, status: 'empty', updated_at: entity.updated_at, reference_images: [] } });
+      return;
+    }
+    if (pathname === `/api/entities/${entity.id}/generate-reference` && request.method() === 'POST') {
+      previewRequests += 1;
+      await route.fulfill({ json: { job_id: previewJobId } });
+      return;
+    }
+    if (pathname === `/api/jobs/${previewJobId}`) {
+      await route.fulfill({ json: {
+        id: previewJobId, job_type: 'entity_generate', status: 'completed', generation_mode: 'standard', credit_cost: 1,
+        params: { entity_id: entity.id }, result: { candidates: [{ candidate_token: 'preview-token', cdn_url: 'https://cdn.example.test/preview-token.png' }] }, error_message: null,
+        retry_count: 0, created_at: entity.created_at, started_at: entity.created_at, completed_at: entity.updated_at,
+        expires_at: null, cancel_requested_at: null, cancelled_at: null, commit_started_at: null,
+      } });
+      return;
+    }
+    if (pathname === `/api/entities/${entity.id}/reference-candidate/preview-token/image`) {
+      await route.fulfill({ contentType: 'image/png', body: Buffer.from(validFixturePng, 'base64') });
+      return;
+    }
+    if (pathname === `/api/entities/${entity.id}/reference/confirmed-ref/image`) {
+      await route.fulfill({ contentType: 'image/png', body: Buffer.from(validFixturePng, 'base64') });
+      return;
+    }
+    if (pathname === `/api/entities/${entity.id}/reference/confirm` && request.method() === 'POST') {
+      confirmRequests += 1;
+      expect(request.postDataJSON()).toMatchObject({ selected_candidate_tokens: ['preview-token'], primary_candidate_token: 'preview-token' });
+      confirmed = true;
+      await route.fulfill({ json: { entity_id: entity.id, primary_ref_id: 'confirmed-ref', status: 'ready', updated_at: entity.updated_at, reference_images: [] } });
+      return;
+    }
+    await mockApi(route);
+  });
+
+  await page.goto('/');
+  await openMangaStep(page, '2. Characters');
+  const editor = page.getByRole('heading', { name: 'Character editor', exact: true }).locator('xpath=ancestor::section[1]');
+  const name = editor.getByRole('textbox', { name: 'Name', exact: true });
+  const type = editor.getByRole('combobox', { name: 'Type', exact: true });
+  await expect(name).toBeVisible();
+  await expect(type).toBeVisible();
+  expect((await name.boundingBox())!.x).toBeLessThan((await type.boundingBox())!.x);
+
+  await page.getByRole('button', { name: 'Generate full-body preview', exact: true }).click();
+  await expect.poll(() => previewRequests).toBe(1);
+  const preview = page.locator('.reference-card-portrait').filter({ hasText: 'generated' });
+  await expect(preview).toBeVisible();
+  await page.locator('.preview-confirm-grid').screenshot({ path: testInfo.outputPath('character-preview-candidate-desktop.png') });
+  await preview.locator('.image-zoom-button').click();
+  const lightbox = page.getByRole('dialog').filter({ hasText: 'Generated preview' });
+  await expect(lightbox).toBeVisible();
+  await expect(lightbox.locator('img')).toHaveJSProperty('naturalWidth', 10);
+  await lightbox.getByRole('button').click();
+  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await expect.poll(() => confirmRequests).toBe(1);
+  await expect(page.getByText('Confirmed references', { exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: testInfo.outputPath('character-preview-confirm-mobile.png') });
+});
+
+test('新規キャラ下書きでもプレビューと確定の操作を案内し、日本語の画像取り込み名を表示する', async ({ page }) => {
+  await seedEnglishUi(page);
+  await seedAuthenticatedSession(page);
+  await page.route('**/api/**', (route) => mockApi(route));
+  await page.goto('/');
+  await openMangaStep(page, '2. Characters');
+  await page.getByRole('button', { name: 'Character editor', exact: true }).first().click();
+  await expect(page.getByRole('button', { name: 'Generate full-body preview', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Confirm', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Account menu', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('ja');
+  await expect(page.getByText('既存の画像からキャラを作る', { exact: true })).toBeVisible();
 });
 
 test('話の名前付きキャラを一括保存し、保存済み選択肢を通常の編集画面で再読込できる', async ({ page }, testInfo) => {
@@ -1734,7 +1833,7 @@ test('新規キャラdraftから既存キャラを選ぶ場合にCancelすると
   await page.goto('/');
   await openMangaStep(page, '2. Characters');
   await expect(page.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('Mizuki');
-  await page.getByRole('button', { name: 'New character', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Character editor', exact: true }).first().click();
 
   const name = page.getByRole('textbox', { name: 'Name', exact: true });
   await name.fill('Unsaved new character');
@@ -1850,7 +1949,7 @@ test('キャラ作成待機中の追加入力は作成成功後も新しいキ�
   await page.goto('/');
   await openMangaStep(page, '2. Characters');
   await expect(page.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue(entity.name);
-  await page.getByRole('button', { name: 'New character', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Character editor', exact: true }).first().click();
   await page.getByRole('textbox', { name: 'Name', exact: true }).fill('Created test character');
   const description = page.getByRole('textbox', { name: 'Free description', exact: true });
   await description.fill('Submitted description');
@@ -2220,7 +2319,7 @@ test('初心者向け案内とページ編集の情報境界を明確にする',
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
 
-test('ストーリー画面でストーリーAIとシーンが任意であることを説明する', async ({ page }) => {
+test('ストーリー画面ではStory AIを非表示にし、シーンだけを任意として説明する', async ({ page }) => {
   await seedEnglishUi(page);
   await seedAuthenticatedSession(page);
   await page.route('**/api/**', (route) => mockApi(route));
@@ -2228,12 +2327,7 @@ test('ストーリー画面でストーリーAIとシーンが任意であるこ
   await page.goto('/');
 
   await expect(page.getByRole('heading', { name: 'Page planning', exact: true })).toHaveCount(0);
-  await expect(
-    page.getByText(
-      'Story AI follows your instruction to improve the episode and rewrites it for reliable page and panel planning. Recommended before planning pages.',
-      { exact: true },
-    ),
-  ).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Story AI', exact: true })).toHaveCount(0);
   await expect(
     page.getByText(
       'Set the location, time, and mood to keep backgrounds and atmosphere consistent across the episode. Scenes are optional; generation works without them.',
@@ -2245,12 +2339,7 @@ test('ストーリー画面でストーリーAIとシーンが任意であるこ
   await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('ja');
 
   await expect(page.getByRole('heading', { name: 'ページ設計', exact: true })).toHaveCount(0);
-  await expect(
-    page.getByText(
-      '指示に沿って話を改善し、ページやコマへ分けやすい文章に整えます。ページ設計の前に使うのがおすすめです。',
-      { exact: true },
-    ),
-  ).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'ストーリーAI', exact: true })).toHaveCount(0);
   await expect(
     page.getByText(
       '話全体の場所・時間帯・雰囲気をそろえ、ページをまたいだ背景の一貫性を高めます。未設定でも生成できます。',
@@ -2281,16 +2370,14 @@ test('ページ設計とページ生成の操作をページ編集の保存導�
   await expect(pagePlanningSection.getByRole('button', { name: 'Autofill page settings from story', exact: true })).toHaveCount(0);
 
   const pageStack = page.locator('.page-sections-stack');
+  await expect(pageStack.locator('.page-section-style-constraints + .page-section-planning')).toHaveCount(1);
+  const artDirection = pageStack.locator('.page-section-style-constraints');
+  expect((await artDirection.boundingBox())!.y).toBeLessThan((await pagePlanningSection.boundingBox())!.y);
   await expect(pageStack.locator('.page-section-frames-panels + .page-section-generate')).toHaveCount(1);
-  await expect(pageStack.locator('.page-section-generate + .page-section-style-constraints')).toHaveCount(1);
   await expect(pageStack.locator('.page-section-generate').getByRole('button', { name: 'Generate in color', exact: true })).toBeVisible();
   await expect(pageStack.locator('.page-section-generate').getByRole('button', { name: 'Generate monochrome page', exact: true })).toBeVisible();
   await expect(pageStack.locator('.page-section-generate .generated-image')).toHaveCount(1);
-  // Hy4 has no verified image API contract: preparation must never start a job.
-  const flexibleGeneration = page.getByRole('region', { name: 'More flexible generation', exact: true });
-  await expect(flexibleGeneration.getByRole('button', { name: 'Generate in color (Hy4 Preview)', exact: true })).toBeDisabled();
-  await expect(flexibleGeneration.getByRole('button', { name: 'Generate in black and white (Hy4 Preview)', exact: true })).toBeDisabled();
-  await expect(flexibleGeneration.getByText('We are checking the Hy4 Preview image generation and reference-image editing API. It is not available yet.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'More flexible generation', exact: true })).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Account menu', exact: true }).click();
   await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('ja');
@@ -2298,114 +2385,12 @@ test('ページ設計とページ生成の操作をページ編集の保存導�
   await expect(page.getByRole('button', { name: 'ページを設計してストーリーから自動入力', exact: true })).toBeVisible();
   await expect(pageStack.locator('.page-section-generate').getByRole('button', { name: 'このページを生成（推奨）（カラー）', exact: true })).toBeVisible();
   await expect(pageStack.locator('.page-section-generate').getByRole('button', { name: 'このページを生成（推奨）（モノクロ）', exact: true })).toBeVisible();
-  const flexibleGenerationJa = page.getByRole('region', { name: 'より自由な生成', exact: true });
-  await expect(flexibleGenerationJa.getByRole('button', { name: 'カラー生成（Hy4 Preview）', exact: true })).toBeDisabled();
-  await expect(flexibleGenerationJa.getByRole('button', { name: '白黒で生成（Hy4 Preview）', exact: true })).toBeDisabled();
+  await expect(page.getByRole('region', { name: 'より自由な生成', exact: true })).toHaveCount(0);
 
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   await expect(pageStack.locator('.page-section-generate').getByRole('button', { name: 'このページを生成（推奨）（モノクロ）', exact: true })).toBeVisible();
 });
-
-for (const initiallyEnabled of [false, true]) {
-  // Unified Spec §6: suggestions are requested under v2, but sidecar notes change only through explicit add/apply/save actions.
-  test(`Story AIの演出提案は明示的な追加と保存まで適用せず既存sidecarを保つ（初期有効=${initiallyEnabled}）`, async ({ page }) => {
-    await seedEnglishUi(page);
-    await seedAuthenticatedSession(page);
-    const existingNote = '「Arrival at the fort.」と「A suspicious briefing.」は同じコマにする';
-    const suggestedNote = '「A suspicious briefing.」と「A duel in the rain.」は別のコマにする';
-    const savedEpisode = {
-      ...episode,
-      story_input_mode: 'full',
-      story_full_draft: 'Arrival at the fort.\nA suspicious briefing.\nA duel in the rain.',
-      production_notes_enabled: initiallyEnabled,
-      production_notes: [existingNote],
-    };
-    const episodeSaves: Array<Record<string, unknown>> = [];
-    let improveRequests = 0;
-    await page.route('**/api/**', async (route) => {
-      const request = route.request();
-      const pathname = new URL(request.url()).pathname;
-      if (pathname === '/api/story/production-notes-capabilities') {
-        await route.fulfill({ json: { enabled: true } });
-        return;
-      }
-      if (pathname === `/api/chapters/${chapter.id}/episodes` && request.method() === 'GET') {
-        await route.fulfill({ json: { episodes: [savedEpisode] } });
-        return;
-      }
-      if (pathname === `/api/episodes/${episode.id}` && request.method() === 'PUT') {
-        const body = request.postDataJSON() as Record<string, unknown>;
-        episodeSaves.push(body);
-        await route.fulfill({ json: { ...savedEpisode, ...body } });
-        return;
-      }
-      if (pathname === '/api/story/improve-episode-draft' && request.method() === 'POST') {
-        improveRequests += 1;
-        const body = request.postDataJSON() as Record<string, unknown>;
-        expect(body.include_production_notes).toBe(true);
-        expect(body.episode_id).toBe(episode.id);
-        await route.fulfill({ json: {
-          production_notes: [suggestedNote],
-          draft: {
-            title: savedEpisode.title,
-            purpose: savedEpisode.purpose,
-            story_input_mode: 'full',
-            story_full_draft: 'Arrival at the fort.\nA suspicious briefing.\nA duel in the rain.',
-            introduction: null,
-            middle: null,
-            climax: null,
-            ending_hook: null,
-          },
-          compiler_provider: 'openai',
-          compiler_model: 'gpt-6-luna',
-          compiler_prompt_version: 'test-v1',
-          compiler_error: null,
-        } });
-        return;
-      }
-      await mockApi(route);
-    });
-
-    await page.goto('/');
-    await openMangaStep(page, '1. Story');
-    const storyAiSection = page.getByRole('heading', { name: 'Story AI', exact: true }).locator('xpath=ancestor::section[1]');
-    await storyAiSection.getByRole('textbox', { name: 'Instruction', exact: true }).fill('Improve the scene direction.');
-    await storyAiSection.getByRole('button', { name: 'Improve draft', exact: true }).click();
-
-    await expect.poll(() => improveRequests).toBe(1);
-    await expect.poll(() => episodeSaves).toHaveLength(1);
-    expect(episodeSaves[0]?.production_notes_enabled).toBe(initiallyEnabled);
-    expect(episodeSaves[0]?.production_notes).toEqual([existingNote]);
-    await expect(storyAiSection.getByText(`# ${suggestedNote}`, { exact: true })).toBeVisible();
-    await expect(storyAiSection.getByRole('textbox', { name: 'Improved full story', exact: true })).not.toHaveValue(new RegExp(suggestedNote));
-
-    await storyAiSection.getByRole('button', { name: 'Add to improved draft', exact: true }).click();
-    await expect(storyAiSection.getByRole('textbox', { name: 'Improved full story', exact: true })).toHaveValue(new RegExp(suggestedNote));
-    await page.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect.poll(() => episodeSaves).toHaveLength(2);
-    expect(episodeSaves[1]?.production_notes_enabled).toBe(initiallyEnabled);
-    expect(episodeSaves[1]?.production_notes).toEqual([existingNote]);
-
-    if (!initiallyEnabled) {
-      const preview = storyAiSection.getByRole('textbox', { name: 'Improved full story', exact: true });
-      await preview.fill((await preview.inputValue()).replace(`\n# ${suggestedNote}`, ''));
-      await storyAiSection.getByRole('button', { name: 'Apply all', exact: true }).click();
-      await page.getByRole('button', { name: 'Save', exact: true }).click();
-      await expect.poll(() => episodeSaves).toHaveLength(3);
-      expect(episodeSaves[2]?.production_notes_enabled).toBe(false);
-      expect(episodeSaves[2]?.production_notes).toEqual([existingNote]);
-      await storyAiSection.getByRole('button', { name: 'Add to improved draft', exact: true }).click();
-    }
-
-    await storyAiSection.getByRole('button', { name: 'Apply all', exact: true }).click();
-    await page.getByRole('button', { name: 'Save', exact: true }).click();
-
-    await expect.poll(() => episodeSaves).toHaveLength(initiallyEnabled ? 3 : 4);
-    expect(episodeSaves.at(-1)?.production_notes_enabled).toBe(true);
-    expect(episodeSaves.at(-1)?.production_notes).toEqual([existingNote, suggestedNote]);
-  });
-}
 
 for (const inlineCommands of [false, true]) {
 test(`単一のページ設計操作は骨格完了後にだけ自動入力を一度開始し生成画像を保護する（本文コマンド=${inlineCommands}）`, async ({ page }) => {
@@ -2564,7 +2549,7 @@ test('既存画像を保護できない環境ではページ再設計を開始�
   expect(skeletonRequests).toBe(0);
 });
 
-test('キャラ画面ではHy4 PreviewをWeb限定の自由生成として案内し、未設定時に受付しない', async ({ page }) => {
+test('キャラ画面ではHy4 Previewを非表示にして通常生成だけを案内する', async ({ page }) => {
   await seedEnglishUi(page);
   await seedAuthenticatedSession(page);
   let providerOrAdmissionPosts = 0;
@@ -2580,17 +2565,13 @@ test('キャラ画面ではHy4 PreviewをWeb限定の自由生成として案内
   await page.goto('/');
   await openMangaStep(page, '2. Characters');
 
-  const flexibleGeneration = page.getByRole('region', { name: 'More flexible generation', exact: true });
-  await expect(flexibleGeneration.getByText('More flexible generation: Hy4 Preview (Tencent). Requests and references are not sent to OpenAI image models. Images are available only on the web.', { exact: true })).toBeVisible();
-  await expect(flexibleGeneration.getByRole('button', { name: 'Generate in color (Hy4 Preview)', exact: true })).toBeDisabled();
-  await expect(flexibleGeneration.getByRole('button', { name: 'Generate in black and white (Hy4 Preview)', exact: true })).toBeDisabled();
+  await expect(page.getByRole('region', { name: 'More flexible generation', exact: true })).toHaveCount(0);
   await expect(page.getByText('Standard generation: GPT Image 2 (OpenAI)', { exact: true })).toBeVisible();
   expect(providerOrAdmissionPosts).toBe(0);
 
   await page.getByRole('button', { name: 'Account menu', exact: true }).click();
   await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('ja');
-  const flexibleGenerationJa = page.getByRole('region', { name: 'より自由な生成', exact: true });
-  await expect(flexibleGenerationJa.getByText('自由生成：Hy4 Preview（Tencent）。依頼と参照画像はOpenAIの画像モデルへ送らず、作成した画像はweb版でのみ利用できます。', { exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'より自由な生成', exact: true })).toHaveCount(0);
   await expect(page.getByText('通常生成：GPT Image 2（OpenAI）', { exact: true })).toBeVisible();
 });
 
@@ -3139,19 +3120,10 @@ test('スマホWebで作品一覧と編集操作を作業導線に合わせて�
   const episodeSection = page
     .getByRole('heading', { name: 'Episode draft', exact: true })
     .locator('xpath=ancestor::section[1]');
-  const storyAiSection = page
-    .getByRole('heading', { name: 'Story AI', exact: true })
-    .locator('xpath=ancestor::section[1]');
   const mobileEpisodeSave = episodeSection.locator('.episode-save-mobile');
-  await expect(storyAiSection).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Story AI', exact: true })).toHaveCount(0);
   await expect(episodeSection.locator('.episode-save-desktop')).toBeHidden();
   await expect(mobileEpisodeSave).toBeVisible();
-  expect(
-    await mobileEpisodeSave.evaluate((save) => {
-      const storyAi = document.querySelector('.story-ai-section');
-      return storyAi !== null && Boolean(save.compareDocumentPosition(storyAi) & Node.DOCUMENT_POSITION_FOLLOWING);
-    }),
-  ).toBe(true);
 
   await openMangaStep(page, '2. Characters');
   const characterList = page
@@ -3162,7 +3134,7 @@ test('スマホWebで作品一覧と編集操作を作業導線に合わせて�
     .locator('xpath=ancestor::section[1]');
   await expect(characterList.locator('.desktop-character-list-new-action')).toBeHidden();
   await expect(
-    characterEditor.locator('.mobile-character-editor-new-action').getByText('New character', { exact: true }),
+    characterEditor.locator('.mobile-character-editor-new-action').getByText('Character editor', { exact: true }),
   ).toBeVisible();
   await expect(characterEditor.getByRole('button', { name: 'Reset draft', exact: true })).toBeVisible();
   await expect(characterEditor.getByRole('button', { name: 'Delete', exact: true })).toBeVisible();
@@ -3183,13 +3155,13 @@ test('スマホWebで作品一覧と編集操作を作業導線に合わせて�
   ).toBeVisible();
   await expect(
     page.getByText(
-      'On mobile, Save is directly before Story AI. On desktop, Save remains in the episode header.',
+      'On mobile, Save is available in the episode editor. On desktop, Save remains in the episode header.',
       { exact: true },
     ),
   ).toBeVisible();
   await expect(
     page.getByText(
-      'On desktop, use New character in Character list. On mobile, use New character beside Reset draft and Delete in Character editor.',
+      'On desktop, use Character editor in Character list. On mobile, use Character editor beside Reset draft and Delete in Character editor.',
       { exact: true },
     ),
   ).toBeVisible();
