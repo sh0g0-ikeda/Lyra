@@ -17,6 +17,11 @@
   gap: 16px;
 }
 
+.orihime-appearance-disclosure > summary:focus-visible {
+  outline: 3px solid #f5dca8;
+  outline-offset: 4px;
+}
+
 .orihime-appearance-group {
   border-top: 1px solid color-mix(in srgb, currentColor 18%, transparent);
   padding-top: 14px;

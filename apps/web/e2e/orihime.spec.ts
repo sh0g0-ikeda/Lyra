@@ -191,6 +191,16 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   const characterSave=page.getByRole('button',{name:'キャラを保存して生成しなおす',exact:true});
   await expect(characterSave).toBeVisible();
   expect(await characterSave.evaluate(button=>getComputedStyle(button).backgroundColor==='rgb(242, 201, 76)')).toBe(true);
+  const appearanceDisclosure=page.locator('.orihime-character-editor details');
+  const appearanceSummary=appearanceDisclosure.locator('summary');
+  const appearanceField=page.getByLabel(entityType==='character'?'髪色':entityType==='nonhuman'?'基本の姿':'素材',{exact:true});
+  const appearanceValue=entityType==='character'?'black':entityType==='nonhuman'?'dragon':'wood';
+  await expect(page.getByLabel('キャラの種類',{exact:true})).toBeVisible();
+  await expect(page.getByRole('textbox',{name:'名前',exact:true})).toBeVisible();
+  await expect(page.getByRole('textbox',{name:'自由な説明',exact:true})).toBeVisible();
+  await expect(appearanceSummary).toHaveText('見た目のパーツを選択して指定');
+  await expect(appearanceDisclosure).toHaveJSProperty('open',false);
+  await expect(appearanceField).toBeHidden();
   if(entityType==='character'){
     await page.emulateMedia({reducedMotion:'reduce'});
     expect(await page.locator('.ori-character-card').first().evaluate(element=>getComputedStyle(element).animationName)).toBe('none');
@@ -200,6 +210,9 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
     await page.screenshot({path:info.outputPath('orihime-character-theme-focus.png'),fullPage:true});
     await page.emulateMedia({reducedMotion:'no-preference'});
   }
+  await appearanceSummary.focus();
+  await appearanceSummary.press('Enter');
+  await expect(appearanceDisclosure).toHaveJSProperty('open',true);
   if(entityType==='character'){
     for(const label of ['基本情報','目','髪','顔・表情','服装'])await expect(page.getByRole('heading',{name:label,exact:true})).toBeVisible();
     for(const label of ['第一印象','口の表情','服の印象'])await expect(page.getByLabel(label,{exact:true})).toHaveCount(0);
@@ -210,12 +223,23 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
     if(entityType==='nonhuman')await page.getByLabel('基本の姿',{exact:true}).selectOption('dragon');
     else await page.getByLabel('素材',{exact:true}).selectOption('wood');
   }
+  await appearanceSummary.press('Space');
+  await expect(appearanceDisclosure).toHaveJSProperty('open',false);
+  await expect(appearanceField).toBeHidden();
+  await expect(page.getByRole('textbox',{name:'自由な説明',exact:true})).toBeVisible();
+  await appearanceSummary.press('Enter');
+  await expect(appearanceField).toHaveValue(appearanceValue);
+  await appearanceSummary.press('Enter');
+  await expect(appearanceDisclosure).toHaveJSProperty('open',false);
   await characterSave.click();
   await expect.poll(()=>referenceConfirmations).toBe(1);
   expect(entityUpdates).toHaveLength(1);
+  await expect(appearanceDisclosure).toHaveJSProperty('open',false);
   if(entityType==='character')expect(entityUpdates[0]?.structured_fields).toMatchObject({first_impression:'bright_friendly',face_detail:{mouth_default:'closed'},clothing:{impression:'neat'}});
+  expect(entityUpdates[0]?.structured_fields).toMatchObject(entityType==='character'?{hair:{color:'black'}}:entityType==='nonhuman'?{base_form:'dragon'}:{material:'wood'});
   if(entityType==='nonhuman'){
     await page.getByLabel('キャラの種類',{exact:true}).selectOption('character');
+    await appearanceSummary.click();
     await page.getByLabel('髪色',{exact:true}).selectOption('black');
     await characterSave.click();
     await expect.poll(()=>referenceConfirmations).toBe(2);
