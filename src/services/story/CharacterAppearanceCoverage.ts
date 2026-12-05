@@ -19,7 +19,7 @@ import {
   type CharacterAutofillExtraction,
 } from './CharacterAutofillFields.js';
 import type { StoryAiClientPort } from './StoryAiClientPort.js';
-import { CHARACTER_AUTOFILL_IDENTITY_RULES, CharacterAutofillIncompleteError, castNameKey, missingRequiredCast, namedScreenplaySpeakers } from './CharacterCastCoverage.js';
+import { CHARACTER_AUTOFILL_IDENTITY_RULES, CharacterAutofillIncompleteError, castNameKey, missingRequiredCast, namedScreenplaySpeakers, resolveRequiredCast } from './CharacterCastCoverage.js';
 
 export const characterAppearanceCoverageReasons = [
   'ambiguous_character', 'conflicting_traits', 'unverified_trait',
@@ -95,7 +95,7 @@ export async function extractCharacterAutofillWithCoverage(
   let providerMerged = mergeExtractions(
     source, normalizedFirst, additions, unresolved, conflictedFields,
   );
-  const missing = missingRequiredCast(required, buildCharacterAutofillCandidates(source, providerMerged));
+  const missing = missingRequiredCast(required, buildCharacterAutofillCandidates(source, providerMerged), source);
   if (missing.length > 0) {
     // This is a bounded semantic reconciliation, not a retry of a failed HTTP request.
     const repair = await client.reconcileCharacterAutofillCoverage({
@@ -103,8 +103,13 @@ export async function extractCharacterAutofillWithCoverage(
       userPrompt: JSON.stringify({ original_manuscript: source, first_extraction: providerMerged.filter(person => isCharacterAutofillNameGrounded(source, person)), required_named_speakers: required, required_missing_names: missing.map(speaker => speaker.name), allowed_human_catalog: characterAppearanceCatalogForModel }),
     });
     unresolved.push(...repair.unresolved.filter(item => source.some(part => part.includes(item.quote))));
-    const requested = new Set(missing.map(speaker => castNameKey(speaker.name)));
-    const repaired = toExtraction(repair.additions).filter(person => requested.has(castNameKey(person.name)));
+    const repairAdditions = toExtraction(repair.additions);
+    const acceptedRepairNames = new Set(resolveRequiredCast(
+      source,
+      missing,
+      buildCharacterAutofillCandidates(source, repairAdditions),
+    ).resolvedNames.map(castNameKey));
+    const repaired = repairAdditions.filter(person => acceptedRepairNames.has(castNameKey(person.name)));
     // A complete repair replaces only conflicted/incomplete identities. Other cast
     // and their accepted traits remain intact, and the same evidence gates still apply.
     const repairedMerged = mergeExtractions(source, [], repaired, unresolved, conflictedFields);
@@ -120,7 +125,7 @@ export async function extractCharacterAutofillWithCoverage(
   const combined = mergeExtractions(source, providerMerged, scanned, unresolved, conflictedFields);
   unresolved.push(...rejectedAppearanceWarnings(source, [...first, ...additions], combined));
   const candidates = buildCharacterAutofillCandidates(source, combined);
-  if (missingRequiredCast(required, candidates).length > 0) throw new CharacterAutofillIncompleteError();
+  if (missingRequiredCast(required, candidates, source).length > 0) throw new CharacterAutofillIncompleteError();
   return { candidates, unresolved: deduplicateUnresolved(unresolved) };
 }
 

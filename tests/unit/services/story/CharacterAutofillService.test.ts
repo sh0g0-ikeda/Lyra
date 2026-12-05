@@ -24,6 +24,24 @@ describe('CharacterAutofillService', () => {
     expect(repository.input).toBeNull();
   });
 
+  it('自己紹介で解決した短い必須話者名は正式な候補名として保存境界へ渡す', async () => {
+    const repository = new FakeCharacterAutofillRepository();
+    const storyFullDraft = '・ミオ 女\n・カブ大臣 男\nミオ「こんにちは」\n大臣「カブ大臣と申します。」';
+    const savedEpisode = { ...episode(4), storyFullDraft };
+    const service = new CharacterAutofillService(
+      storyRepository([savedEpisode, savedEpisode]),
+      {} as StoryAiClientPort,
+      repository,
+      async () => ({ candidates: [
+        { name: 'ミオ', entityType: 'character', freeDescription: null, structuredFields: {}, changes: [] },
+        { name: 'カブ大臣', entityType: 'character', freeDescription: null, structuredFields: {}, changes: [] },
+      ], unresolved: [] }),
+    );
+
+    await expect(service.autofillEpisodeCharacters('user', 'episode', 4, null)).resolves.toMatchObject({ version: 4 });
+    expect(repository.input?.requiredNames).toEqual(['ミオ', 'カブ大臣']);
+  });
+
   it('抽出の前後と保存境界で同じ話versionを引き渡す', async () => {
     const repository = new FakeCharacterAutofillRepository();
     const extractor: CharacterAutofillExtractor = async (_client, episode) => ({ candidates: [{

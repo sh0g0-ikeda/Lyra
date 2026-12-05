@@ -1,6 +1,16 @@
 import { AppError } from '../../domain/errors/index.js';
 
 export interface NamedScreenplaySpeaker { name: string; name_quote: string }
+export interface RequiredCastResolution {
+  resolvedNames: string[];
+  missing: NamedScreenplaySpeaker[];
+}
+
+interface CastCandidate {
+  name: string;
+  entityType: 'character' | 'nonhuman' | null;
+}
+
 const MAX_NAMED_CAST = 30;
 const unnamedRole = /^(?:通行人|群衆|誰か|兵士|店員|少年|少女|先生|生徒|男の子|女の子|男性|女性|主人公|ナレーター|ナレーション|心の声|モノローグ|セリフ|台詞|声|全員|一同|作者|読者|(?:a |the )?(?:passerby|stranger|narrator|narration|guard|shopkeeper|boy|girl|crowd|student))(?:[\s\dＡ-ＺA-Z]*)$/iu;
 export const isUnnamedCharacterRole = (name: string): boolean => unnamedRole.test(name.normalize('NFKC').trim());
@@ -35,10 +45,69 @@ export function namedScreenplaySpeakers(source: readonly string[]): NamedScreenp
 
 export function missingRequiredCast(
   required: readonly NamedScreenplaySpeaker[],
-  candidates: readonly { name: string; entityType: 'character' | 'nonhuman' | null }[],
+  candidates: readonly CastCandidate[],
+  source: readonly string[] = [],
 ): NamedScreenplaySpeaker[] {
-  const complete = new Set(candidates.filter(candidate => candidate.entityType !== null).map(candidate => castNameKey(candidate.name)));
-  return required.filter(speaker => !complete.has(castNameKey(speaker.name)));
+  return resolveRequiredCast(source, required, candidates).missing;
+}
+
+/**
+ * Resolve a screenplay label to a complete extracted candidate without
+ * weakening the exact-name gate. A different formal name is accepted only
+ * when that speaker explicitly self-identifies with it on the same line.
+ */
+export function resolveRequiredCast(
+  source: readonly string[],
+  required: readonly NamedScreenplaySpeaker[],
+  candidates: readonly CastCandidate[],
+): RequiredCastResolution {
+  const complete = candidates.filter(candidate => candidate.entityType !== null);
+  const resolvedNames: string[] = [];
+  const missing: NamedScreenplaySpeaker[] = [];
+  for (const speaker of required) {
+    const exact = complete.find(candidate => castNameKey(candidate.name) === castNameKey(speaker.name));
+    if (exact !== undefined) {
+      resolvedNames.push(exact.name);
+      continue;
+    }
+    const aliases = [...new Map(complete.filter(candidate =>
+      explicitlySelfIdentifiesAs(source, speaker.name, candidate.name))
+      .map(candidate => [castNameKey(candidate.name), candidate])).values()];
+    const alias = aliases.length === 1 ? aliases[0] : undefined;
+    if (alias !== undefined) {
+      resolvedNames.push(alias.name);
+      continue;
+    }
+    missing.push(speaker);
+  }
+  return { resolvedNames, missing };
+}
+
+const unsafeSelfIdentification = /(?:もし|仮に|例えば|たとえば|かもしれ|ならば|だったら|ではない|じゃない|ではありません|とは申しません|と申していません)/u;
+
+function explicitlySelfIdentifiesAs(
+  source: readonly string[],
+  speakerName: string,
+  candidateName: string,
+): boolean {
+  const speaker = escapeRegex(speakerName.normalize('NFKC').trim());
+  const candidate = escapeRegex(candidateName.normalize('NFKC').trim());
+  const speech = new RegExp(`^[\\t 　]*${speaker}[\\t 　]*[「『](.*)$`, 'u');
+  const directIntroduction = new RegExp(`^(?:(?:私|わたし|わたくし)は\\s*)?${candidate}\\s*(?:と申します|といいます|と申す)$`, 'u');
+  const namedIntroduction = new RegExp(`^(?:(?:私|わたし|わたくし)の)?名前は\\s*${candidate}\\s*です$`, 'u');
+  const firstPersonCopula = new RegExp(`^(?:私|わたし|わたくし)は\\s*${candidate}\\s*です$`, 'u');
+  return source.some(part => part.normalize('NFKC').split(/\r\n|\r|\n/u).some(line => {
+    const match = speech.exec(line);
+    const body = match?.[1]?.split(/[」』]/u)[0]?.trim();
+    if (!body) return false;
+    return body.split(/[。！？!?]/u).map(statement => statement.trim()).some(statement =>
+      !unsafeSelfIdentification.test(statement)
+      && (directIntroduction.test(statement) || namedIntroduction.test(statement) || firstPersonCopula.test(statement)));
+  }));
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 }
 
 export const CHARACTER_AUTOFILL_IDENTITY_RULES = [
