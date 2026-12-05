@@ -104,6 +104,51 @@ describe('EntityReferencePromptBuilder', () => {
     expect(prompt).not.toContain('structured design constraints');
   });
 
+  it('具体年齢は既存の裸数字を含めて年齢と単位を明示してpromptへ渡す', () => {
+    const builder = new EntityReferencePromptBuilder();
+    const cases = [
+      { stored: '10', expected: 'age 10歳' },
+      { stored: '十六', expected: 'age 十六歳' },
+      { stored: '17歳', expected: 'age 17歳' },
+      { stored: '１０００', expected: 'age 1000歳' },
+      { stored: '1200', expected: 'age 1200歳' },
+    ] as const;
+
+    for (const { stored, expected } of cases) {
+      const context = {
+        ...baseContext,
+        freeDescription: null,
+        structuredFields: { age_range: stored },
+        promptSupplement: null,
+      };
+
+      expect(builder.buildGenerationPrompt(context)).toContain(expected);
+      expect(builder.buildCompilerBrief(context)).toContain(`Visual identity: ${expected}`);
+    }
+  });
+
+  it('年齢の範囲、不詳、相対表現は具体年齢へ書き換えない', () => {
+    const builder = new EntityReferencePromptBuilder();
+    const cases = [
+      { stored: 'late_teens', expected: 'late-teen' },
+      { stored: 'ageless', expected: 'with an intentionally ambiguous age' },
+      { stored: '10代後半', expected: '10代後半' },
+      { stored: '高校生くらい', expected: '高校生くらい' },
+    ] as const;
+
+    for (const { stored, expected } of cases) {
+      const prompt = builder.buildGenerationPrompt({
+        ...baseContext,
+        freeDescription: null,
+        structuredFields: { age_range: stored },
+        promptSupplement: null,
+      });
+
+      expect(prompt).toContain(expected);
+      expect(prompt).not.toContain(`age ${stored}歳`);
+    }
+  });
+
   it('詳細入力を brief に自然文で統合する', () => {
     const builder = new EntityReferencePromptBuilder();
 

@@ -354,7 +354,7 @@ describe('ストーリーからキャラクター編集欄へ自動入力', () =
     });
     expect(row?.freeDescription).toBe('赤い角が二本');
   });
-  it('年齢と服装の詳細に一致する選択肢がある場合は保存用の値にする', () => {
+  it('明示された具体年齢は年代へ丸めず歳付きで保存する', () => {
     const story = 'ユイは17歳。ユイは半袖でローファーを履く。';
     const [row] = buildCharacterAutofillCandidates([story], [{
       name: 'ユイ', entity_type: 'character', name_quote: 'ユイは17歳', appearance: [
@@ -363,7 +363,96 @@ describe('ストーリーからキャラクター編集欄へ自動入力', () =
         { field: 'outfit_detail.shoes', value: 'ローファー', quote: 'ローファー' },
       ], changes: [],
     }]);
-    expect(row?.structuredFields).toEqual({ age_range: 'late_teens', outfit_detail: { sleeve_length: 'short sleeves', shoes: 'loafers' } });
+    expect(row?.structuredFields).toEqual({ age_range: '17歳', outfit_detail: { sleeve_length: 'short sleeves', shoes: 'loafers' } });
+  });
+
+  it('抽出値から落ちた具体年齢の単位を原文根拠から復元する', () => {
+    const cases = [
+      { story: 'ユイの年齢は10歳。', value: '10', expected: '10歳' },
+      { story: 'ユイの年齢は十六歳。', value: '十六', expected: '十六歳' },
+      { story: 'ユイの年齢：10。', value: '10', expected: '10歳' },
+      { story: 'ユイの年齢は１０歳。', value: '１０', expected: '10歳' },
+      { story: 'ユイは10才。', value: '10才', expected: '10歳' },
+      { story: 'ユイは1000歳。', value: '1000', expected: '1000歳' },
+      { story: 'ユイの年齢：1200。', value: '1200', expected: '1200歳' },
+    ] as const;
+
+    for (const { story, value, expected } of cases) {
+      const [row] = buildCharacterAutofillCandidates([story], [{
+        name: 'ユイ', entity_type: 'character', name_quote: 'ユイ', appearance: [
+          { field: 'age_range', value, quote: story },
+        ], changes: [],
+      }]);
+
+      expect(row?.structuredFields).toEqual({ age_range: expected });
+      expect(row?.freeDescription).toBeNull();
+    }
+  });
+
+  it('年齢根拠のない裸の数値を年齢にも自由説明にも流さない', () => {
+    const story = 'ユイは身長160cmで、全身は10頭身に見える。';
+    const [row] = buildCharacterAutofillCandidates([story], [{
+      name: 'ユイ', entity_type: 'character', name_quote: 'ユイ', appearance: [
+        { field: 'age_range', value: '10', quote: story },
+        { field: 'age_range', value: '160', quote: story },
+      ], changes: [],
+    }]);
+
+    expect(row?.structuredFields).toEqual({});
+    expect(row?.freeDescription).toBeNull();
+  });
+
+  it('範囲や相対表現から取り出された裸の数値を具体年齢にしない', () => {
+    const cases = [
+      'ユイは10歳から12歳。',
+      'ユイは10歳くらい。',
+      'ユイの年齢は10くらい。',
+      'ユイの年齢：10〜12。',
+    ] as const;
+
+    for (const story of cases) {
+      const [row] = buildCharacterAutofillCandidates([story], [{
+        name: 'ユイ', entity_type: 'character', name_quote: 'ユイ', appearance: [
+          { field: 'age_range', value: '10', quote: story },
+        ], changes: [],
+      }]);
+
+      expect(row?.structuredFields).toEqual({});
+      expect(row?.freeDescription).toBeNull();
+    }
+  });
+
+  it('競合する具体年齢は単一の年齢として保存しない', () => {
+    const sources = ['ユイは17歳。', 'ユイは18歳。'];
+    const [row] = buildCharacterAutofillCandidates(sources, [{
+      name: 'ユイ', entity_type: 'character', name_quote: 'ユイ', appearance: [
+        { field: 'age_range', value: '17歳', quote: sources[0]! },
+        { field: 'age_range', value: '18歳', quote: sources[1]! },
+      ], changes: [],
+    }]);
+
+    expect(row?.structuredFields).toEqual({});
+    expect(row?.freeDescription).toBe('17歳 / 18歳');
+    expect(row?.choiceEvidence).toBeUndefined();
+  });
+
+  it('年齢の範囲、不詳、相対表現は具体年齢へ変えない', () => {
+    const cases = [
+      { story: 'ユイは10代後半。', value: '10代後半', structuredFields: { age_range: 'late_teens' }, freeDescription: null },
+      { story: 'ユイは年齢不詳。', value: '年齢不詳', structuredFields: { age_range: 'ageless' }, freeDescription: null },
+      { story: 'ユイは高校生くらい。', value: '高校生くらい', structuredFields: {}, freeDescription: '高校生くらい' },
+    ] as const;
+
+    for (const { story, value, structuredFields, freeDescription } of cases) {
+      const [row] = buildCharacterAutofillCandidates([story], [{
+        name: 'ユイ', entity_type: 'character', name_quote: 'ユイ', appearance: [
+          { field: 'age_range', value, quote: story },
+        ], changes: [],
+      }]);
+
+      expect(row?.structuredFields).toEqual(structuredFields);
+      expect(row?.freeDescription).toBe(freeDescription);
+    }
   });
 
   it('短い引用が他人の文にも出る場合は服の色を推測しない', () => {
