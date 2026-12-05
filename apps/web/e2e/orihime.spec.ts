@@ -46,6 +46,7 @@ test('paused manga batch stops with a staff message and resumes the same batch o
   await expect(page.locator('#ori-story')).toBeVisible();
   await expect(page.locator('header').getByRole('button',{name:'終了',exact:true})).toHaveCount(0);
   await expect(page.locator('main .ori-session-end').getByRole('button',{name:'終了',exact:true})).toHaveCount(1);
+  expect(await page.getByRole('button',{name:'終了',exact:true}).evaluate(button=>getComputedStyle(button).backgroundColor)).not.toBe('rgb(242, 201, 76)');
   await page.evaluate(({requestKey})=>{
     const visitKey=Object.keys(sessionStorage).find(key=>key.startsWith('lyra:orihime:')&&key.endsWith(':visit'));
     if(!visitKey)throw new Error('Orihime visit key was not created');
@@ -191,6 +192,16 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   const characterSave=page.getByRole('button',{name:'キャラを保存して生成しなおす',exact:true});
   await expect(characterSave).toBeVisible();
   expect(await characterSave.evaluate(button=>getComputedStyle(button).backgroundColor==='rgb(242, 201, 76)')).toBe(true);
+  const appearanceDisclosure=page.locator('.orihime-character-editor details');
+  const appearanceSummary=appearanceDisclosure.locator('summary');
+  const appearanceField=page.getByLabel(entityType==='character'?'髪色':entityType==='nonhuman'?'基本の姿':'素材',{exact:true});
+  const appearanceValue=entityType==='character'?'black':entityType==='nonhuman'?'dragon':'wood';
+  await expect(page.getByLabel('キャラの種類',{exact:true})).toBeVisible();
+  await expect(page.getByRole('textbox',{name:'名前',exact:true})).toBeVisible();
+  await expect(page.getByRole('textbox',{name:'自由な説明',exact:true})).toBeVisible();
+  await expect(appearanceSummary).toHaveText('見た目のパーツを選択して指定');
+  await expect(appearanceDisclosure).toHaveJSProperty('open',false);
+  await expect(appearanceField).toBeHidden();
   if(entityType==='character'){
     await page.emulateMedia({reducedMotion:'reduce'});
     expect(await page.locator('.ori-character-card').first().evaluate(element=>getComputedStyle(element).animationName)).toBe('none');
@@ -200,6 +211,9 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
     await page.screenshot({path:info.outputPath('orihime-character-theme-focus.png'),fullPage:true});
     await page.emulateMedia({reducedMotion:'no-preference'});
   }
+  await appearanceSummary.focus();
+  await appearanceSummary.press('Enter');
+  await expect(appearanceDisclosure).toHaveJSProperty('open',true);
   if(entityType==='character'){
     for(const label of ['基本情報','目','髪','顔・表情','服装'])await expect(page.getByRole('heading',{name:label,exact:true})).toBeVisible();
     for(const label of ['第一印象','口の表情','服の印象'])await expect(page.getByLabel(label,{exact:true})).toHaveCount(0);
@@ -210,12 +224,23 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
     if(entityType==='nonhuman')await page.getByLabel('基本の姿',{exact:true}).selectOption('dragon');
     else await page.getByLabel('素材',{exact:true}).selectOption('wood');
   }
+  await appearanceSummary.press('Space');
+  await expect(appearanceDisclosure).toHaveJSProperty('open',false);
+  await expect(appearanceField).toBeHidden();
+  await expect(page.getByRole('textbox',{name:'自由な説明',exact:true})).toBeVisible();
+  await appearanceSummary.press('Enter');
+  await expect(appearanceField).toHaveValue(appearanceValue);
+  await appearanceSummary.press('Enter');
+  await expect(appearanceDisclosure).toHaveJSProperty('open',false);
   await characterSave.click();
   await expect.poll(()=>referenceConfirmations).toBe(1);
   expect(entityUpdates).toHaveLength(1);
+  await expect(appearanceDisclosure).toHaveJSProperty('open',false);
   if(entityType==='character')expect(entityUpdates[0]?.structured_fields).toMatchObject({first_impression:'bright_friendly',face_detail:{mouth_default:'closed'},clothing:{impression:'neat'}});
+  expect(entityUpdates[0]?.structured_fields).toMatchObject(entityType==='character'?{hair:{color:'black'}}:entityType==='nonhuman'?{base_form:'dragon'}:{material:'wood'});
   if(entityType==='nonhuman'){
     await page.getByLabel('キャラの種類',{exact:true}).selectOption('character');
+    await appearanceSummary.click();
     await page.getByLabel('髪色',{exact:true}).selectOption('black');
     await characterSave.click();
     await expect.poll(()=>referenceConfirmations).toBe(2);
@@ -246,6 +271,21 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   await expect(page.getByRole('heading',{name:'コマ割りの選択',exact:true})).toBeVisible();
   const firstPanelButton=page.getByRole('button',{name:'1コマ目',exact:true});
   const secondPanelButton=page.getByRole('button',{name:'2コマ目',exact:true});
+  const panelSelection=page.getByRole('region',{name:'コマの選択',exact:true});
+  const panelTabs=panelSelection.locator('.ori-panel-tabs');
+  const panelTabsBounds=await panelTabs.boundingBox();
+  const lastPanelBounds=await secondPanelButton.boundingBox();
+  expect(lastPanelBounds!.x+lastPanelBounds!.width).toBeCloseTo(panelTabsBounds!.x+panelTabsBounds!.width,0);
+  if(entityType==='character'){
+    await panelSelection.screenshot({path:info.outputPath('orihime-panel-selection-desktop.png')});
+    const desktopViewport=page.viewportSize()!;
+    await page.setViewportSize({width:390,height:844});
+    expect(await panelTabs.evaluate(element=>element.scrollWidth<=element.clientWidth+1)).toBe(true);
+    await expect(firstPanelButton).toBeVisible();
+    await expect(secondPanelButton).toBeVisible();
+    await panelSelection.screenshot({path:info.outputPath('orihime-panel-selection-mobile.png')});
+    await page.setViewportSize(desktopViewport);
+  }
   await expect(firstPanelButton).toHaveAttribute('aria-pressed','true');
   await expect(page.getByRole('heading',{name:'1コマ目',exact:true})).toBeVisible();
   const activeColor=await firstPanelButton.evaluate(element=>getComputedStyle(element).backgroundColor);
@@ -290,6 +330,7 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   await expect(page.getByRole('button',{name:'A4両面を印刷',exact:true})).toBeVisible();
   const endButton=page.getByRole('button',{name:'終了',exact:true});
   await expect(endButton).toHaveCount(1);
+  expect(await endButton.evaluate(button=>getComputedStyle(button).backgroundColor)).toBe('rgb(242, 201, 76)');
   await expect(page.locator('.ori-takeaway .ori-session-end')).toContainText('漫画に戻る');
   expect(await endButton.evaluate(button=>{
     const footer=button.closest('.ori-session-end');
@@ -300,7 +341,9 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   if(entityType==='character'){
     await page.getByRole('button',{name:'漫画に戻る',exact:true}).click();
     await expect(page.getByRole('button',{name:'A4両面を印刷',exact:true})).toHaveCount(0);
+    expect(await endButton.evaluate(button=>getComputedStyle(button).backgroundColor)).not.toBe('rgb(242, 201, 76)');
     await page.getByRole('button',{name:'完成',exact:true}).click();
+    expect(await endButton.evaluate(button=>getComputedStyle(button).backgroundColor)).toBe('rgb(242, 201, 76)');
   }
   await page.screenshot({path:info.outputPath('orihime-takeaway.png'),fullPage:true});
   await page.getByRole('button',{name:'スマホ受取QRを表示',exact:true}).click();
