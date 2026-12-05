@@ -127,6 +127,134 @@ describePostgres('character autofill persistence', () => {
     ]));
   });
 
+  it('検証済み短名だけで既存人物を再利用し、手入力の本体を保持する', async () => {
+    const ids = await fixture();
+    const existingId = randomUUID();
+    await pool.query(
+      `INSERT INTO entities (id,work_id,user_id,entity_type,name,free_description,structured_fields)
+       VALUES ($1,$2,$3,'character','大臣','手入力の正本','{"character_identity":{"aliases":["別名"]}}')`,
+      [existingId, ids.work, ids.user],
+    );
+    await pool.query("INSERT INTO reference_sets (entity_id,status) VALUES ($1,'empty')", [existingId]);
+
+    const result = await repository.saveCandidates({
+      userId: ids.user, episodeId: ids.episode, version: 1, organizationId: null,
+      requiredNames: ['カブ大臣'],
+      candidates: [{
+        name: 'カブ大臣', entityType: 'character', freeDescription: 'AIの説明', structuredFields: {}, changes: [],
+        verifiedAliases: ['大臣'],
+      }],
+    });
+
+    expect(result.characters).toEqual([{ entity_id: existingId, name: 'カブ大臣', created: false, states_added: 0 }]);
+    expect((await pool.query<{ name: string; free_description: string; structured_fields: unknown }>(
+      'SELECT name,free_description,structured_fields FROM entities WHERE work_id=$1', [ids.work],
+    )).rows).toEqual([{
+      name: '大臣', free_description: '手入力の正本', structured_fields: { character_identity: { aliases: ['別名'] } },
+    }]);
+  });
+
+  it('canonical名と検証済み別名が別IDまたはobjectへ衝突すると全保存をロールバックする', async () => {
+    const ids = await fixture();
+    const canonicalId = randomUUID();
+    const aliasId = randomUUID();
+    await pool.query(
+      `INSERT INTO entities (id,work_id,user_id,entity_type,name) VALUES
+       ($1,$3,$4,'character','カブ大臣'),
+       ($2,$3,$4,'object','大臣')`,
+      [canonicalId, aliasId, ids.work, ids.user],
+    );
+    await pool.query("INSERT INTO reference_sets (entity_id,status) VALUES ($1,'empty'),($2,'empty')", [canonicalId, aliasId]);
+
+    await expect(repository.saveCandidates({
+      userId: ids.user, episodeId: ids.episode, version: 1, organizationId: null,
+      requiredNames: ['カブ大臣'],
+      candidates: [{
+        name: 'カブ大臣', entityType: 'character', freeDescription: null, structuredFields: {}, changes: [],
+        verifiedAliases: ['大臣'],
+      }],
+    })).rejects.toMatchObject({ code: 'CHARACTER_AUTOFILL_INCOMPLETE' });
+    expect((await pool.query('SELECT id FROM entities WHERE work_id=$1', [ids.work])).rows).toHaveLength(2);
+  });
+
+  it('分割された同一canonical候補の全verified aliasを照合し、object衝突をロールバックする', async () => {
+    const ids = await fixture();
+    const objectId = randomUUID();
+    await pool.query(
+      "INSERT INTO entities (id,work_id,user_id,entity_type,name) VALUES ($1,$2,$3,'object','短名A')",
+      [objectId, ids.work, ids.user],
+    );
+    await pool.query("INSERT INTO reference_sets (entity_id,status) VALUES ($1,'empty')", [objectId]);
+
+    await expect(repository.saveCandidates({
+      userId: ids.user, episodeId: ids.episode, version: 1, organizationId: null,
+      requiredNames: ['正式名'],
+      candidates: [
+        { name: '正式名', entityType: 'character', verifiedAliases: ['短名A'], freeDescription: null, structuredFields: {}, changes: [] },
+        { name: '正式名', entityType: 'character', verifiedAliases: ['短名B'], freeDescription: null, structuredFields: {}, changes: [] },
+      ],
+    })).rejects.toMatchObject({ code: 'CHARACTER_AUTOFILL_INCOMPLETE' });
+    expect((await pool.query('SELECT id FROM entities WHERE work_id=$1', [ids.work])).rows).toEqual([{ id: objectId }]);
+  });
+
+  it('別canonical候補のaliasが他候補のcanonical名と重なる場合は保存しない', async () => {
+    const ids = await fixture();
+    await expect(repository.saveCandidates({
+      userId: ids.user, episodeId: ids.episode, version: 1, organizationId: null,
+      candidates: [
+        { name: '甲', entityType: 'character', verifiedAliases: ['乙'], freeDescription: null, structuredFields: {}, changes: [] },
+        { name: '乙', entityType: 'character', freeDescription: null, structuredFields: {}, changes: [] },
+      ],
+    })).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+  });
+
+  it('記号差分のverified aliasが既存人物名に一意一致すると同じIDを再利用する', async () => {
+    const ids = await fixture();
+    const existingId = randomUUID();
+    await pool.query(
+      "INSERT INTO entities (id,work_id,user_id,entity_type,name,free_description) VALUES ($1,$2,$3,'character','A B','手入力')",
+      [existingId, ids.work, ids.user],
+    );
+    await pool.query("INSERT INTO reference_sets (entity_id,status) VALUES ($1,'empty')", [existingId]);
+
+    const result = await repository.saveCandidates({
+      userId: ids.user, episodeId: ids.episode, version: 1, organizationId: null,
+      requiredNames: ['Canonical'],
+      candidates: [{ name: 'Canonical', entityType: 'character', verifiedAliases: ['A-B'], freeDescription: 'AI', structuredFields: {}, changes: [] }],
+    });
+    expect(result.characters).toEqual([{ entity_id: existingId, name: 'Canonical', created: false, states_added: 0 }]);
+    expect((await pool.query('SELECT id FROM entities WHERE work_id=$1', [ids.work])).rows).toEqual([{ id: existingId }]);
+  });
+
+  it('記号差分で同一視されるrosterの複数IDはrequired保存をロールバックする', async () => {
+    const ids = await fixture();
+    const firstId = randomUUID();
+    const secondId = randomUUID();
+    await pool.query(
+      "INSERT INTO entities (id,work_id,user_id,entity_type,name) VALUES ($1,$3,$4,'character','A-B'),($2,$3,$4,'character','A B')",
+      [firstId, secondId, ids.work, ids.user],
+    );
+    await pool.query("INSERT INTO reference_sets (entity_id,status) VALUES ($1,'empty'),($2,'empty')", [firstId, secondId]);
+
+    await expect(repository.saveCandidates({
+      userId: ids.user, episodeId: ids.episode, version: 1, organizationId: null,
+      requiredNames: ['Canonical'],
+      candidates: [{ name: 'Canonical', entityType: 'character', verifiedAliases: ['A-B'], freeDescription: null, structuredFields: {}, changes: [] }],
+    })).rejects.toMatchObject({ code: 'CHARACTER_AUTOFILL_INCOMPLETE' });
+    expect((await pool.query('SELECT id FROM entities WHERE work_id=$1', [ids.work])).rows).toHaveLength(2);
+  });
+
+  it('記号差分で同一視されるcandidate canonical名はalias所有の衝突として拒否する', async () => {
+    const ids = await fixture();
+    await expect(repository.saveCandidates({
+      userId: ids.user, episodeId: ids.episode, version: 1, organizationId: null,
+      candidates: [
+        { name: 'A-B', entityType: 'character', freeDescription: null, structuredFields: {}, changes: [] },
+        { name: 'A B', entityType: 'character', freeDescription: null, structuredFields: {}, changes: [] },
+      ],
+    })).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+  });
+
   it('同名で分割された新規候補は非競合の基本欄と残余を一人に統合して保存する', async () => {
     const ids = await fixture();
     const result = await repository.saveCandidates({

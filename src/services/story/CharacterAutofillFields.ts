@@ -6,7 +6,7 @@ import type { Episode } from '../../domain/types/story.js';
 import { parseStructuredFields } from '../../lib/validators/entity.schema.js';
 import { episodeCharacterSource, mentionsName } from './EpisodeCharacterSuggestions.js';
 import type { StoryAiClientPort } from './StoryAiClientPort.js';
-import { CHARACTER_AUTOFILL_IDENTITY_RULES, isUnnamedCharacterRole, namedScreenplaySpeakers } from './CharacterCastCoverage.js';
+import { CHARACTER_AUTOFILL_IDENTITY_RULES, isUnnamedCharacterRole, namedScreenplaySpeakers, screenplaySpeakerLabels, type CharacterIdentityBinding } from './CharacterCastCoverage.js';
 
 // Each trait has a literal source span. Only this server-side mapping selects stored editor options.
 const humanChoiceKeys = Object.keys(humanAppearanceChoices) as (keyof typeof humanAppearanceChoices)[];
@@ -55,6 +55,7 @@ export type CharacterAutofillExtraction = z.infer<typeof characterAutofillExtrac
 export interface CharacterAutofillCandidate {
   name: string;
   entityType: 'character' | 'nonhuman' | null;
+  verifiedAliases?: readonly string[];
   freeDescription: string | null;
   structuredFields: Record<string, unknown>;
   changes: CharacterAutofillExtraction[number]['changes'];
@@ -601,21 +602,23 @@ function profileContextOwnedByCharacter(input: {
   profile: AppearanceProfile;
   through: number;
   characterName: string;
+  characterAliases?: readonly string[];
   otherCharacterNames: readonly string[];
 }): boolean {
-  const { text, profile, through, characterName, otherCharacterNames } = input;
+  const { text, profile, through, characterName, characterAliases = [], otherCharacterNames } = input;
+  const ownerNames = [characterName, ...characterAliases];
   const context = text.slice(profile.appearanceStart, through);
   const sentenceParts = context.split(/(?<=[。！？!?])|[\r\n]+/u).filter(Boolean);
   return sentenceParts.every((rawSentence) => {
     const sentence = rawSentence.trim();
     if (!sentence || uncertain.test(sentence)) return !sentence;
     if (otherCharacterNames.some(name => mentionsName(sentence, name))) return false;
-    if (mentionsName(sentence, characterName)) return true;
+    if (ownerNames.some(name => mentionsName(sentence, name))) return true;
 
     const topic = /^([^,、。！？!?\s]{1,40})は/u.exec(sentence)?.[1];
-    if (topic !== undefined) return isAppearanceSubject(topic, characterName);
+    if (topic !== undefined) return ownerNames.some(name => isAppearanceSubject(topic, name));
     const nominative = /^([^,、。！？!?\s]{1,40})が/u.exec(sentence)?.[1];
-    if (nominative === undefined || isAppearanceSubject(nominative, characterName)) return true;
+    if (nominative === undefined || ownerNames.some(name => isAppearanceSubject(nominative, name))) return true;
     return !explicitOtherSubject.test(nominative.normalize('NFKC').trim());
   });
 }
@@ -623,11 +626,13 @@ function profileContextOwnedByCharacter(input: {
 function profileAppearanceEvidence(input: {
   source: readonly string[];
   characterName: string;
+  characterAliases?: readonly string[];
   otherCharacterNames: readonly string[];
   quote: string;
   value: string;
 }): ProfileEvidenceDecision {
-  const { source, characterName, otherCharacterNames, quote, value } = input;
+  const { source, characterName, characterAliases = [], otherCharacterNames, quote, value } = input;
+  const ownerNames = [characterName, ...characterAliases];
   let recognizedProfileQuote = false;
   const occurrences: Array<{ text: string; occurrence: QuoteOccurrence; profiles: AppearanceProfile[] }> = [];
   for (const text of source) {
@@ -646,7 +651,9 @@ function profileAppearanceEvidence(input: {
   for (const { text, occurrence, profiles } of occurrences) {
     if (profiles.length !== 1) return 'reject';
     const profile = profiles[0];
-    if (profile === undefined || keyOf(profile.name) !== keyOf(characterName) || !profile.qualifierAllowed) return 'reject';
+    if (profile === undefined) return 'reject';
+    const profileOwner = ownerNames.find(name => keyOf(profile.name) === keyOf(name));
+    if (profileOwner === undefined || !profile.qualifierAllowed) return 'reject';
     const valueRanges = quoteOccurrences(quote, value).map(relativeRange => ({
       start: occurrence.start + relativeRange.start,
       end: occurrence.start + relativeRange.end,
@@ -659,7 +666,8 @@ function profileAppearanceEvidence(input: {
         text,
         profile,
         through: sentenceRange.end,
-        characterName,
+        characterName: profileOwner,
+        characterAliases: ownerNames.filter(name => keyOf(name) !== keyOf(profileOwner)),
         otherCharacterNames,
       });
     })) return 'reject';
@@ -815,11 +823,14 @@ function hasBoundedGarmentOwnership(
 export function isCharacterAppearanceEvidenceGrounded(input: {
   source: readonly string[];
   characterName: string;
+  characterAliases?: readonly string[];
   otherCharacterNames: readonly string[];
   quote: string;
   value: string;
 }): boolean {
-  const { source, characterName, otherCharacterNames, quote, value } = input;
+  const { source, characterName, characterAliases = [], otherCharacterNames, quote, value } = input;
+  const ownerNames = [characterName, ...characterAliases];
+  const mentionsOwner = (span: string): boolean => ownerNames.some(name => mentionsName(span, name));
   if (!value || !quote.includes(value)) return false;
   const profileDecision = profileAppearanceEvidence(input);
   if (profileDecision !== 'not_profile') return profileDecision === 'accept';
@@ -827,26 +838,26 @@ export function isCharacterAppearanceEvidenceGrounded(input: {
   if (occurrences.length === 0) return false;
   const otherNamed = (span: string): boolean => otherCharacterNames.some(name => mentionsName(span, name));
 
-  if (mentionsName(quote, characterName)) {
+  if (mentionsOwner(quote)) {
     if (!occurrences.some(({ current }) => !uncertain.test(current))) return false;
     if (!otherNamed(quote)) return true;
     return quote.split(/[、,。！？!?;\n]|\bbut\b/iu).some(clause => {
-      if (!clause.includes(value) || !mentionsName(clause, characterName)) return false;
+      if (!clause.includes(value) || !mentionsOwner(clause)) return false;
       if (!otherNamed(clause)) return true;
       const shared = /^(.+?)(?:は(?:二人とも|ふたりとも|両方とも|全員)|\s+(?:both|all)\s+)(.+)$/iu.exec(clause);
-      return !!shared && mentionsName(shared[1], characterName) && otherNamed(shared[1])
+      return !!shared && mentionsOwner(shared[1]) && otherNamed(shared[1])
         && shared[2].includes(value)
-        && ![characterName, ...otherCharacterNames].some(name => mentionsName(shared[2], name));
+        && ![...ownerNames, ...otherCharacterNames].some(name => mentionsName(shared[2], name));
     });
   }
 
   return occurrences.every((context) => {
     const { current, previous } = context;
     if (uncertain.test(current) || otherNamed(current)) return false;
-    if (mentionsName(current, characterName)) return true;
+    if (mentionsOwner(current)) return true;
     if (postpositiveAppearanceSubject.test(current) && previous !== null && !uncertain.test(previous)
-      && mentionsName(previous, characterName) && !otherNamed(previous)) return true;
-    return hasBoundedGarmentOwnership(context, characterName, otherNamed);
+      && mentionsOwner(previous) && !otherNamed(previous)) return true;
+    return ownerNames.some(name => hasBoundedGarmentOwnership(context, name, otherNamed));
   });
 }
 
@@ -857,66 +868,153 @@ export function isCharacterAutofillNameGrounded(source: readonly string[], perso
       || quoteContexts(source, person.name_quote).some(sentence => !uncertain.test(sentence)));
 }
 
+function canonicalIdentityName(
+  name: string,
+  identityBindings: readonly CharacterIdentityBinding[],
+): string {
+  return identityBindings.find(binding => keyOf(binding.surfaceName) === keyOf(name))?.canonicalName ?? name;
+}
+
+function acceptedIdentityNames(
+  name: string,
+  identityBindings: readonly CharacterIdentityBinding[],
+): string[] {
+  const canonicalName = canonicalIdentityName(name, identityBindings);
+  return [...new Map([canonicalName, ...identityBindings
+    .filter(binding => keyOf(binding.canonicalName) === keyOf(canonicalName))
+    .map(binding => binding.surfaceName)]
+    .map(identityName => [keyOf(identityName), identityName])).values()];
+}
+
+function otherIdentityNames(
+  cast: CharacterAutofillExtraction,
+  name: string,
+  identityBindings: readonly CharacterIdentityBinding[],
+): string[] {
+  const ownerKey = keyOf(canonicalIdentityName(name, identityBindings));
+  return [...new Map(cast.flatMap(other => {
+    const canonicalName = canonicalIdentityName(other.name, identityBindings);
+    return keyOf(canonicalName) === ownerKey ? [] : acceptedIdentityNames(canonicalName, identityBindings);
+  }).map(identityName => [keyOf(identityName), identityName])).values()];
+}
+
 /** A type assertion without species/body evidence cannot create an empty creature. */
-export function normalizeCharacterAutofillIdentityEvidence(source: readonly string[], cast: CharacterAutofillExtraction): CharacterAutofillExtraction {
+export function normalizeCharacterAutofillIdentityEvidence(
+  source: readonly string[],
+  cast: CharacterAutofillExtraction,
+  identityBindings: readonly CharacterIdentityBinding[] = [],
+): CharacterAutofillExtraction {
   const supportedNonhumanNames = new Set(cast.filter(person => person.entity_type === 'nonhuman'
-    && !hasGroundedHumanGhostBody(source, person, cast)
-    && hasGroundedNonhumanIdentity(source, person, cast)).map(person => keyOf(person.name)));
+    && !hasGroundedHumanGhostBody(source, person, cast, identityBindings)
+    && hasGroundedNonhumanIdentity(source, person, cast, identityBindings))
+    .map(person => keyOf(canonicalIdentityName(person.name, identityBindings))));
   return characterAutofillExtractionSchema.parse({ characters: cast.map(person => {
-    if (person.entity_type === 'nonhuman' && hasGroundedHumanGhostBody(source, person, cast)) {
+    const identityKey = keyOf(canonicalIdentityName(person.name, identityBindings));
+    if (person.entity_type === 'nonhuman' && hasGroundedHumanGhostBody(source, person, cast, identityBindings)) {
       return { ...person, entity_type: 'character', appearance: person.appearance.map(trait => ({ ...trait,
         field: (characterAutofillHumanFieldIds as readonly string[]).includes(trait.field) ? trait.field
           : trait.field === 'base_form' ? 'character_identity.visual_anchor' : 'distinguishing_features',
       })) };
     }
-    if (person.entity_type === 'character' && supportedNonhumanNames.has(keyOf(person.name)) && !hasGroundedHumanIdentity(source, person, cast)) {
+    if (person.entity_type === 'character' && supportedNonhumanNames.has(identityKey)
+      && !hasGroundedHumanIdentity(source, person, cast, identityBindings)) {
       // A second model label alone cannot humanize an explicitly authored body.
       // Null retains compatible text evidence while the grounded nonhuman row wins.
       return { ...person, entity_type: null };
     }
     if (person.entity_type !== 'nonhuman') return person;
-    if (supportedNonhumanNames.has(keyOf(person.name))) return person;
+    if (supportedNonhumanNames.has(identityKey)) return person;
     return { ...person, entity_type: null, appearance: person.appearance.filter(trait => (characterAutofillHumanFieldIds as readonly string[]).includes(trait.field)) };
   }) }).characters;
 }
 
-function hasGroundedHumanGhostBody(source: readonly string[], person: CharacterAutofillExtraction[number], cast: CharacterAutofillExtraction): boolean {
-  const otherCharacterNames = cast.filter(other => keyOf(other.name) !== keyOf(person.name)).map(other => other.name);
+function hasGroundedHumanGhostBody(
+  source: readonly string[],
+  person: CharacterAutofillExtraction[number],
+  cast: CharacterAutofillExtraction,
+  identityBindings: readonly CharacterIdentityBinding[] = [],
+): boolean {
+  const identityNames = acceptedIdentityNames(person.name, identityBindings);
+  const otherCharacterNames = otherIdentityNames(cast, person.name, identityBindings);
   return person.appearance.some(trait => /(?:幽霊|亡霊|\bghost\b)/iu.test(trait.quote)
     && /(?:人間|少年|少女|人の姿|人型|\bhuman\b|\bschoolboy\b|\bschoolgirl\b)/iu.test(trait.quote)
     && !quoteOccurrenceContexts(source, trait.quote).some(({ current }) => appearanceStateChange.test(current))
-    && isCharacterAppearanceEvidenceGrounded({ source, characterName: person.name, otherCharacterNames, quote: trait.quote, value: trait.value }));
+    && isCharacterAppearanceEvidenceGrounded({
+      source, characterName: person.name,
+      characterAliases: identityNames.filter(name => keyOf(name) !== keyOf(person.name)),
+      otherCharacterNames, quote: trait.quote, value: trait.value,
+    }));
 }
 
-export function hasGroundedHumanIdentity(source: readonly string[], person: CharacterAutofillExtraction[number], cast: CharacterAutofillExtraction): boolean {
-  const otherNames = cast.filter(other => keyOf(other.name) !== keyOf(person.name)).map(other => other.name);
-  const escaped = person.name.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-  return quoteContexts(source, person.name).some(sentence => !uncertain.test(sentence)
-    && !otherNames.some(name => mentionsName(sentence, name))
-    && (new RegExp(`${escaped}(?:は|[、：:]\\s*)(?:普通の)?人間(?:だ|です|である|の(?:少年|少女|男性|女性))`, 'u').test(sentence)
-      || new RegExp(`${escaped}\\s+(?:is|was)\\s+(?:an?\\s+)?human\\b`, 'iu').test(sentence)));
+export function hasGroundedHumanIdentity(
+  source: readonly string[],
+  person: CharacterAutofillExtraction[number],
+  cast: CharacterAutofillExtraction,
+  identityBindings: readonly CharacterIdentityBinding[] = [],
+): boolean {
+  const identityNames = acceptedIdentityNames(person.name, identityBindings);
+  const otherNames = otherIdentityNames(cast, person.name, identityBindings);
+  return identityNames.some(identityName => {
+    const escaped = identityName.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    return quoteContexts(source, identityName).some(sentence => !uncertain.test(sentence)
+      && !otherNames.some(name => mentionsName(sentence, name))
+      && (new RegExp(`${escaped}(?:は|[、：:]\\s*)(?:普通の)?人間(?:だ|です|である|の(?:少年|少女|男性|女性))`, 'u').test(sentence)
+        || new RegExp(`${escaped}\\s+(?:is|was)\\s+(?:an?\\s+)?human\\b`, 'iu').test(sentence)));
+  });
 }
 
-export function hasGroundedNonhumanIdentity(source: readonly string[], person: CharacterAutofillExtraction[number], cast: CharacterAutofillExtraction): boolean {
-    const otherCharacterNames = cast.filter(other => keyOf(other.name) !== keyOf(person.name)).map(other => other.name);
+export function hasGroundedNonhumanIdentity(
+  source: readonly string[],
+  person: CharacterAutofillExtraction[number],
+  cast: CharacterAutofillExtraction,
+  identityBindings: readonly CharacterIdentityBinding[] = [],
+): boolean {
+    const identityNames = acceptedIdentityNames(person.name, identityBindings);
+    const otherCharacterNames = otherIdentityNames(cast, person.name, identityBindings);
     const nonhumanBody = /(?:竜|龍|ドラゴン|狼|オオカミ|ロボット|エルフ|精霊|幽霊|亡霊|妖精|怪物|魔物|生き物|スライム|しずく形|不定形|球体|四足|多足|翼|角|鱗|触手|尻尾|dragonfly|\b(?:dragon|wolf|robot|elf|spirit|ghost|fairy|monster|creature|slime)\b|(?:目|瞳|眼).{0,5}(?:三|3|四|4|多数|無数))/iu;
     const ordinaryHumanDetail = /(?:髪|瞳|目|肌|服|衣装|制服|学ラン|学生|少年|少女|男性|女性|人間|シャツ|ローブ|コート|スカート|ズボン|\b(?:hair|eyes?|skin|clothes|student|human)\b)/iu;
     const bodyEvidence = person.appearance.some(trait => ((trait.field === 'base_form' && (nonhumanBody.test(trait.value) || !ordinaryHumanDetail.test(trait.value)))
       || (trait.field === 'distinctive_features' && nonhumanBody.test(trait.value)))
       && !quoteOccurrenceContexts(source, trait.quote).some(({ current }) => appearanceStateChange.test(current))
-      && isCharacterAppearanceEvidenceGrounded({ source, characterName: person.name, otherCharacterNames, quote: trait.quote, value: trait.value }));
+      && isCharacterAppearanceEvidenceGrounded({
+        source, characterName: person.name,
+        characterAliases: identityNames.filter(name => keyOf(name) !== keyOf(person.name)),
+        otherCharacterNames, quote: trait.quote, value: trait.value,
+      }));
     if (bodyEvidence) return true;
-    return quoteContexts(source, person.name_quote).some(sentence => {
-      if (uncertain.test(sentence) || !mentionsName(sentence, person.name) || otherCharacterNames.some(name => mentionsName(sentence, name))) return false;
-      const escaped = person.name.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    return identityNames.some(identityName => quoteContexts(source, person.name_quote).some(sentence => {
+      if (uncertain.test(sentence) || !mentionsName(sentence, identityName)
+        || otherCharacterNames.some(name => mentionsName(sentence, name))) return false;
+      const escaped = identityName.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
       return new RegExp(`${escaped}(?:は|という|[、：:]\\s*).{0,40}?(?:ドラゴン|竜|龍|狼|オオカミ|精霊|幽霊|ロボット|エルフ|妖精|魔物|怪物|生き物|球体|スライム)(?:だ|です|である|[。！!]|$)`, 'u').test(sentence)
         || new RegExp(`${escaped}\\s+(?:is|was)\\s+(?:an?\\s+)?(?:[a-z-]+\\s+){0,3}(?:dragon|wolf|spirit|ghost|robot|elf|fairy|monster|creature|slime)\\b`, 'iu').test(sentence);
-    });
+    }));
 }
 
-export function buildCharacterAutofillCandidates(source: readonly string[], cast: CharacterAutofillExtraction): CharacterAutofillCandidate[] {
-  const named = normalizeCharacterAutofillIdentityEvidence(source, cast).filter(c => isCharacterAutofillNameGrounded(source, c));
+export function buildCharacterAutofillCandidates(
+  source: readonly string[],
+  cast: CharacterAutofillExtraction,
+  identityBindings: readonly CharacterIdentityBinding[] = [],
+): CharacterAutofillCandidate[] {
+  const named = normalizeCharacterAutofillIdentityEvidence(source, cast, identityBindings)
+    .filter(c => isCharacterAutofillNameGrounded(source, c));
+  const canonicalBySurface = new Map(identityBindings.map(binding => [keyOf(binding.surfaceName), binding.canonicalName]));
+  const aliasesByCanonical = new Map<string, string[]>();
+  for (const binding of identityBindings) {
+    const key = keyOf(binding.canonicalName);
+    const aliases = aliasesByCanonical.get(key) ?? [];
+    if (!aliases.some(alias => keyOf(alias) === keyOf(binding.surfaceName))) aliases.push(binding.surfaceName);
+    aliasesByCanonical.set(key, aliases);
+  }
   const candidates = named.map(person => {
+    const canonicalName = canonicalBySurface.get(keyOf(person.name)) ?? person.name;
+    const verifiedAliases = aliasesByCanonical.get(keyOf(canonicalName)) ?? [];
+    const identityNames = [canonicalName, ...verifiedAliases];
+    const otherCharacterNames = named.flatMap(other => {
+      const otherCanonical = canonicalBySurface.get(keyOf(other.name)) ?? other.name;
+      if (keyOf(otherCanonical) === keyOf(canonicalName)) return [];
+      return [otherCanonical, ...(aliasesByCanonical.get(keyOf(otherCanonical)) ?? [])];
+    });
     const belongs = (quote: string, value: string, allowStateChange = false): boolean => {
       if (!allowStateChange && quoteOccurrenceContexts(source, quote).some(({ current }) => appearanceStateChange.test(current))) {
         return false;
@@ -924,7 +1022,8 @@ export function buildCharacterAutofillCandidates(source: readonly string[], cast
       return isCharacterAppearanceEvidenceGrounded({
         source,
         characterName: person.name,
-        otherCharacterNames: named.filter(other => keyOf(other.name) !== keyOf(person.name)).map(other => other.name),
+        characterAliases: identityNames.filter(name => keyOf(name) !== keyOf(person.name)),
+        otherCharacterNames,
         quote,
         value,
       });
@@ -975,7 +1074,8 @@ export function buildCharacterAutofillCandidates(source: readonly string[], cast
     const acceptedChoiceEvidence = deduplicateChoiceEvidence(choiceEvidence.filter(evidenceItem =>
       readStructuredField(fields, evidenceItem.field) === evidenceItem.value));
     return {
-      name: person.name, entityType: person.entity_type,
+      name: canonicalName, entityType: person.entity_type,
+      ...(verifiedAliases.length > 0 ? { verifiedAliases } : {}),
       freeDescription: pack(unmatched, 2000, ' / ') || null,
       structuredFields: person.entity_type ? parseStructuredFields(person.entity_type, fields) : {},
       changes: person.changes.filter(c => belongs(c.quote, c.description, true)).map(change => ({
@@ -1012,9 +1112,12 @@ export function mergeCharacterAutofillCandidates(
     const choiceEvidence = entityType === 'character'
       ? mergeChoiceEvidence(rows.flatMap(row => row.choiceEvidence ?? []), structuredFields)
       : [];
+    const verifiedAliases = [...new Map(rows.flatMap(row => row.verifiedAliases ?? [])
+      .map(alias => [keyOf(alias), alias.trim()])).values()];
     return {
       name: first.name.trim(),
       entityType,
+      ...(verifiedAliases.length > 0 ? { verifiedAliases } : {}),
       freeDescription: pack(rows.flatMap(row => row.freeDescription ? [row.freeDescription] : []), 2000, ' / ') || null,
       structuredFields,
       changes: deduplicateCandidateChanges(rows.flatMap(row => row.changes)),
@@ -1130,6 +1233,7 @@ export async function extractCharacterAutofillEvidence(
       ...CHARACTER_AUTOFILL_IDENTITY_RULES,
       'Split explicit appearance into all matching editor fields, including colors, length, styling, clothing category and color, and every stated size, shape and count. Ponytail, braids, buns and other tied hairstyles are hair.arrangement. Use only visible explicitly stated traits, never supply defaults or infer missing traits.',
       'For each value copy a short exact substring in the source language. Use the shortest verbatim quote that contains both the character name and the value and ties the trait to that character, without other cast names. When the name is omitted across adjacent appearance-only sentences, copy one continuous source span from the last explicit character name through the value; never synthesize a name, punctuation or quotation. Preserve qualifiers, colors and counts.',
+      'For an appearance stated under an explicit source alias or role label, preserve the verbatim quote containing that label and the trait. The independent identity audit will verify its relationship to the canonical name; never rewrite the quote to insert a different name.',
       'For age_range, retain the source age unit in a concrete age value such as 10歳 or 十六歳. Preserve age ranges, unknown ages, and relative age descriptions as written; never infer an age from proportions, height, or another unrelated number.',
       'For other visible attributes use distinguishing_features for humans, distinctive_features for nonhumans. Keep each body part with its color and count in ONE verbatim value (e.g. 赤い角が二本 and 金色の目が三つ), including for nonhumans. A nonhuman silhouette belongs in base_form, and its modifying color must stay in that same verbatim value (e.g. 青いしずく形の生き物), not a separate feature.',
       // Design: preserve one shared narrative-persistence boundary for initial
@@ -1137,7 +1241,7 @@ export async function extractCharacterAutofillEvidence(
       'Do not repeat traits from a specific field in general features. Put only qualifying lasting appearance changes in changes; name is a brief label for the new condition (e.g. 赤い模様), never a character name. Use exact source substrings for name and description. Do not assign a later appearance or a panel-only effect to the base character.',
       ...CHARACTER_STATE_EXTRACTION_RULES,
     ].join(' '),
-    userPrompt: JSON.stringify({ episode: prose, required_named_speakers: namedScreenplaySpeakers(prose), allowed_human_catalog: allowedHumanCatalog }),
+    userPrompt: JSON.stringify({ episode: prose, required_named_speakers: namedScreenplaySpeakers(prose), observed_speaker_labels: screenplaySpeakerLabels(prose), allowed_human_catalog: allowedHumanCatalog }),
   });
   return { source: prose, extraction: result };
 }

@@ -35,11 +35,50 @@ describe('CharacterAutofillService', () => {
       async () => ({ candidates: [
         { name: 'ミオ', entityType: 'character', freeDescription: null, structuredFields: {}, changes: [] },
         { name: 'カブ大臣', entityType: 'character', freeDescription: null, structuredFields: {}, changes: [] },
-      ], unresolved: [] }),
+      ], unresolved: [], identityBindings: [
+        { surfaceName: '大臣', canonicalName: 'カブ大臣', quote: '大臣「カブ大臣と申します。」' },
+      ] }),
     );
 
     await expect(service.autofillEpisodeCharacters('user', 'episode', 4, null)).resolves.toMatchObject({ version: 4 });
     expect(repository.input?.requiredNames).toEqual(['ミオ', 'カブ大臣']);
+    expect(repository.input?.candidates.find(candidate => candidate.name === 'カブ大臣')?.verifiedAliases).toEqual(['大臣']);
+  });
+
+  it('根拠のないidentity bindingを別名として保存境界へ渡さない', async () => {
+    const repository = new FakeCharacterAutofillRepository();
+    const savedEpisode = { ...episode(4), storyFullDraft: '大臣「誰だ」\nカブ大臣は10歳です。' };
+    const service = new CharacterAutofillService(
+      storyRepository([savedEpisode, savedEpisode]),
+      {} as StoryAiClientPort,
+      repository,
+      async () => ({
+        candidates: [{ name: 'カブ大臣', entityType: 'character', freeDescription: null, structuredFields: {}, changes: [] }],
+        unresolved: [],
+        identityBindings: [{ surfaceName: '大臣', canonicalName: 'カブ大臣', quote: '大臣は別人かもしれない。' }],
+      }),
+    );
+
+    await expect(service.autofillEpisodeCharacters('user', 'episode', 4, null))
+      .rejects.toMatchObject({ code: 'CHARACTER_AUTOFILL_INCOMPLETE' });
+    expect(repository.input).toBeNull();
+  });
+
+  it('未検証aliasを持つ完全一致候補はaliasを保存境界へ渡さない', async () => {
+    const repository = new FakeCharacterAutofillRepository();
+    const savedEpisode = { ...episode(4), storyFullDraft: 'カブ大臣「はい」' };
+    const service = new CharacterAutofillService(
+      storyRepository([savedEpisode, savedEpisode]),
+      {} as StoryAiClientPort,
+      repository,
+      async () => ({
+        candidates: [{ name: 'カブ大臣', entityType: 'character', verifiedAliases: ['大臣'], freeDescription: null, structuredFields: {}, changes: [] }],
+        unresolved: [],
+      }),
+    );
+
+    await expect(service.autofillEpisodeCharacters('user', 'episode', 4, null)).resolves.toMatchObject({ version: 4 });
+    expect(repository.input?.candidates[0]).not.toHaveProperty('verifiedAliases');
   });
 
   it('抽出の前後と保存境界で同じ話versionを引き渡す', async () => {

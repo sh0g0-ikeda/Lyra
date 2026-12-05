@@ -1,11 +1,54 @@
 import { describe, expect, it } from 'vitest';
+import type { Episode } from '../../../../src/domain/types/story.js';
 import {
   buildCharacterAutofillCandidates,
+  extractCharacterAutofillEvidence,
   isCharacterAppearanceEvidenceGrounded,
   mergeCharacterAutofillCandidates,
 } from '../../../../src/services/story/CharacterAutofillFields.js';
+import type { StoryAiClientPort, StoryAiModelRequest } from '../../../../src/services/story/StoryAiClientPort.js';
 
 describe('ストーリーからキャラクター編集欄へ自動入力', () => {
+  it('初回抽出promptへgeneric roleを含む構文話者をbounded metadataとして渡す', async () => {
+    let request: StoryAiModelRequest | null = null;
+    const client = {
+      extractCharacterAutofill: async (value: StoryAiModelRequest) => {
+        request = value;
+        return [];
+      },
+    } as unknown as StoryAiClientPort;
+    const episode = {
+      storyInputMode: 'full', storyFullDraft: '先生「はい」\nミオ「こんにちは」',
+      introduction: null, middle: null, climax: null, endingHook: null,
+    } as Episode;
+
+    await extractCharacterAutofillEvidence(client, episode);
+
+    expect(JSON.parse(request!.userPrompt).observed_speaker_labels).toEqual([
+      { name: '先生', name_quote: '先生「' },
+      { name: 'ミオ', name_quote: 'ミオ「' },
+    ]);
+  });
+
+  it('監査済みaliasで分割された正式名と話者名をquoteを変えず一候補へ統合する', () => {
+    const identity = '隊長「俺は青葉隊長だ。」';
+    const appearance = '隊長は十六歳で黒い制服を着ている。';
+    const rows = buildCharacterAutofillCandidates([`${identity}\n${appearance}`], [
+      { name: '青葉隊長', name_quote: identity, entity_type: 'character', appearance: [], changes: [] },
+      { name: '隊長', name_quote: identity, entity_type: 'character', appearance: [
+        { field: 'age_range', value: '十六歳', quote: appearance },
+        { field: 'clothing.main_color', value: '黒い', quote: appearance },
+      ], changes: [] },
+    ], [{ surfaceName: '隊長', canonicalName: '青葉隊長', quote: identity }]);
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      name: '青葉隊長', verifiedAliases: ['隊長'],
+      structuredFields: { age_range: '十六歳', clothing: { main_color: 'black' } },
+    });
+    expect(rows[0]?.choiceEvidence).toContainEqual({ field: 'clothing.main_color', value: 'black', quote: appearance });
+  });
+
   it.each(['青い目', '黒髪'])('通常の人物の特徴「%s」だけを人外の根拠にしない', value => {
     const source = `ユイは${value}の学生だ。`;
     const result = buildCharacterAutofillCandidates([source], [{ name: 'ユイ', name_quote: source, entity_type: 'nonhuman', appearance: [{ field: value === '黒髪' ? 'base_form' : 'distinctive_features', value, quote: source }], changes: [] }]);

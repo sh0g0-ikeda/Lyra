@@ -105,7 +105,7 @@ export class PostgresCharacterAutofillRepository implements CharacterAutofillRep
       const appearanceSuggestionKeys = new Set<string>();
 
       for (const candidate of candidates) {
-        const matches = findRosterMatches(roster, candidate.name);
+        const matches = findRosterMatches(roster, candidate);
         if (matches.length > 1 || (matches.length === 1 && matches[0]?.entityType === 'object')) {
           skippedNames.push(candidate.name);
           continue;
@@ -351,11 +351,43 @@ export class PostgresCharacterAutofillRepository implements CharacterAutofillRep
 function normalizeCandidates(candidates: readonly CharacterAutofillCandidate[]): CharacterAutofillCandidate[] {
   if (candidates.length > 30) throw new ValidationError('Character autofill has too many characters');
   for (const candidate of candidates) assertCandidate(candidate);
+  const aliasesByCandidate = new Map<string, string[]>();
+  const aliasOwners = new Map<string, string>();
+  const canonicalSurfaces = new Map<string, string>();
+  for (const candidate of candidates) {
+    const candidateKey = castNameKey(candidate.name);
+    const canonicalSurface = candidate.name.trim();
+    const existingCanonicalSurface = canonicalSurfaces.get(candidateKey);
+    if (existingCanonicalSurface !== undefined && existingCanonicalSurface !== canonicalSurface) {
+      throw new ValidationError('Character autofill aliases are ambiguous');
+    }
+    canonicalSurfaces.set(candidateKey, canonicalSurface);
+    const aliases = candidate.verifiedAliases ?? [];
+    const deduplicated = [...new Map(aliases.map(alias => [castNameKey(alias), alias.trim()])).values()];
+    const canonicalOwner = aliasOwners.get(candidateKey);
+    if (canonicalOwner !== undefined && canonicalOwner !== candidateKey) {
+      throw new ValidationError('Character autofill aliases are ambiguous');
+    }
+    aliasOwners.set(candidateKey, candidateKey);
+    for (const alias of deduplicated) {
+      const aliasKey = castNameKey(alias);
+      const owner = aliasOwners.get(aliasKey);
+      if (owner !== undefined && owner !== candidateKey) throw new ValidationError('Character autofill aliases are ambiguous');
+      aliasOwners.set(aliasKey, candidateKey);
+    }
+    const existingAliases = aliasesByCandidate.get(candidateKey) ?? [];
+    aliasesByCandidate.set(candidateKey, [...new Map([...existingAliases, ...deduplicated]
+      .map(alias => [castNameKey(alias), alias])).values()]);
+  }
   const merged = mergeCharacterAutofillCandidates(candidates);
   for (const candidate of merged) {
     if (candidate.changes.length > 30) throw new ValidationError('Character autofill has too many states');
   }
-  return merged;
+  return merged.map(candidate => {
+    const verifiedAliases = aliasesByCandidate.get(castNameKey(candidate.name)) ?? [];
+    if (verifiedAliases.length > 12) throw new ValidationError('Character autofill aliases are invalid');
+    return verifiedAliases.length === 0 ? candidate : { ...candidate, verifiedAliases };
+  });
 }
 
 function assertCandidate(candidate: CharacterAutofillCandidate): void {
@@ -365,6 +397,18 @@ function assertCandidate(candidate: CharacterAutofillCandidate): void {
     throw new ValidationError('Character autofill description is too long');
   }
   if (candidate.changes.length > 30) throw new ValidationError('Character autofill has too many states');
+  const verifiedAliases = candidate.verifiedAliases;
+  if (verifiedAliases !== undefined) {
+    if (verifiedAliases.length > 12 || verifiedAliases.some(alias => alias.trim().length < 1 || alias.length > 100)) {
+      throw new ValidationError('Character autofill aliases are invalid');
+    }
+    const aliasKeys = new Set<string>();
+    for (const alias of verifiedAliases) {
+      const key = castNameKey(alias);
+      if (aliasKeys.has(key)) throw new ValidationError('Character autofill aliases are invalid');
+      aliasKeys.add(key);
+    }
+  }
   if ((candidate.choiceEvidence?.length ?? 0) > 64) {
     throw new ValidationError('Character autofill has too much appearance evidence');
   }
@@ -402,9 +446,10 @@ function serializeTimestamp(value: Date | string): string {
   return timestamp.toISOString();
 }
 
-function findRosterMatches(roster: readonly RosterEntry[], name: string): RosterEntry[] {
-  const key = normalizeText(name);
-  return roster.filter((entry) => [entry.name, ...entry.aliases].some((value) => normalizeText(value) === key));
+function findRosterMatches(roster: readonly RosterEntry[], candidate: CharacterAutofillCandidate): RosterEntry[] {
+  const aliases = candidate.verifiedAliases ?? [];
+  const names = new Set([candidate.name, ...aliases].map(castNameKey));
+  return roster.filter((entry) => [entry.name, ...entry.aliases].some((value) => names.has(castNameKey(value))));
 }
 
 function normalizeText(value: string): string {
