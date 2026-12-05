@@ -286,6 +286,8 @@ test('新規キャラ下書きでもプレビューと確定の操作を案内�
   await page.getByRole('button', { name: 'Character editor', exact: true }).first().click();
   await expect(page.getByRole('button', { name: 'Generate full-body preview', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Confirm', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Generate full-body preview', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Confirm', exact: true })).toBeDisabled();
   await page.getByRole('button', { name: 'Account menu', exact: true }).click();
   await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('ja');
   await expect(page.getByText('既存の画像からキャラを作る', { exact: true })).toBeVisible();
@@ -1147,8 +1149,9 @@ test('renders the console with mocked api responses', async ({ page }, testInfo)
   await openMangaStep(page, '3. Pages');
   const pageList = page.locator('.page-section-pages');
   const pageGeneration = page.locator('.page-section-generate');
+  const pagePlanning = page.locator('.page-section-planning');
   await expect(pageList.getByTestId('generation-batch-pages')).toHaveCount(0);
-  await expect(pageGeneration.getByTestId('generation-batch-pages')).toContainText('Batch: running · 1/3');
+  await expect(pagePlanning.getByTestId('generation-batch-pages')).toContainText('Batch: running · 1/3');
   await expect(page.getByRole('heading', { name: 'Page 1' })).toBeVisible();
   await expect(page.getByRole('textbox', { name: 'Situation' })).toHaveValue('Mizuki enters the fort.');
   await page.screenshot({ path: '../../.tmp/web-generation-batch-progress.png', fullPage: true });
@@ -1156,8 +1159,8 @@ test('renders the console with mocked api responses', async ({ page }, testInfo)
   await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('ja');
   await expect(pageGeneration.getByRole('button', { name: 'このページを生成（推奨）（カラー）', exact: true })).toBeVisible();
   await expect(pageGeneration.getByRole('button', { name: 'このページを生成（推奨）（モノクロ）', exact: true })).toBeVisible();
-  await expect(pageGeneration.getByRole('button', { name: '未生成の画像を一括生成（カラー）', exact: true })).toBeVisible();
-  await expect(pageGeneration.getByRole('button', { name: '未生成の画像を一括生成（モノクロ）', exact: true })).toBeVisible();
+  await expect(pagePlanning.getByRole('button', { name: '未生成の画像を一括生成（カラー）', exact: true })).toBeVisible();
+  await expect(pagePlanning.getByRole('button', { name: '未生成の画像を一括生成（モノクロ）', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'アカウントメニュー', exact: true }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   await pageGeneration.evaluate((element) => window.scrollBy(0, element.getBoundingClientRect().top - 230));
@@ -1220,15 +1223,15 @@ test('古い停止バッチが更新されても、新しい一括生成と停�
 
   await page.goto('/');
   await openMangaStep(page, '3. Pages');
-  const pageGeneration = page.locator('.page-section-generate');
-  await expect(pageGeneration.getByTestId('generation-batch-pages')).toContainText('Batch: running · 0/2');
-  await expect(pageGeneration.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
+  const pagePlanning = page.locator('.page-section-planning');
+  await expect(pagePlanning.getByTestId('generation-batch-pages')).toContainText('Batch: running · 0/2');
+  await expect(pagePlanning.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
   await expect.poll(() => pageListRequests).toBeGreaterThan(0);
   const requestsBeforePartialSuccess = pageListRequests;
 
   returnCancelledBatch = true;
 
-  await expect(pageGeneration.getByTestId('generation-batch-pages')).toContainText('Batch: cancelled · 1/2');
+  await expect(pagePlanning.getByTestId('generation-batch-pages')).toContainText('Batch: cancelled · 1/2');
   await expect.poll(() => pageListRequests).toBeGreaterThan(requestsBeforePartialSuccess);
 });
 
@@ -2134,7 +2137,7 @@ test('キャラ編集では画像取り込みを自由記述の前に置き不�
   await page.keyboard.press('Escape');
 
   const localizedEditorSection = page.locator('.character-editor-section');
-  await expect(localizedEditorSection.getByText('レファレンス取り込み', { exact: true })).toBeVisible();
+  await expect(localizedEditorSection.getByText('既存の画像からキャラを作る', { exact: true })).toBeVisible();
   await expect(localizedEditorSection.getByRole('textbox', { name: '自由記述', exact: true })).toBeVisible();
   await expect(localizedEditorSection.getByRole('textbox', { name: '服装の詳細', exact: true })).toHaveAttribute(
     'placeholder',
@@ -2224,12 +2227,12 @@ test('初心者向け案内とページ編集の情報境界を明確にする',
   await expect(artDirection.getByRole('textbox', { name: 'Visual direction notes', exact: true })).toBeVisible();
   expect(
     await pageStack.evaluate((stack) => {
-      const generationSection = stack.querySelector('.page-section-generate');
+      const planningSection = stack.querySelector('.page-section-planning');
       const artSection = stack.querySelector('.page-section-style-constraints');
-      if (generationSection === null || artSection === null) {
+      if (planningSection === null || artSection === null) {
         return false;
       }
-      return Boolean(generationSection.compareDocumentPosition(artSection) & Node.DOCUMENT_POSITION_FOLLOWING);
+      return Boolean(artSection.compareDocumentPosition(planningSection) & Node.DOCUMENT_POSITION_FOLLOWING);
     }),
   ).toBe(true);
 

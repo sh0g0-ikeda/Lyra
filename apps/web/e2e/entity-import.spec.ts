@@ -212,7 +212,7 @@ test('画像import成功後にpersonal残高を再取得して最新値を表示
 
   await open(page, state, 'Entities');
   await expect.poll(() => state.balanceRequests).toBeGreaterThan(0);
-  await page.getByRole('button', { name: 'New character', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Character editor', exact: true }).first().click();
   await page.locator('.entity-reference-import input[type=file]').setInputFiles(imageFile);
   await expect(page.locator('.notice.success')).toBeVisible();
   await expect.poll(() => state.balanceRequestsAfterImportCompletion).toBe(1);
@@ -237,7 +237,7 @@ test('画像importが500でも返還済みpersonal残高を再取得する', asy
 
   await open(page, state, 'Entities');
   await expect.poll(() => state.balanceRequests).toBeGreaterThan(0);
-  await page.getByRole('button', { name: 'New character', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Character editor', exact: true }).first().click();
   await page.locator('.entity-reference-import input[type=file]').setInputFiles(imageFile);
   await expect(page.locator('.notice.error')).toBeVisible();
   await expect.poll(() => state.balanceRequestsAfterImportCompletion).toBe(1);
@@ -268,7 +268,7 @@ test('画像import成功後は元organizationの残高と一覧だけを再取�
   const scope = page.locator('aside.sidebar').getByRole('combobox', { name: 'Scope', exact: true });
   await scope.selectOption(organizationWorkspace.organization.id);
   await expect(scope).toHaveValue(organizationWorkspace.organization.id);
-  await page.getByRole('button', { name: 'New character', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Character editor', exact: true }).first().click();
   await page.locator('.entity-reference-import input[type=file]').setInputFiles(imageFile);
   await expect(page.locator('.notice.success')).toBeVisible();
   await expect.poll(() => state.organizationBalanceRequestsAfterImportCompletion).toBe(1);
@@ -299,7 +299,7 @@ test('new draft importは追加入力を保持してCreate後bindしpreviewへv1
     throw new Error(`Unexpected write ${route.request().method()} ${path}`);
   };
   await open(page, state, 'Entities');
-  await page.getByRole('button', { name: 'New character', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Character editor', exact: true }).first().click();
   await page.getByRole('textbox', { name: 'Name', exact: true }).fill('Imported hero');
   const importRequest = page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === '/api/entities/import-image');
   await page.locator('.entity-reference-import input[type=file]').setInputFiles(imageFile); await importRequest;
@@ -332,7 +332,7 @@ test('bind失敗後は作成済みrecordとtokenを保持しbindだけ再試行�
     throw new Error(`Unexpected write ${path}`);
   };
   await open(page, state, 'Entities');
-  await page.getByRole('button', { name: 'New character', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Character editor', exact: true }).first().click();
   await page.getByRole('textbox', { name: 'Name', exact: true }).fill('Retry hero');
   await page.locator('.entity-reference-import input[type=file]').setInputFiles(imageFile);
   await expect(page.locator('.notice.success')).toBeVisible();
@@ -354,7 +354,7 @@ test('同tickのimport再送を一回に絞りtokenだけのdraftでもReset Can
     throw new Error(`Unexpected write ${path}`);
   };
   await open(page, state, 'Entities');
-  await page.getByRole('button', { name: 'New character', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Character editor', exact: true }).first().click();
   await page.locator('.entity-reference-import input[type=file]').evaluate((input) => {
     const transfer = new DataTransfer(); transfer.items.add(new File(['candidate'], 'candidate.png', { type: 'image/png' }));
     Object.defineProperty(input, 'files', { configurable: true, value: transfer.files });
@@ -433,7 +433,7 @@ test('import待機中にTypeを変更しても元typeの候補を保持し戻せ
     }
     throw new Error('Unexpected write '+path);
   };
-  await open(page,state,'Entities');await page.getByRole('button',{name:'New character',exact:true}).first().click();
+  await open(page,state,'Entities');await page.getByRole('button',{name:'Character editor',exact:true}).first().click();
   await page.getByRole('textbox',{name:'Name',exact:true}).fill('Keep original image');
   const sent=page.waitForRequest(request=>new URL(request.url()).pathname==='/api/entities/import-image');
   await page.locator('.entity-reference-import input[type=file]').setInputFiles(imageFile);await sent;

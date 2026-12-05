@@ -4437,6 +4437,13 @@ details.stack summary {
 }
 .image-zoom-button:focus-visible { outline: 2px solid #e5c76b; outline-offset: 2px; }
 @media (max-width: 760px) {
+  .panel-section:has(.autofill-generation-actions) > .section-header { flex-wrap: nowrap; }
+  .section-toggle-actions:has(> .autofill-generation-actions) { flex: 0 1 auto; }
+  .page-section-planning .autofill-generation-actions .skeleton-plan-button {
+    width: 100%;
+    min-width: 0;
+    white-space: normal;
+  }
   .autofill-generation-actions { flex-direction: column; align-items: stretch; }
   .autofill-generation-actions > button,
   .autofill-generation-actions > .batch-generation,
