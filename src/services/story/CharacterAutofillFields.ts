@@ -68,6 +68,18 @@ export interface CharacterAutofillChoiceEvidence {
 }
 
 const keyOf = (text: string): string => text.normalize('NFKC').trim().toLowerCase().replace(/[_\s-]+/gu, ' ');
+const japaneseAgeNumerals = '〇零一二三四五六七八九十百千';
+const ageNumberSource = `(?:\\d{1,99}|[${japaneseAgeNumerals}]{1,99})`;
+const ageValueWithUnitPattern = new RegExp(`^(${ageNumberSource})(?:歳|才)$`, 'u');
+const bareAgeValuePattern = new RegExp(`^(${ageNumberSource})$`, 'u');
+const numericAgeValuePattern = new RegExp(`^(?:\\d+|[${japaneseAgeNumerals}]+)$`, 'u');
+const quotedAgeWithUnitPattern = new RegExp(`(${ageNumberSource})(?:歳|才)`, 'gu');
+const labeledBareAgePattern = new RegExp(
+  `年齢\\s*(?:は|が|[:：])?\\s*(${ageNumberSource})(?=$|[、。，．!?！？;；\\s])`,
+  'gu',
+);
+const relativeAgePrefix = /(?:約|およそ|だいたい|ほぼ|から|〜|～|[-–—])$/u;
+const relativeAgeSuffix = /^(?:から|より|〜|～|[-–—]|くらい|ぐらい|前後|程度|頃|ごろ|ほど|未満|以上|以下|近く)/u;
 const aliases: Partial<Record<Field, Record<string, string[]>>> = {
   'hair.color': { black: ['黒髪'], brown: ['茶髪'], blonde: ['金色', '金', 'ブロンド', 'blond'], gray: ['灰色', 'グレー'], dark_brown: ['焦げ茶', 'こげ茶'], two_tone: ['ツートン'] },
   'hair.length': { short: ['短髪', 'ショート', '短め'], medium: ['ミディアム', '中くらい'], long: ['長髪', 'ロング', '長め'], very_short: ['ベリーショート'] },
@@ -115,6 +127,8 @@ function matchOption(field: keyof typeof humanAppearanceChoices, value: string):
 const isHumanChoice = (f: Field): f is keyof typeof humanAppearanceChoices => Object.hasOwn(humanAppearanceChoices, f);
 const isHumanText = (f: Field): f is keyof typeof textFieldLimits => Object.hasOwn(textFieldLimits, f);
 const isNonhumanChoice = (f: Field): f is keyof typeof nonhumanOptions => Object.hasOwn(nonhumanOptions, f);
+const isCatalogHumanChoice = (field: Field, value: string): field is keyof typeof humanAppearanceChoices =>
+  isHumanChoice(field) && humanAppearanceChoices[field].some(choice => choice.value === value && value.length > 0);
 
 interface ChoiceSpan {
   field: Field;
@@ -219,7 +233,41 @@ function removeChoiceSpans(text: string, spans: readonly ChoiceSpan[]): string[]
     .filter(part => part.length > 0 && !/^(?:着て(?:いる|いた|おり|いて)|着用(?:している|した|しており)|して(?:いる|おり)|である|ある|あり)[。．.]?$/u.test(part));
 }
 
-function normalizeHumanTrait(field: Field, value: string): NormalizedTrait {
+/**
+ * Returns an exact, unit-bearing age, undefined for non-numeric age text, and
+ * null for a bare numeric value whose source does not establish that it is an age.
+ */
+function normalizeExplicitAgeEvidence(value: string, quote: string): string | null | undefined {
+  const normalizedValue = value.normalize('NFKC').trim();
+  const valueWithUnit = ageValueWithUnitPattern.exec(normalizedValue);
+  const bareValue = valueWithUnit?.[1] ?? bareAgeValuePattern.exec(normalizedValue)?.[1];
+  if (bareValue === undefined) return numericAgeValuePattern.test(normalizedValue) ? null : undefined;
+
+  const normalizedQuote = quote.normalize('NFKC');
+  quotedAgeWithUnitPattern.lastIndex = 0;
+  for (const match of normalizedQuote.matchAll(quotedAgeWithUnitPattern)) {
+    if (match[1] !== bareValue || match.index === undefined) continue;
+    const before = normalizedQuote.slice(0, match.index);
+    const after = normalizedQuote.slice(match.index + match[0].length);
+    if (!relativeAgePrefix.test(before) && !relativeAgeSuffix.test(after)) return `${bareValue}歳`;
+  }
+  if (valueWithUnit?.[1] !== undefined) return null;
+  labeledBareAgePattern.lastIndex = 0;
+  for (const match of normalizedQuote.matchAll(labeledBareAgePattern)) {
+    if (match[1] === bareValue) return `${bareValue}歳`;
+  }
+  return null;
+}
+
+function normalizeHumanTrait(field: Field, value: string, quote: string): NormalizedTrait {
+  if (field === 'age_range') {
+    const explicitAge = normalizeExplicitAgeEvidence(value, quote);
+    if (explicitAge !== undefined) {
+      return explicitAge === null
+        ? { assignments: [], unmatched: [] }
+        : { assignments: [{ field, value: explicitAge, source: value }], unmatched: [] };
+    }
+  }
   if (isHumanChoice(field)) {
     const selected = matchOption(field, value);
     if (selected !== undefined) return { assignments: [{ field, value: selected, source: value }], unmatched: [] };
@@ -259,9 +307,9 @@ export function normalizeHumanAppearanceChoiceEvidence(
   quote: string,
 ): CharacterAutofillChoiceEvidence[] {
   if (!characterAutofillHumanFieldIds.includes(field)) return [];
-  const normalized = normalizeHumanTrait(field as Field, value);
+  const normalized = normalizeHumanTrait(field as Field, value, quote);
   return deduplicateChoiceEvidence(normalized.assignments
-    .filter((assignment) => isHumanChoice(assignment.field))
+    .filter((assignment) => isCatalogHumanChoice(assignment.field, assignment.value))
     .map((assignment) => ({ field: assignment.field, value: assignment.value, quote })));
 }
 
@@ -391,6 +439,12 @@ function fieldValue(
   if (type !== 'character') return undefined;
   if (isHumanText(field)) return pack(values, textFieldLimits[field], ' / ');
   if (isHumanChoice(field)) {
+    if (field === 'age_range') {
+      const exactAges = [...new Set(values.map(value => ageValueWithUnitPattern.exec(value.normalize('NFKC').trim())?.[1])
+        .filter((value): value is string => value !== undefined))];
+      if (exactAges.length === 1) return `${exactAges[0]}歳`;
+      if (exactAges.length > 1) return undefined;
+    }
     const selected = [...new Set(values.map(value => matchOption(field, value)).filter((value): value is string => value !== undefined))];
     return selected.length === 1 ? selected[0] : undefined;
   }
@@ -886,7 +940,7 @@ export function buildCharacterAutofillCandidates(source: readonly string[], cast
     const choiceEvidence: CharacterAutofillChoiceEvidence[] = [];
     for (const { field, value, quote } of evidence) {
       const normalized = person.entity_type === 'character'
-        ? normalizeHumanTrait(field, value)
+        ? normalizeHumanTrait(field, value, quote)
         : person.entity_type === 'nonhuman'
           ? normalizeNonhumanTrait(field, value)
           : { assignments: [], unmatched: [value] };
@@ -894,7 +948,7 @@ export function buildCharacterAutofillCandidates(source: readonly string[], cast
         ? contextualHumanUnmatched(field, quote, normalized)
         : normalized.unmatched));
       for (const assignment of normalized.assignments) {
-        if (person.entity_type === 'character' && isHumanChoice(assignment.field)) {
+        if (person.entity_type === 'character' && isCatalogHumanChoice(assignment.field, assignment.value)) {
           choiceEvidence.push({ field: assignment.field, value: assignment.value, quote });
         }
         const values = grouped.get(assignment.field) ?? [];
@@ -1076,6 +1130,7 @@ export async function extractCharacterAutofillEvidence(
       ...CHARACTER_AUTOFILL_IDENTITY_RULES,
       'Split explicit appearance into all matching editor fields, including colors, length, styling, clothing category and color, and every stated size, shape and count. Ponytail, braids, buns and other tied hairstyles are hair.arrangement. Use only visible explicitly stated traits, never supply defaults or infer missing traits.',
       'For each value copy a short exact substring in the source language. Use the shortest verbatim quote that contains both the character name and the value and ties the trait to that character, without other cast names. When the name is omitted across adjacent appearance-only sentences, copy one continuous source span from the last explicit character name through the value; never synthesize a name, punctuation or quotation. Preserve qualifiers, colors and counts.',
+      'For age_range, retain the source age unit in a concrete age value such as 10歳 or 十六歳. Preserve age ranges, unknown ages, and relative age descriptions as written; never infer an age from proportions, height, or another unrelated number.',
       'For other visible attributes use distinguishing_features for humans, distinctive_features for nonhumans. Keep each body part with its color and count in ONE verbatim value (e.g. 赤い角が二本 and 金色の目が三つ), including for nonhumans. A nonhuman silhouette belongs in base_form, and its modifying color must stay in that same verbatim value (e.g. 青いしずく形の生き物), not a separate feature.',
       // Design: preserve one shared narrative-persistence boundary for initial
       // extraction and coverage reconciliation; source and ownership guards stay local.

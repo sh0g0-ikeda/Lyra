@@ -511,7 +511,7 @@ function parseCharacterDetails(value: Record<string, unknown>): CharacterPromptD
 
   return {
     genderExpression: mapSimpleValue(value.gender_expression),
-    ageRange: mapCharacterPhrase(value.age_range, AGE_RANGE_PHRASES),
+    ageRange: mapAgeRangePhrase(value.age_range),
     skinTone: mapCharacterPhrase(value.skin_tone, SKIN_TONE_PHRASES),
     firstImpression: mapCharacterPhrase(value.first_impression, FIRST_IMPRESSION_PHRASES),
     standingStyle: mapCharacterPhrase(value.standing_style, STANDING_STYLE_PHRASES),
@@ -663,6 +663,19 @@ function mapCharacterPhrase(value: unknown, dictionary: Record<string, string>):
   }
 
   return dictionary[value] ?? mapSimpleValue(value);
+}
+
+function mapAgeRangePhrase(value: unknown): string | null {
+  if (typeof value !== 'string' || value.trim().length === 0) return null;
+
+  const normalized = value.normalize('NFKC').trim();
+  const explicit = /^(\d+|[〇零一二三四五六七八九十百千]+)(?:歳|才)$/u.exec(normalized)?.[1];
+  if (explicit !== undefined) return `age ${explicit}歳`;
+
+  const bare = /^(\d+|[〇零一二三四五六七八九十百千]+)$/u.exec(normalized)?.[1];
+  if (bare !== undefined) return `age ${bare}歳`;
+
+  return AGE_RANGE_PHRASES[normalized] ?? mapSimpleValue(normalized);
 }
 
 function mapFreeText(value: unknown): string | null {
