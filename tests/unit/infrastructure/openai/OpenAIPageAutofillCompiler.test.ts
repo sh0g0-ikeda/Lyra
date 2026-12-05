@@ -126,6 +126,7 @@ describe('OpenAIPageAutofillCompiler', () => {
     for (const policy of [STORY_SOURCE_POLICY,STORY_TEXT_POLICY,STORY_SPEAKER_POLICY,STORY_DIALOGUE_FLOW_POLICY,STORY_PANEL_POLICY]) expect(systemPrompt).toContain(policy);
     expect(systemPrompt).toContain('for EACH spoken turn, in array order');
     expect(systemPrompt).toContain('for overlay lettering reserve blank space only');
+    expect(systemPrompt).toContain('each authored line verbatim, including punctuation');
     expect(systemPrompt).not.toContain('provide at least one short speech or thought line');
 
 
