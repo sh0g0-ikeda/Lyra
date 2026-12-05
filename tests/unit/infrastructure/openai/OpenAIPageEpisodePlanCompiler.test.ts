@@ -457,7 +457,7 @@ describe('OpenAIPageEpisodePlanCompiler', () => {
       },
       compilerProvider: 'openai',
       compilerModel: 'gpt-5',
-      compilerPromptVersion: 'episode_page_plan_v18',
+      compilerPromptVersion: 'episode_page_plan_v20',
     });
 
     const request = requests[0];
@@ -468,6 +468,17 @@ describe('OpenAIPageEpisodePlanCompiler', () => {
     const systemPrompt = input[0].content[0].text;
     const userPrompt = input[1].content[0].text;
     for (const policy of [STORY_SOURCE_POLICY,STORY_TEXT_POLICY,STORY_SPEAKER_POLICY,STORY_DIALOGUE_FLOW_POLICY,STORY_PANEL_POLICY]) expect(systemPrompt).toContain(policy);
+    // Reading order is only useful to the renderer when the visible blocking agrees with it.
+    expect(systemPrompt).toMatch(/first speaker.{0,45}right.{0,90}respondent.{0,40}left/i);
+    expect(systemPrompt).toMatch(/entities\[\]\.position.{0,120}facing_direction.{0,120}composition_prompt/i);
+    expect(systemPrompt).toMatch(/alternating.{0,180}stagger/i);
+    expect(systemPrompt).toContain('for EACH spoken turn, in array order');
+    expect(systemPrompt).toContain('separate approach paths');
+    expect(systemPrompt).toMatch(/first catches the eye.{0,120}notice last/i);
+    expect(systemPrompt).toMatch(/without reading the dialogue.{0,200}too early/i);
+    expect(systemPrompt).toMatch(/next saved panel/i);
+    expect(systemPrompt).toMatch(/only the character sees it.{0,120}out of frame/i);
+    expect(systemPrompt).toMatch(/off-panel.{0,70}frame edge/i);
     expect(systemPrompt).toContain('A generic label such as an explanation, entry, or decision is not a substitute');
     expect(systemPrompt).toContain('return entities=[]');
     expect(systemPrompt).toContain('merely because they own the viewpoint or speak off-panel');

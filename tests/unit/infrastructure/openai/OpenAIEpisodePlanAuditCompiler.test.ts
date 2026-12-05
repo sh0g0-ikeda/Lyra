@@ -322,6 +322,14 @@ describe('OpenAIEpisodePlanAuditCompiler', () => {
 
     const sourceOwnedPrompt = JSON.stringify(requests[0]?.input);
     const legacyPrompt = JSON.stringify(requests[1]?.input);
+    for (const prompt of [sourceOwnedPrompt, legacyPrompt]) {
+      expect(prompt).toMatch(/trace each spoken balloon.{0,160}crosses another tail.{0,40}another face/i);
+      expect(prompt).toMatch(/repair the staging.{0,150}speaker IDs/i);
+      expect(prompt).toContain('refer to turns by order and owner without quoting the dialogue');
+      expect(prompt).toMatch(/missing or truncated.{0,100}evidence/i);
+      expect(prompt).toMatch(/composition.{0,160}reveals.{0,70}before the source/i);
+      expect(prompt).toMatch(/unspoken or truncated.{0,75}not a defect/i);
+    }
     expect(sourceOwnedPrompt).toContain('COMPLETE ORIGINAL SOURCE WITH PAGE OWNERSHIP');
     expect(sourceOwnedPrompt).toContain('exact page-local original source is authoritative');
     expect(legacyPrompt).toContain('FULL STORY DRAFT - SOURCE DATA');

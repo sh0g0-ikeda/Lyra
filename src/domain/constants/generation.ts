@@ -95,11 +95,11 @@ export const EPISODE_PAGE_PLAN_MAX_DIALOGUE_LINES_PER_PANEL = 4;
 
 export const PAGE_AUTOFILL_COMPILER_OPENAI_MODEL = 'gpt-4o-2024-08-06';
 export const PAGE_AUTOFILL_COMPILER_MAX_TOKENS = 1200;
-export const PAGE_AUTOFILL_COMPILER_VERSION = 'page_autofill_v7';
+export const PAGE_AUTOFILL_COMPILER_VERSION = 'page_autofill_v9';
 
 export const EPISODE_PAGE_PLAN_COMPILER_OPENAI_MODEL = 'gpt-5';
 export const EPISODE_PAGE_PLAN_COMPILER_MAX_TOKENS = 24000;
-export const EPISODE_PAGE_PLAN_COMPILER_VERSION = 'episode_page_plan_v18';
+export const EPISODE_PAGE_PLAN_COMPILER_VERSION = 'episode_page_plan_v20';
 // Two capped panel-order arrays, fixed IDs and relation metadata; no response prose.
 export const EPISODE_PAGE_PLAN_MAX_PLACEMENT_CORRECTION_BYTES = 1_024;
 // Matches the persisted story_full_draft API character limit.
@@ -135,7 +135,7 @@ export const EPISODE_SOURCE_REQUIREMENT_COMPILER_MAX_WIRE_OUTPUT_BYTES = 32_768;
 export const EPISODE_PLAN_AUDIT_COMPILER_OPENAI_MODEL = 'gpt-5';
 export const EPISODE_PLAN_AUDIT_COMPILER_MAX_TOKENS = 20_000;
 export const EPISODE_PLAN_AUDIT_COMPILER_MAX_ATTEMPTS = 2;
-export const EPISODE_PLAN_AUDIT_COMPILER_VERSION = 'episode_plan_audit_v29';
+export const EPISODE_PLAN_AUDIT_COMPILER_VERSION = 'episode_plan_audit_v31';
 
 export const PAGE_GENERATION_PLANNER_MAX_TOKENS = 700;
 export const PAGE_GENERATION_INTERNAL_PLAN_MAX_CHARS = 1200;
