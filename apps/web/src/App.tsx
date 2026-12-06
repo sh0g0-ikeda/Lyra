@@ -200,8 +200,10 @@ interface PendingGenerationReview {
   balance: number;
   count: number;
   kind: 'character' | 'page';
+  labels: readonly string[];
   quote: PreferredGenerationQuote;
   resolve: (confirmed: boolean) => void;
+  selectRenderStyle?: (renderStyle: 'color' | 'monochrome') => void;
   scope: string;
   sufficient: boolean;
 }
@@ -4438,18 +4440,31 @@ function StudioShell(props: {
     pending.resolve(confirmed);
   };
 
+  const selectGenerationRenderStyle = (renderStyle: 'color' | 'monochrome'): void => {
+    const pending = pendingGenerationReviewRef.current;
+    if (pending === null || !pending.sufficient) return;
+    if (pending.kind !== 'page' || pending.quote.render_style === renderStyle) {
+      settleGenerationReview(true);
+      return;
+    }
+    pending.selectRenderStyle?.(renderStyle);
+    settleGenerationReview(false);
+  };
+
   const reviewGenerationQuote = (
     quote: PreferredGenerationQuote,
     state: { balance: number; sufficient: boolean },
     kind: PendingGenerationReview['kind'],
     count: number,
     scope: string,
+    labels: readonly string[],
+    selectRenderStyle?: (renderStyle: 'color' | 'monochrome') => void,
   ): Promise<boolean> => new Promise((resolve) => {
     if (generationAdmissionScopeRef.current !== scope || pendingGenerationReviewRef.current !== null) {
       resolve(false);
       return;
     }
-    const pending: PendingGenerationReview = { balance: state.balance, count, kind, quote, resolve, scope, sufficient: state.sufficient };
+    const pending: PendingGenerationReview = { balance: state.balance, count, kind, labels, quote, resolve, scope, sufficient: state.sufficient, selectRenderStyle };
     pendingGenerationReviewRef.current = pending;
     setPendingGenerationReview(pending);
   });
@@ -4458,30 +4473,49 @@ function StudioShell(props: {
     count: number;
     isTargetCurrent: () => boolean;
     kind: PendingGenerationReview['kind'];
+    labels?: readonly string[];
     operation: PreferredGenerationOperation;
     options: { source_candidate_token?: string; render_style?: 'color' | 'monochrome' };
     targetId: string;
   }): Promise<{ job_id: string } | null> => {
     const scope = generationAdmissionScopeRef.current;
-    const result = await admitQuotedGeneration({
-      createQuote: async () => {
-        const quote = await api.createPreferredGenerationQuote(input.operation, input.targetId, activeOrganizationId, input.options);
-        if (quote.blockers.length > 0) throw new Error(quote.blockers.join('\n'));
-        return quote;
-      },
-      getBalance: async () => {
-        const balance = activeOrganizationId === null
-          ? await api.getBalance()
-          : await api.getOrganizationBalance(activeOrganizationId);
-        return balance.paid_generation_blocked === true ? -1 : balance.total_credits;
-      },
-      requiredCredits: (quote) => quote.amount_credits,
-      isCurrent: () => generationAdmissionScopeRef.current === scope && input.isTargetCurrent(),
-      review: (quote, state) => reviewGenerationQuote(quote, state, input.kind, input.count, scope),
-      makeRequestKey: () => crypto.randomUUID(),
-      accept: (quote, requestKey) => api.acceptPreferredGenerationQuote(quote, requestKey, activeOrganizationId),
-    });
-    return result.status === 'accepted' ? result.value : null;
+    let renderStyle = input.options.render_style;
+    while (generationAdmissionScopeRef.current === scope && input.isTargetCurrent()) {
+      const requestedStyle: { value: 'color' | 'monochrome' | null } = { value: null };
+      const result = await admitQuotedGeneration({
+        createQuote: async () => {
+          const quote = await api.createPreferredGenerationQuote(input.operation, input.targetId, activeOrganizationId, {
+            ...input.options,
+            ...(renderStyle === undefined ? {} : { render_style: renderStyle }),
+          });
+          if (quote.blockers.length > 0) throw new Error(quote.blockers.join('\n'));
+          return quote;
+        },
+        getBalance: async () => {
+          const balance = activeOrganizationId === null
+            ? await api.getBalance()
+            : await api.getOrganizationBalance(activeOrganizationId);
+          return balance.paid_generation_blocked === true ? -1 : balance.total_credits;
+        },
+        requiredCredits: (quote) => quote.amount_credits,
+        isCurrent: () => generationAdmissionScopeRef.current === scope && input.isTargetCurrent(),
+        review: (quote, state) => reviewGenerationQuote(
+          quote,
+          state,
+          input.kind,
+          input.count,
+          scope,
+          input.labels ?? [],
+          input.kind === 'page' ? (style) => { requestedStyle.value = style; } : undefined,
+        ),
+        makeRequestKey: () => crypto.randomUUID(),
+        accept: (quote, requestKey) => api.acceptPreferredGenerationQuote(quote, requestKey, activeOrganizationId),
+      });
+      if (result.status === 'accepted') return result.value;
+      if (result.status !== 'cancelled' || requestedStyle.value === null || requestedStyle.value === renderStyle) return null;
+      renderStyle = requestedStyle.value;
+    }
+    return null;
   };
 
   const runExternalRedirectAction = async (label: string, action: () => Promise<void>): Promise<void> => {
@@ -6799,14 +6833,15 @@ function StudioShell(props: {
                     />
                   </PanelSection>
 
+                  {selectedEpisode !== null && characterAutofillCapabilitiesQuery.data?.enabled === true ? <button className="primary-button character-extract-button standalone-character-extract" disabled={busyAction !== null} onClick={() => {
+                    // The confirmation must happen before the server transaction writes any character or state.
+                    if (!confirmEntityNavigation()) return;
+                    if (isEntityDraftDirty()) discardEntityDraft();
+                    void runAction('Save named characters from this episode', runEpisodeCharacterAutofill);
+                  }} type="button"><Sparkles size={16} />{pickUiText(uiLanguage, 'Extract characters from script', '脚本からキャラ情報を抽出')}</button> : null}
+
                   <PanelSection title="Autofill character details" collapsible actions={
                     <div className="autofill-generation-actions">
-                      {selectedEpisode !== null && characterAutofillCapabilitiesQuery.data?.enabled === true ? <button className="primary-button character-extract-button" disabled={busyAction !== null} onClick={() => {
-                        // The confirmation must happen before the server transaction writes any character or state.
-                        if (!confirmEntityNavigation()) return;
-                        if (isEntityDraftDirty()) discardEntityDraft();
-                        void runAction('Save named characters from this episode', runEpisodeCharacterAutofill);
-                      }} type="button"><Sparkles size={16} />{pickUiText(uiLanguage, 'Extract characters from script', '脚本からキャラクターを抽出')}</button> : null}
                       <GenerationBatchControls
                         api={api}
                         beforeQuote={async () => {
@@ -7156,6 +7191,7 @@ function StudioShell(props: {
                                  count: 1,
                                  isTargetCurrent: () => currentEntityDraftContextRef.current.id === entityId,
                                  kind: 'character',
+                                 labels: [selectedEntity.name],
                                  operation: 'entity_preview',
                                  options: sourceCandidateToken === undefined ? {} : { source_candidate_token: sourceCandidateToken },
                                  targetId: entityId,
@@ -7406,27 +7442,6 @@ function StudioShell(props: {
                             ? <LoaderCircle className="spin" size={16} /> : <Sparkles size={16} />}
                           {pickUiText(uiLanguage, 'Autofill manga settings', '漫画の設定を自動入力')}
                         </button>
-                        <fieldset className="page-batch-controls" disabled={pageDesignStage !== null}>
-                          <GenerationBatchControls
-                            api={api}
-                            beforeQuote={saveCurrentPageGenerationContext}
-                            canGenerate={selectedPage !== null && canCreateActiveOrganizationWorks && !paidGenerationBlocked}
-                            episodeId={selectedEpisode.id}
-                            kind="pages"
-                            language={uiLanguage}
-                            onCompleted={async () => {
-                              await invalidateScopedQuery(['pages', selectedEpisode.id]);
-                              if (selectedPage !== null) {
-                                await invalidateScopedQuery(['page', selectedPage.id]);
-                              }
-                            }}
-                            onInsufficientCredits={() => setActiveTab('account')}
-                            organizationId={activeOrganizationId}
-                            renderStyles={['color', 'monochrome']}
-                            sessionKey={props.authSessionKey}
-                            workId={selectedWork?.id ?? null}
-                          />
-                        </fieldset>
                       </div>
                     }
                   >
@@ -8011,6 +8026,7 @@ function StudioShell(props: {
                                      count: 1,
                                      isTargetCurrent: () => currentPageEditorRef.current.pageId === selectedPage.id,
                                      kind: 'page',
+                                     labels: [String(selectedPage.page_number)],
                                      operation: selectedPage.generated_image === null ? 'page_generate' : 'page_regenerate',
                                      options: { render_style: 'color' },
                                      targetId: selectedPage.id,
@@ -8022,37 +8038,29 @@ function StudioShell(props: {
                               type="button"
                             >
                               <Play size={16} />
-                              {pickUiText(uiLanguage, 'Generate this page only (recommended, color)', 'このページのみ生成（推奨・カラー）')}
+                              {pickUiText(uiLanguage, 'Generate this page only (recommended)', 'このページのみ生成（推奨）')}
                             </button>
-                            <button
-                              className="secondary-button"
-                              disabled={generatePageDisabled}
-                              onClick={() =>
-                                void runAction('Generate monochrome page', async () => {
-                                  if (selectedPageHasFramePanelMismatch) {
-                                    throw new Error(translateUiString(uiLanguage, 'Frame count and panel count do not match. Adjust frames or panels before generating.'));
+                            <fieldset className="page-batch-controls" disabled={pageDesignStage !== null}>
+                              <GenerationBatchControls
+                                api={api}
+                                beforeQuote={saveCurrentPageGenerationContext}
+                                canGenerate={selectedPage !== null && canCreateActiveOrganizationWorks && !paidGenerationBlocked}
+                                episodeId={selectedEpisode.id}
+                                kind="pages"
+                                language={uiLanguage}
+                                onCompleted={async () => {
+                                  await invalidateScopedQuery(['pages', selectedEpisode.id]);
+                                  if (selectedPage !== null) {
+                                    await invalidateScopedQuery(['page', selectedPage.id]);
                                   }
-                                  void runBestEffortPageGenerationWarmup(
-                                    async () => api.warmPageGeneration(selectedPage.id, activeOrganizationId),
-                                  );
-                                  await saveCurrentPageGenerationContext();
-                                   const result = await startQuotedGeneration({
-                                     count: 1,
-                                     isTargetCurrent: () => currentPageEditorRef.current.pageId === selectedPage.id,
-                                     kind: 'page',
-                                     operation: selectedPage.generated_image === null ? 'page_generate' : 'page_regenerate',
-                                     options: { render_style: 'monochrome' },
-                                     targetId: selectedPage.id,
-                                   });
-                                   if (result === null) return null;
-                                  trackJob(result.job_id);
-                                })
-                              }
-                              type="button"
-                            >
-                              <Play size={16} />
-                              {pickUiText(uiLanguage, 'Generate this page only (monochrome)', 'このページのみ生成（モノクロ）')}
-                            </button>
+                                }}
+                                onInsufficientCredits={() => setActiveTab('account')}
+                                organizationId={activeOrganizationId}
+                                renderStyles={['color', 'monochrome']}
+                                sessionKey={props.authSessionKey}
+                                workId={selectedWork?.id ?? null}
+                              />
+                            </fieldset>
                             <button
                               className="ghost-button"
                               onClick={() =>
@@ -8201,12 +8209,10 @@ function StudioShell(props: {
             </div>
             <div className="generation-quote-body">
               <p><strong>{pendingGenerationReview.kind === 'page'
-                ? pickUiText(uiLanguage, `Pages ${pendingGenerationReview.count}`, `ページ ${pendingGenerationReview.count}件`)
-                : pickUiText(uiLanguage, `Character images ${pendingGenerationReview.count}`, `キャラクター画像 ${pendingGenerationReview.count}件`)}</strong></p>
+                ? pickUiText(uiLanguage, `Page ${pendingGenerationReview.labels.join(', ')}`, `ページ ${pendingGenerationReview.labels.join('、')}`)
+                : pendingGenerationReview.labels.join(', ')}</strong></p>
+              <p>{pickUiText(uiLanguage, `Images ${pendingGenerationReview.count}`, `画像 ${pendingGenerationReview.count}件`)}</p>
               <p>{pickUiText(uiLanguage, `${pendingGenerationReview.quote.amount_credits} credits`, `${pendingGenerationReview.quote.amount_credits}クレジット`)}</p>
-              <p>{pendingGenerationReview.quote.render_style === 'monochrome'
-                ? pickUiText(uiLanguage, 'Black and white', 'モノクロ')
-                : pickUiText(uiLanguage, 'Color', 'カラー')}</p>
               {pendingGenerationReview.sufficient ? (
                 <p className="muted">{pickUiText(uiLanguage, 'Generation may take a few minutes.', '画像の完成には数分かかる場合があります。')}</p>
               ) : (
@@ -8220,10 +8226,15 @@ function StudioShell(props: {
             <div className="toolbar generation-quote-actions">
               <button className="ghost-button" onClick={() => settleGenerationReview(false)} type="button">{pickUiText(uiLanguage, 'Cancel', 'キャンセル')}</button>
               {pendingGenerationReview.sufficient ? (
-                <button className="primary-button" onClick={() => settleGenerationReview(true)} type="button">
-                  {pendingGenerationReview.quote.render_style === 'monochrome'
-                    ? pickUiText(uiLanguage, 'Generate in black and white', 'モノクロで生成')
-                    : pickUiText(uiLanguage, 'Generate in color', 'カラーで生成')}
+                pendingGenerationReview.kind === 'page' ? <>
+                  <button className={pendingGenerationReview.quote.render_style === 'color' ? 'primary-button' : 'secondary-button'} onClick={() => selectGenerationRenderStyle('color')} type="button">
+                    {pickUiText(uiLanguage, 'Generate in color', 'カラー生成')}
+                  </button>
+                  <button className={pendingGenerationReview.quote.render_style === 'monochrome' ? 'primary-button' : 'secondary-button'} onClick={() => selectGenerationRenderStyle('monochrome')} type="button">
+                    {pickUiText(uiLanguage, 'Generate in black and white', '白黒で生成')}
+                  </button>
+                </> : <button className="primary-button" onClick={() => settleGenerationReview(true)} type="button">
+                  {pickUiText(uiLanguage, 'Generate character image', 'キャラクター画像を生成')}
                 </button>
               ) : (
                 <button className="primary-button" onClick={() => { settleGenerationReview(false); setActiveTab('account'); }} type="button">

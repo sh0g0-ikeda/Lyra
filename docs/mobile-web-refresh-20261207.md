@@ -24,11 +24,10 @@ Baseline: root checkout has unrelated tracked modifications/deletions and untrac
 - The only backend behavior change prevents deleting the latest primary from reviving a historical image. Gallery history and API/DB shapes remain intact; a new confirmation is required. Repository and service regression tests passed (38); PostgreSQL18 image-retention integration passed (9).
 - Mobile: all 1,404 tests passed, including explicit-consent, dismissal, double-tap and editor-lifecycle regressions. TypeScript, ESLint, generated API contract, mojibake and production-config Android export passed. Scenarii icon is included in the bundle.
 - Backend: 4,132 unit tests and TypeScript build passed. Existing migrations 001–058 and 71 deployment invariants passed on isolated PostgreSQL16 and 18 databases.
-- Web: single/batch paid admission uses explicit quote review and fresh scoped balance. Targeted 9 unit tests, all 106 browser tests (including organization cases), lint and production build passed. Updated screen selectors retain dirty-draft, scoped-balance, idempotency and no-write protections. GitHub CI is the final combined gate.
+- Web: single/batch paid admission uses explicit quote review and fresh scoped balance. Targeted 9 unit tests, all 107 browser tests (106 in the full run plus the one updated-label recheck) (including organization cases), lint and production build passed. Updated screen selectors retain dirty-draft, scoped-balance, idempotency and no-write protections. The final combined GitHub CI result is tracked on PR #280. Single-page and missing-page batch actions share quote review; color changes require a new quote and current balance, and ambiguous acceptance retains the original request key for reconciliation.
 
-The APK uses `production-apk` with the isolated `ui-refresh-apk-20261207` channel. This work does not deploy Web/backend, publish production OTA, or submit stores. Physical Android safe-area/save/share verification remains a device check.
+The APK configuration uses `production-apk` with the isolated `ui-refresh-apk-20261207` channel. This work does not deploy Web/backend, publish production OTA, or submit stores. Physical Android safe-area/save/share verification remains a device check.
 
 EAS submission was blocked by automatic approval review because uploading private
 mobile source/assets to Expo requires explicit user authorization. The build has
-not started. The approval request is pending while combined CI and browser checks
-continue. The allowlisted `.easignore` excludes server code, docs, tests and secrets.
+not started. All independent validation is recorded above; source-upload authorization remains pending. The allowlisted `.easignore` excludes server code, docs, tests and secrets.

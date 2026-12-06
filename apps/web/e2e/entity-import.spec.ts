@@ -322,7 +322,7 @@ test('new draft importは追加入力を保持してCreate後bindしpreviewへv1
   const review = page.getByRole('dialog', { name: 'Confirm image generation', exact: true });
   await expect(review).toContainText('3 credits');
   expect(bodies.filter((entry) => entry.path.endsWith('/accept'))).toHaveLength(0);
-  await review.getByRole('button', { name: 'Generate in color', exact: true }).click();
+  await review.getByRole('button', { name: 'Generate character image', exact: true }).click();
   await expect.poll(() => bodies.filter((entry) => entry.path.endsWith('/accept')).length).toBe(1);
   expect(bodies.find((entry) => entry.path.endsWith('/reference-candidate/bind'))?.body).toEqual({ candidate_token: 'draft-v3' });
   expect(bodies.find((entry) => entry.path === '/api/generation-quotes')?.body).toMatchObject({ operation: 'entity_preview', target_id: 'entity-created', source_candidate_token: 'bound-v1' });
