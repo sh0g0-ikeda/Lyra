@@ -130,7 +130,7 @@ test('ページ自動補完から初回4ページの画像が揃うまで生成�
   const dialog=page.getByRole('dialog',{name:'漫画を生成しています'});
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText('画像の生成が完了すると自動で閉じます。');
-  await expect(dialog).toContainText('1 / 8');
+  await expect(dialog).toContainText('1 / 12');
   await expect(dialog.getByRole('img')).toHaveCount(1);
   await expect(dialog.getByRole('img')).toHaveAttribute('src',/.+/u);
   await expect.poll(()=>dialog.getByRole('img').evaluate(image=>(image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
@@ -139,36 +139,39 @@ test('ページ自動補完から初回4ページの画像が揃うまで生成�
   await page.screenshot({path:info.outputPath('slideshow.png')});
   await page.mouse.click(1,1);
   await expect(dialog).toBeVisible();
-  // Check both sides of each deadline, including the wrap after 65 seconds.
-  const durations=[5,8,12,10,6,6,8,10];
-  const lyraSlides=['アイデアひとつで','顔の細かい部分','各コマの詳細設定','Lyraで楽しむ漫画作り体験'];
+  // Check both sides of each deadline, including the wrap after 103 seconds.
+  const durations=[5,8,12,10,6,6,8,10,12,8,8,10];
+  const promoSlides=[
+    'アイデアひとつで','顔の細かい部分','各コマの詳細設定','Lyraで楽しむ漫画作り体験',
+    'ひとりの「やってみたい」が','こんなこと、やってきました','遊び方も、関わり方も自由','まず、気になる遊びに一度',
+  ];
   for(const [index,seconds] of durations.entries()){
     if(index>=4){
       const image=dialog.getByRole('img');
-      await expect(image).toHaveAccessibleName(new RegExp(lyraSlides[index-4]!));
+      await expect(image).toHaveAccessibleName(new RegExp(promoSlides[index-4]!));
       await image.evaluate(element=>(element as HTMLImageElement).decode());
       await expect(image).toBeVisible();
-      await page.screenshot({path:info.outputPath(`lyra-slide-${index-3}.png`)});
+      await page.screenshot({path:info.outputPath(`promo-slide-${index+1}.png`)});
     }
     await page.clock.fastForward(seconds*1_000-1);
-    await expect(dialog).toContainText(`${index+1} / 8`);
+    await expect(dialog).toContainText(`${index+1} / 12`);
     await page.clock.fastForward(1);
-    await expect(dialog).toContainText(`${(index+1)%durations.length+1} / 8`);
+    await expect(dialog).toContainText(`${(index+1)%durations.length+1} / 12`);
   }
   await page.clock.fastForward(4_000);
   await dialog.getByRole('button',{name:'前へ',exact:true}).click();
-  await expect(dialog).toContainText('8 / 8');
+  await expect(dialog).toContainText('12 / 12');
   await expect(dialog.getByRole('img')).toHaveAttribute('alt',/QRコード/u);
   await page.setViewportSize({width:390,height:844});
   await expect.poll(()=>dialog.getByRole('img').evaluate(image=>(image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   await page.screenshot({path:info.outputPath('slideshow-phone.png')});
   await page.clock.fastForward(9_999);
-  await expect(dialog).toContainText('8 / 8');
+  await expect(dialog).toContainText('12 / 12');
   await dialog.getByRole('button',{name:'次へ',exact:true}).click();
   await page.clock.fastForward(4_999);
-  await expect(dialog).toContainText('1 / 8');
+  await expect(dialog).toContainText('1 / 12');
   await page.clock.fastForward(1);
-  await expect(dialog).toContainText('2 / 8');
+  await expect(dialog).toContainText('2 / 12');
   autofillComplete=true;
   await expect.poll(async()=>{await page.clock.fastForward(1_000);return accepted;}).toBe(true);
   await expect(dialog).toContainText('ページ画像を生成しています');

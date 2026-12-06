@@ -8,6 +8,10 @@ import lyraIntro from './slides/lyra-1.png';
 import lyraCast from './slides/lyra-2.png';
 import lyraPanels from './slides/lyra-3.png';
 import lyraLink from './slides/lyra-4.png';
+import asobibaIntro from './slides/asobiba-1.png';
+import asobibaActivities from './slides/asobiba-2.png';
+import asobibaParticipation from './slides/asobiba-3.png';
+import asobibaContact from './slides/asobiba-4.png';
 import './generationSlideshow.css';
 
 const slides = [
@@ -19,6 +23,10 @@ const slides = [
   { src: lyraCast, durationMs: 6_000, alt: 'キャラクターの顔の細かい部分まで設定できます。シナリオからの自動設定も可能です' },
   { src: lyraPanels, durationMs: 8_000, alt: 'シナリオから各コマの詳細設定を自動化。場面、構図、背景、カメラの設定例' },
   { src: lyraLink, durationMs: 10_000, alt: 'Lyraで楽しむ漫画作り体験。iPhone版、Android版、ウェブ版のQRコード。検索は「Lyra 漫画」。会場で生成した漫画の受け取り用とは別のコードです' },
+  { src: asobibaIntro, durationMs: 12_000, alt: '東大生の遊び場＋α。ひとりの「やってみたい」が、誰かとなら本当にできる。' },
+  { src: asobibaActivities, durationMs: 8_000, alt: '東大生の遊び場＋α。こんなこと、やってきました。これまでの活動紹介' },
+  { src: asobibaParticipation, durationMs: 8_000, alt: '東大生の遊び場＋α。遊び方も、関わり方も自由。' },
+  { src: asobibaContact, durationMs: 10_000, alt: 'まず、気になる遊びに一度。会費なし、1回だけの参加も歓迎。Instagram @ut_plusalpha のQRコード' },
 ];
 
 export function GenerationSlideshow({ progress }: { progress: string }): React.JSX.Element {
