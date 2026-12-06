@@ -16,14 +16,18 @@ export function createOrihimePrintHtml(input: OrihimePrintInput): string {
   if (input.imageUrls.length !== 4) throw new OrihimePrintInputError('A4両面印刷には漫画4ページが必要です。');
   const screenplay = parseOrihimeScreenplay(input.script);
   const [upperBand, lowerBand] = splitScreenplayForPrint(screenplay.body);
+  const frontTitle = screenplay.title ? `<h1 class="orihime-front-title">${escapeHtml(screenplay.title)}</h1>` : '';
   const images = input.imageUrls.map((url, index) => `<figure class="page-${index + 1}" data-page-number="${index + 1}"><img alt="漫画 ${index + 1}ページ" src="${escapeAttribute(assertSafeImageUrl(url))}"></figure>`).join('');
   return `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>${escapeHtml(screenplay.title)}</title><style>
 @page { size: A4 portrait; margin: 10mm; } * { box-sizing:border-box; } html,body { margin:0; color:#111; font-family:"Noto Serif CJK JP","Noto Serif JP","Yu Mincho","Hiragino Mincho ProN",serif; }
 .orihime-sheet { position:relative; width:190mm; height:276mm; break-inside:avoid; page-break-inside:avoid; } .orihime-back { break-before:page; page-break-before:always; }
-.orihime-front figure { position:absolute; width:93mm; height:136mm; margin:0; border:.2mm solid #222; } .orihime-front img { width:100%; height:100%; object-fit:contain; display:block; }
+.orihime-front { display:flex; flex-direction:column; }
+.orihime-front-title { flex:none; margin:0 0 3mm; text-align:center; font-size:20pt; line-height:1.2; overflow-wrap:anywhere; text-wrap:balance; }
+.orihime-manga-pages { position:relative; flex:1; }
+.orihime-front figure { position:absolute; width:93mm; height:calc(50% - 2mm); margin:0; border:.2mm solid #222; } .orihime-front img { width:100%; height:100%; object-fit:contain; display:block; }
 .orihime-front .page-1 { right:0; top:0; } .orihime-front .page-2 { left:0; top:0; } .orihime-front .page-3 { right:0; bottom:0; } .orihime-front .page-4 { left:0; bottom:0; }
 .orihime-title-column { position:absolute; top:0; right:0; width:30mm; height:276mm; margin:0; padding-left:5mm; border-left:.35mm solid #222; writing-mode:vertical-rl; text-orientation:mixed; font-size:22pt; line-height:1.25; overflow:visible; } .orihime-script-bands { position:absolute; top:0; left:0; width:155mm; height:276mm; } .orihime-script-band { position:absolute; top:0; left:0; width:100%; height:136mm; min-width:0; min-height:0; writing-mode:vertical-rl; text-orientation:mixed; white-space:pre-wrap; overflow:visible; overflow-wrap:anywhere; font-size:10pt; line-height:1.45; } .orihime-script-band + .orihime-script-band { top:140mm; border-top:.15mm solid #ccc; padding-top:4mm; }
-</style></head><body><main><section class="orihime-sheet orihime-front" aria-label="表面：漫画4ページ">${images}</section><section class="orihime-sheet orihime-back" aria-label="裏面：脚本"><div class="orihime-script-bands"><article class="orihime-script-band">${escapeHtml(upperBand)}</article><article class="orihime-script-band">${escapeHtml(lowerBand)}</article></div><h1 class="orihime-title-column">${escapeHtml(screenplay.title)}</h1></section></main></body></html>`;
+</style></head><body><main><section class="orihime-sheet orihime-front" aria-label="表面：漫画4ページ">${frontTitle}<div class="orihime-manga-pages">${images}</div></section><section class="orihime-sheet orihime-back" aria-label="裏面：脚本"><div class="orihime-script-bands"><article class="orihime-script-band">${escapeHtml(upperBand)}</article><article class="orihime-script-band">${escapeHtml(lowerBand)}</article></div><h1 class="orihime-title-column">${escapeHtml(screenplay.title)}</h1></section></main></body></html>`;
 }
 
 export async function printOrihimeFourUp(input: OrihimePrintInput): Promise<void> {
@@ -40,6 +44,15 @@ export async function printOrihimeFourUp(input: OrihimePrintInput): Promise<void
     await waitForImages(frameDocument);
     await waitForFonts(frameDocument);
     fitScriptToOnePage(frameDocument);
+    const frontTitle = frameDocument.querySelector<HTMLElement>('.orihime-front-title');
+    if (frontTitle) {
+      // Limit the title to the space of two full-size lines. Japanese glyphs
+      // can extend beyond the line box, so scrollHeight would shrink even short titles.
+      const titleHeight = 2 * parseFloat(frameWindow.getComputedStyle(frontTitle).lineHeight);
+      for (let size = 19; size >= 9 && frontTitle.getBoundingClientRect().height > titleHeight; size -= 1) {
+        frontTitle.style.fontSize = `${size}pt`;
+      }
+    }
     // Contain vertical-text paint overflow only after every title/body box fits.
     // Chromium otherwise reserves an additional blank print page for that paint.
     for (const sheet of frameDocument.querySelectorAll<HTMLElement>('.orihime-sheet')) sheet.style.overflow = 'hidden';
