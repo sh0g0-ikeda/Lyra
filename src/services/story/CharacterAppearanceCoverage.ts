@@ -19,7 +19,12 @@ import {
   type CharacterAutofillExtraction,
 } from './CharacterAutofillFields.js';
 import type { StoryAiClientPort } from './StoryAiClientPort.js';
-import { CHARACTER_AUTOFILL_IDENTITY_RULES, CharacterAutofillIncompleteError, castNameKey, missingRequiredCast, namedScreenplaySpeakers, resolveRequiredCast, screenplaySpeakerLabels, validateIdentityBindings, type CharacterIdentityBinding, type CharacterIdentityBindingClaim } from './CharacterCastCoverage.js';
+import {
+  CHARACTER_AUTOFILL_IDENTITY_RULES, CharacterAutofillIncompleteError, castNameKey,
+  isDialogueOnlyReference, missingRequiredCast, namedScreenplaySpeakers, resolveRequiredCast,
+  screenplaySpeakerLabels, validateIdentityBindings, verifiedNonvisualCast,
+  type CharacterIdentityBinding, type CharacterIdentityBindingClaim, type NonvisualCastClaim,
+} from './CharacterCastCoverage.js';
 
 export const characterAppearanceCoverageReasons = [
   'ambiguous_character', 'conflicting_traits', 'unverified_trait',
@@ -33,6 +38,7 @@ export interface CharacterAppearanceCoverageResult {
   candidates: CharacterAutofillCandidate[];
   unresolved: Array<{ quote: string; reason: CoverageReason }>;
   identityBindings?: CharacterIdentityBinding[];
+  nonvisualCast?: NonvisualCastClaim[];
 }
 
 const humanFieldSchema = z.enum(asNonEmptyTuple(characterAutofillHumanFieldIds));
@@ -77,13 +83,18 @@ const additionSchema = z.union([
 ]);
 
 export const characterAppearanceCoverageResponseSchema = z.object({
+  nonvisual_cast: z.array(z.object({
+    name: z.string().trim().min(1).max(100), quote: quoteSchema,
+    reason: z.enum(['voice_only', 'mention_only']),
+  }).strict()).max(30),
   additions: z.array(additionSchema).max(30),
   identity_bindings: z.array(identityBindingSchema).max(30),
   identity_issues: z.array(identityIssueSchema).max(30),
   unresolved: z.array(z.object({ quote: quoteSchema, reason: z.enum(characterAppearanceCoverageReasons) }).strict()).max(120),
 }).strict();
 type CharacterAppearanceCoverageWireResponse = z.infer<typeof characterAppearanceCoverageResponseSchema>;
-export type CharacterAppearanceCoverageResponse = Omit<CharacterAppearanceCoverageWireResponse, 'identity_bindings' | 'identity_issues'> & {
+export type CharacterAppearanceCoverageResponse = Omit<CharacterAppearanceCoverageWireResponse, 'identity_bindings' | 'identity_issues' | 'nonvisual_cast'> & {
+  nonvisual_cast?: NonvisualCastClaim[];
   identity_bindings?: CharacterAppearanceCoverageWireResponse['identity_bindings'];
   identity_issues?: CharacterAppearanceCoverageWireResponse['identity_issues'];
 };
@@ -99,7 +110,7 @@ export async function extractCharacterAutofillWithCoverage(
   }
   const { source, extraction: first } = await extractCharacterAutofillEvidence(client, episode);
   if (source.length === 0) return { candidates: [], unresolved: [] };
-  const required = namedScreenplaySpeakers(source);
+  const named = namedScreenplaySpeakers(source);
   const observedSpeakers = screenplaySpeakerLabels(source);
   // Reconciliation must compare the manuscript with usable evidence. Passing
   // rejected first-pass quotes as completed extraction hides missing details.
@@ -108,11 +119,14 @@ export async function extractCharacterAutofillWithCoverage(
   const normalizedFirst = mergeExtractions(source, [], first, [], new Set<string>());
   const coverage = await client.reconcileCharacterAutofillCoverage({
     systemPrompt: COVERAGE_SYSTEM_PROMPT,
-    userPrompt: JSON.stringify({ original_manuscript: source, first_extraction: normalizedFirst.filter(person => isCharacterAutofillNameGrounded(source, person)), required_named_speakers: required, observed_speaker_labels: observedSpeakers, allowed_human_catalog: characterAppearanceCatalogForModel }),
+    userPrompt: JSON.stringify({ original_manuscript: source, first_extraction: normalizedFirst.filter(person => isCharacterAutofillNameGrounded(source, person)), required_named_speakers: named, observed_speaker_labels: observedSpeakers, allowed_human_catalog: characterAppearanceCatalogForModel }),
   });
+  const nonvisualCast = verifiedNonvisualCast(source, coverage.nonvisual_cast ?? []);
+  const excluded = (name: string): boolean => nonvisualCast.some(item => castNameKey(item.name) === castNameKey(name));
+  const required = named.filter(speaker => !excluded(speaker.name));
   unresolved.push(...coverage.unresolved.filter(item => source.some(part => part.includes(item.quote))));
   const additions = toExtraction(coverage.additions);
-  let providerRaw: CharacterAutofillExtraction = [...first, ...additions];
+  let providerRaw: CharacterAutofillExtraction = [...first, ...additions].filter(person => !excluded(person.name));
   let bindingClaims: CharacterIdentityBindingClaim[] = [...(coverage.identity_bindings ?? [])];
   let identityIssueClaims: CharacterIdentityIssue[] = validateIdentityIssues(
     source, coverage.identity_issues ?? [],
@@ -131,7 +145,8 @@ export async function extractCharacterAutofillWithCoverage(
     source,
     identityBindings,
   );
-  let pendingIdentityIssues = unresolvedIdentityIssues(identityBindings, identityIssueClaims);
+  const pendingIdentityIssues = unresolvedIdentityIssues(identityBindings, identityIssueClaims)
+    .filter(issue => !excluded(issue.surface_name));
   const repairTargets = mergeRequiredSpeakers(
     missing,
     observedSpeakers.filter(speaker => pendingIdentityIssues.some(issue =>
@@ -144,7 +159,9 @@ export async function extractCharacterAutofillWithCoverage(
       userPrompt: JSON.stringify({ original_manuscript: source, first_extraction: providerMerged.filter(person => isCharacterAutofillNameGrounded(source, person)), first_identity_bindings: bindingClaims, first_identity_issues: identityIssueClaims, required_named_speakers: required, observed_speaker_labels: observedSpeakers, required_missing_names: repairTargets.map(speaker => speaker.name), allowed_human_catalog: characterAppearanceCatalogForModel }),
     });
     unresolved.push(...repair.unresolved.filter(item => source.some(part => part.includes(item.quote))));
-    const repairAdditions = toExtraction(repair.additions);
+    nonvisualCast.push(...verifiedNonvisualCast(source, repair.nonvisual_cast ?? [])
+      .filter(item => repairTargets.some(target => castNameKey(target.name) === castNameKey(item.name))));
+    const repairAdditions = toExtraction(repair.additions).filter(person => !excluded(person.name));
     bindingClaims = [...bindingClaims, ...(repair.identity_bindings ?? [])];
     identityIssueClaims = deduplicateIdentityIssues([
       ...identityIssueClaims,
@@ -200,12 +217,15 @@ export async function extractCharacterAutofillWithCoverage(
     buildCharacterAutofillCandidates(source, combined, identityBindings),
     bindingClaims,
   );
-  const candidates = buildCharacterAutofillCandidates(source, combined, identityBindings);
-  pendingIdentityIssues = unresolvedIdentityIssues(identityBindings, identityIssueClaims);
-  if (missingRequiredCast(required, candidates, source, identityBindings).length > 0
-    || pendingIdentityIssues.length > 0) throw new CharacterAutofillIncompleteError();
+  const candidates = buildCharacterAutofillCandidates(source, combined, identityBindings)
+    .filter((person, _, cast) => !excluded(person.name) && !isDialogueOnlyReference(source, person.name, identityBindings, cast));
+  if (missingRequiredCast(required.filter(speaker => !excluded(speaker.name)), candidates, source, identityBindings).length > 0
+    || unresolvedIdentityIssues(identityBindings, identityIssueClaims).some(issue => !excluded(issue.surface_name))) {
+    throw new CharacterAutofillIncompleteError();
+  }
   return {
     candidates,
+    ...(nonvisualCast.length > 0 ? { nonvisualCast } : {}),
     unresolved: deduplicateUnresolved(unresolved),
     ...(identityBindings.length > 0 ? { identityBindings } : {}),
   };
@@ -220,6 +240,7 @@ export const characterAppearanceCatalogForModel: Readonly<Record<string, readonl
 const COVERAGE_SYSTEM_PROMPT = [
   ...CHARACTER_AUTOFILL_IDENTITY_RULES,
   'Independently reconcile character appearance coverage against the entire ORIGINAL manuscript.',
+  'Audit first_extraction, required_named_speakers, observed_speaker_labels and missing names for actual depiction across all scenes. For each identity never shown, return nonvisual_cast with its exact name, reason voice_only or mention_only and a short verbatim quote containing the name AND the evidence (include the channel or stage direction, not just a speaker label). Include such labels even when absent from first_extraction. Do not add, repair, bind or report identity issues for these nonvisual entries. If any scene depicts that identity under any name, keep the character instead. A spoken recollection is not a depicted flashback.',
   'Audit material identity relations throughout the manuscript, including prose and profiles even when observed_speaker_labels is empty. Return source-backed aliases even when first_extraction already uses the full canonical name; these aliases are needed to attribute appearance and reuse existing character IDs. A self-binding that repeats a surface label does not replace checking a full-name introduction elsewhere in the same multiline dialogue block.',
   'Semantically audit observed_speaker_labels against grounded canonical character names. These are syntax-derived candidates and can include non-character headings, settings or explanatory labels; ignore those structural labels instead of creating a character or identity issue. For each actual character label, return an identity_binding for each material relationship with one exact continuous source quote containing both surface_name and canonical_name. Prefer the formal canonical name when the source establishes one identity. A same_character binding corrects the existing surface extraction row to that canonical identity; it must not create a second person, and its canonical target must correspond to that same row. Use different_characters for a mention of someone else and uncertain when the relationship is not established. Do not rely on name substrings, titles, occupations or a fixed wording.',
   'Return one identity audit outcome for every observed_speaker_label that actually denotes a character. When the manuscript leaves that character label ambiguous, conflicting, or unresolved, add identity_issues with the exact source quote and do not create a new character solely from that literal label. Keep identity ambiguity separate from appearance unresolved items. A repair may clear an identity issue only by returning a unique source-grounded same_character binding; an empty later audit or profile-like heading does not clear it.',

@@ -1,6 +1,6 @@
 import { EPISODE_PAGE_PLAN_MAX_DIALOGUE_LINES_PER_PANEL } from '../../domain/constants/generation.js';
 import type { OpenAIReasoningEffort } from './StructuredOpenAIResponse.js';
-import { STORY_SOURCE_POLICY } from './StoryEditorialPrompts.js';
+import { STORY_SOURCE_POLICY, STORY_UNREGISTERED_VOICE_POLICY } from './StoryEditorialPrompts.js';
 import {
   EPISODE_PLAN_AUDIT_COMPILER_MAX_ATTEMPTS,
   EPISODE_PLAN_AUDIT_COMPILER_MAX_TOKENS,
@@ -193,7 +193,8 @@ const AUDIT_DIALOGUE_POLICY = [
   'Check that the framing reveals the intended action or reaction. Check screen sides where a continuous exchange depends on a stable axis; allow a deliberate reorientation or cut to another scene. Preserve a deliberate held shot or required witness; correct an extra visible person only when their presence contradicts the beat.',
   'Compare the described composition to the timing of what the reader learns. If the draft visibly reveals a clue before the source allows it, or obscures it at its authored discovery, correct that framing in the existing composition, keeping required content, speaker paths and panel order. Preserve an intentional early reveal to the reader and a quiet hold. An unspoken or truncated focal path is not a defect by itself.',
   'In a staging patch refer to turns by order and owner without quoting the dialogue in any visual field. Use character names or roles in visual prose and keep catalog IDs in structured fields. Keep overlay lettering space blank and honor disabled dialogue display.',
-  'An off-panel speaker or thinker keeps their own entity_id and speech or thought type without being added to visible entities. Narration has entity_id=null; a character thought is not narration; never assign an unknown voice to the nearest visible entity. Thought and narration are tail-free, and off-panel dialogue must not point to a visible entity.',
+  STORY_UNREGISTERED_VOICE_POLICY,
+  'A registered off-panel speaker or thinker keeps their own entity_id and speech or thought type without being added to visible entities. Narration has entity_id=null; a character thought is not narration; never assign an unknown voice to the nearest visible entity. Thought and narration are tail-free, and off-panel dialogue must not point to a visible entity.',
   'Judge readability from total text length, dialogue count, saved frame area, visual complexity, and dramatic purpose together. Even within the cap, long entries can be overcrowded; deliberate silence or a justified dense conversation can remain. Check readability in Japanese vertical lettering where applicable.',
   'Do not evade the dialogue cap by merging different speakers or exchanges, hiding text in visual fields, disabling rendering, or truncating source information.',
 ].join(' ');

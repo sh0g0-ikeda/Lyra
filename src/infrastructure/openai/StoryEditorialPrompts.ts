@@ -13,9 +13,13 @@ export const STORY_TEXT_POLICY = [
   'Preserve necessary source information and the natural order of questions, answers, knowledge, and reactions. Reduce redundant exposition and restating the image before redistributing within the affected beats; never invent early knowledge just to balance text.',
 ].join(' ');
 
+export const STORY_UNREGISTERED_VOICE_POLICY =
+  'For an unregistered voice-only source never depicted in the episode, preserve its exact words as a sound-source caption (type=narration, entity_id=null). Stage it beside the device or source-side frame edge and identify the source in panel_notes. Never use a fallback character, add a body, or give the words to the listener. This exception does not apply to registered speakers.';
+
 export const STORY_SPEAKER_POLICY = [
+  STORY_UNREGISTERED_VOICE_POLICY,
   'The entities array describes only subjects visible in this panel. A dialogue entity_id identifies the actual speaker or thinker, independently of visibility, using only the provided allowed entity IDs.',
-  'An off-panel speaker or thinker keeps their own entity_id and speech/thought type; do not add them to visible entities or relabel them as a visible character just to attach a balloon. In panel_notes clearly identify any off-panel voice when staging could be ambiguous.',
+  'A registered off-panel speaker or thinker keeps their own entity_id and speech/thought type; do not add them to visible entities or relabel them as a visible character just to attach a balloon. In panel_notes clearly identify any off-panel voice when staging could be ambiguous.',
   'Narration has entity_id=null. A character’s private thought is not anonymous narration. Never assign unknown voices to the nearest visible person. Thought and narration have no speech tail; off-panel dialogue must not point a tail at a visible person.',
 ].join(' ');
 

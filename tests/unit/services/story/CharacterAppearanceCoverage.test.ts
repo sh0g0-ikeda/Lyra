@@ -10,6 +10,75 @@ import type {
 } from '../../../../src/services/story/StoryAiClientPort.js';
 
 describe('CharacterAppearanceCoverage', () => {
+  // Spec §§3/6: speaker coverage protects drawable identities. Audit the entire
+  // episode before repair so a voice or a mention cannot force a new cast row.
+  it('初回と追加の両方から声だけの話者と会話で言及されただけの人物を外す', async () => {
+    const broadcast = 'ラジオの声「明日は雨です」';
+    const reply = 'ユナ「おじいちゃんも聞いてたよ」';
+    const remote = '通話相手の凛は音声のみ。';
+    const client = new FakeStoryAiClient([
+      { name: 'ラジオの声', name_quote: broadcast, entity_type: 'character', appearance: [], changes: [] },
+      { name: 'ユナ', name_quote: reply, entity_type: 'character', appearance: [], changes: [] },
+      { name: '凛', name_quote: remote, entity_type: 'character', appearance: [], changes: [] },
+    ], { ...emptyCoverage(), additions: [
+      { name: 'おじいちゃん', name_quote: reply, entity_type: 'character', appearance: [], changes: [] },
+    ], nonvisual_cast: [
+      { name: '凛', quote: remote, reason: 'voice_only' },
+      { name: 'おじいちゃん', quote: reply, reason: 'mention_only' },
+    ] });
+    const result = await extractCharacterAutofillWithCoverage(client, episode([broadcast, reply, remote, '凛「そうだね」'].join('\n')));
+    expect(result.candidates.map(row => row.name)).toEqual(['ユナ']);
+    expect(client.coverageRequests).toHaveLength(1);
+  });
+
+  it('照合で見逃された他人の台詞内だけの名前は保存せず、無言の登場人物は残す', async () => {
+    const line = '花「祖父の哲也から手紙がきたよ」';
+    const action = '祖母の葵は黙って頷く。';
+    const client = new FakeStoryAiClient([
+      { name: '花', name_quote: line, entity_type: 'character', appearance: [], changes: [] },
+      { name: '哲也', name_quote: line, entity_type: 'character', appearance: [], changes: [] },
+      { name: '葵', name_quote: action, entity_type: 'character', appearance: [], changes: [] },
+    ], emptyCoverage());
+    const result = await extractCharacterAutofillWithCoverage(client, episode([line, action].join('\n')));
+    expect(result.candidates.map(row => row.name)).toEqual(['花', '葵']);
+  });
+
+  it('声だけの必須ラベルは補完しないが、後の場面で姿を見せる同一人物は残す', async () => {
+    const quote = '管制官は無線の声だけ。';
+    const early = '湊は電話越しに声だけが聞こえる。';
+    const late = '数分後、湊が扉を開け、室内に入る。';
+    const client = new FakeStoryAiClient([
+      { name: '湊', name_quote: late, entity_type: 'character', appearance: [], changes: [] },
+    ], { ...emptyCoverage(), nonvisual_cast: [
+      { name: '管制官', quote, reason: 'voice_only' },
+      { name: '湊', quote: early, reason: 'voice_only' },
+    ] });
+    const result = await extractCharacterAutofillWithCoverage(client, episode([quote, '管制官「どうぞ」', early, '湊「今行く」', late].join('\n')));
+    expect(result.candidates.map(row => row.name)).toEqual(['湊']);
+    expect(client.coverageRequests).toHaveLength(1);
+  });
+
+  it('別の人物の発話で繰り返し言及されても画面に登場させない', async () => {
+    const line = '葵「手紙の送り主は清だよ」';
+    const client = new FakeStoryAiClient([
+      { name: '葵', name_quote: line, entity_type: 'character', appearance: [], changes: [] },
+      { name: '清', name_quote: line, entity_type: 'character', appearance: [], changes: [] },
+    ], { ...emptyCoverage(), nonvisual_cast: [{ name: '清', quote: line, reason: 'mention_only' }] });
+    const result = await extractCharacterAutofillWithCoverage(client, episode([line, '葵「清が覚えててくれた」', '・清（70） 男性。手紙を書いた人。'].join('\n')));
+    expect(result.candidates.map(row => row.name)).toEqual(['葵']);
+  });
+
+  it('捏造引用や普通の発話を非登場の根拠にして必須人物を省略できない', async () => {
+    const client = new FakeStoryAiClient([], { ...emptyCoverage(), nonvisual_cast: [
+      { name: '雪', quote: '雪は録音のみ。', reason: 'voice_only' },
+      { name: '雪', quote: '雪「はい」', reason: 'mention_only' },
+      { name: '雪', quote: '雪「はい」', reason: 'voice_only' },
+    ] });
+    await expect(extractCharacterAutofillWithCoverage(client, episode('雪「はい」')))
+      .rejects.toMatchObject({ code: 'CHARACTER_AUTOFILL_INCOMPLETE' });
+    expect(client.coverageRequests).toHaveLength(2);
+  });
+
   // Spec §§3/6: recover only ages attached to the matched cast entry. The
   // existing two extraction passes, stored field and job contract stay intact.
   it('人物紹介で名前の直後にある括弧の年齢は抽出から漏れても本人に歳付きで残す', async () => {

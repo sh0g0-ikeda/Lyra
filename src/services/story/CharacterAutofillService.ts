@@ -12,6 +12,7 @@ import {
   namedScreenplaySpeakers,
   resolveRequiredCast,
   validateIdentityBindings,
+  verifiedNonvisualCast,
 } from './CharacterCastCoverage.js';
 import { episodeCharacterSource } from './EpisodeCharacterSuggestions.js';
 
@@ -51,7 +52,7 @@ export class CharacterAutofillService implements CharacterAutofillServicePort {
   ): Promise<CharacterAutofillResult> {
     const episode = await this.readCurrentEpisode(userId, episodeId, organizationId);
     if (episode.version !== version) throw new ResourceStaleError();
-    const { candidates, unresolved, identityBindings = [] } = await this.extractor(this.storyAiClient, episode);
+    const { candidates, unresolved, identityBindings = [], nonvisualCast = [] } = await this.extractor(this.storyAiClient, episode);
 
     const current = await this.readCurrentEpisode(userId, episodeId, organizationId);
     if (current.version !== version) throw new ResourceStaleError();
@@ -68,7 +69,9 @@ export class CharacterAutofillService implements CharacterAutofillServicePort {
         .map(binding => binding.surfaceName);
       return verifiedAliases.length === 0 ? candidate : { ...candidate, verifiedAliases };
     });
-    const requiredCast = resolveRequiredCast(currentSource, namedScreenplaySpeakers(currentSource), candidatesWithVerifiedAliases, validatedBindings);
+    const excluded = new Set(verifiedNonvisualCast(currentSource, nonvisualCast).map(item => castNameKey(item.name)));
+    const required = namedScreenplaySpeakers(currentSource).filter(speaker => !excluded.has(castNameKey(speaker.name)));
+    const requiredCast = resolveRequiredCast(currentSource, required, candidatesWithVerifiedAliases, validatedBindings);
     if (requiredCast.missing.length > 0) throw new CharacterAutofillIncompleteError();
 
     return this.characterAutofillRepository.saveCandidates({

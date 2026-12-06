@@ -318,7 +318,13 @@ ListBucketVersions/GetBucketVersioning on the bucket; production scope is exclud
 ## 6. Generation jobs
 
 Episode character extraction reconciles a conservative set of literal named
-Japanese screenplay speakers before saving. A corrected grounded name quote can
+Japanese screenplay speakers before saving. The coverage audit may exclude
+voice-only sources and mention-only identities using bounded, verbatim manuscript
+evidence in the internal nonvisual_cast list. Revalidate exemptions at save.
+Depiction anywhere in the episode takes precedence over temporary absence.
+Registered off-panel speakers retain their IDs. An unregistered voice-only
+source keeps its exact words in a source-side caption with no borrowed speaker ID.
+The public extraction, dialogue and persistence contracts remain unchanged. A corrected grounded name quote can
 repair rejected first-pass evidence. Unsupported empty nonhuman classifications
 remain unresolved; grounded authored species cannot be overridden by a weaker
 human label. Both provider passes share the same identity policy, and at most one

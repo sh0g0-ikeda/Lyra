@@ -13,6 +13,27 @@ import {
 import type { StoryAiClientPort } from '../../../../src/services/story/StoryAiClientPort.js';
 
 describe('CharacterAutofillService', () => {
+  it('保存前の再照合でも声だけの人物は必須に戻さず原文にない除外は拒否する', async () => {
+    const quote = '山吹は録音で声のみ。';
+    const saved = { ...episode(4), storyFullDraft: [quote, '山吹「こんにちは」', '樹「誰？」'].join('\n') };
+    for (const evidence of [quote, '山吹は遠くの放送だけ。']) {
+      const repository = new FakeCharacterAutofillRepository();
+      const service = new CharacterAutofillService(storyRepository([saved, saved]), {} as StoryAiClientPort,
+        repository, async () => ({
+          candidates: [{ name: '樹', entityType: 'character', freeDescription: null, structuredFields: {}, changes: [] }],
+          unresolved: [], nonvisualCast: [{ name: '山吹', quote: evidence, reason: 'voice_only' as const }],
+        }));
+      const result = service.autofillEpisodeCharacters('user', 'episode', 4);
+      if (evidence === quote) {
+        await expect(result).resolves.toMatchObject({ version: 4 });
+        expect(repository.input?.requiredNames).toEqual(['樹']);
+      } else {
+        await expect(result).rejects.toMatchObject({ code: 'CHARACTER_AUTOFILL_INCOMPLETE' });
+        expect(repository.input).toBeNull();
+      }
+    }
+  });
+
   it('必須話者が未確定の抽出結果は保存処理を呼ばず失敗する', async () => {
     const repository = new FakeCharacterAutofillRepository();
     const savedEpisode = { ...episode(4), storyFullDraft: 'ユイ「いるよ」' };

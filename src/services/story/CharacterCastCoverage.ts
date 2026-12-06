@@ -36,7 +36,63 @@ export class CharacterAutofillIncompleteError extends AppError {
   }
 }
 
-/** Only literal line-start screenplay labels establish mandatory named cast. */
+export interface NonvisualCastClaim {
+  name: string;
+  quote: string;
+  reason: 'voice_only' | 'mention_only';
+}
+
+/** A speaker label proves attribution, not that the episode needs a character image. */
+export function verifiedNonvisualCast(
+  source: readonly string[],
+  claims: readonly NonvisualCastClaim[],
+): NonvisualCastClaim[] {
+  const speakers = new Set(screenplaySpeakerLabels(source).map(speaker => castNameKey(speaker.name)));
+  return claims.filter(({ name, quote, reason }) => {
+    if (!source.some(part => part.includes(quote)) || !mentionsLiteralName(quote, name)
+      || castNameKey(quote) === castNameKey(name)) return false;
+    if (speakers.has(castNameKey(name))) {
+      if (reason !== 'voice_only') return false;
+      // A bare turn cannot waive the required-cast gate. Require the surrounding cue.
+      if (quote.trim().startsWith(name) && /^\s*[「『:：]/u.test(quote.trim().slice(name.length))
+        && !/[\r\n]/u.test(quote)) return false;
+    }
+    // An isolated remote turn must not erase an independently staged entrance.
+    return !source.some(part => part.replaceAll(quote, '\n').split(/\r\n?|\n/u).some(line => {
+      const stage = line.replace(/「[^「」]*」|『[^『』]*』/gu, '').normalize('NFKC');
+      if (!stage.includes(name.normalize('NFKC'))) return false;
+      return literalNameRanges(stage, name).some(({ end }) => /^(?:は|が|、)\s*\S/u.test(stage.slice(end)));
+    }));
+  });
+}
+
+/** Conservative fallback for unambiguous screenplay syntax missed by the audit.
+ * A verified introduction can name a visible character only inside dialogue. */
+export function isDialogueOnlyReference(
+  source: readonly string[],
+  name: string,
+  bindings: readonly CharacterIdentityBinding[],
+  cast: readonly CastCandidate[],
+): boolean {
+  if (bindings.some(binding => castNameKey(binding.canonicalName) === castNameKey(name)
+    || castNameKey(binding.surfaceName) === castNameKey(name))) return false;
+  let found = false;
+  for (const part of source) {
+    for (const line of part.split(/\r\n?|\n/u)) {
+      if (!line.includes(name)) continue;
+      found = true;
+      const speaker = parseSpeakerLabel(line);
+      if (speaker === null || !/[「『]$/u.test(speaker.name_quote)) return false;
+      if (speaker.name === name + 'の声' || (speaker.name === name && /の声$/u.test(name))) continue;
+      if (!cast.some(person => castNameKey(person.name) === castNameKey(speaker.name))) return false;
+      const close = line.indexOf(speaker.name_quote.endsWith('「') ? '」' : '』');
+      if (close < 0 || speaker.name.includes(name) || line.slice(close + 1).includes(name)) return false;
+    }
+  }
+  return found;
+}
+
+/** Literal line-start labels are checked again against episode-wide visibility before save. */
 export function namedScreenplaySpeakers(source: readonly string[]): NamedScreenplaySpeaker[] {
   const result = new Map<string, NamedScreenplaySpeaker>();
   for (const text of source) {
@@ -220,7 +276,8 @@ function literalNameRanges(text: string, name: string): Array<{ start: number; e
 }
 
 export const CHARACTER_AUTOFILL_IDENTITY_RULES = [
-  'Reconcile every required_named_speaker as a source speaker identity, not necessarily as a separate row using that surface spelling. Keep a canonical full name, nicknames and role labels for the same individual together. A literal label proves a speaker exists but does not prove that the label is an additional person. Do not omit a speaker because appearance is sparse, the dialogue contains negation or the speaker later becomes invisible.',
+  'Extract only identities to be depicted somewhere in the whole episode. Check every required_named_speaker as a possible identity, not an automatic cast row. Exclude voice-only sources (including calls, broadcasts, recordings and unseen narrators), sound-source labels, and people only mentioned, addressed or remembered in words. A profile, age, relationship, or quoted turn alone cannot override evidence that they are never shown.',
+  'Keep ordinary in-scene speakers even with sparse description, silent actors, and anyone actually shown at any point, including a depicted flashback, photograph, video or later entrance. A moment off panel or later invisibility does not remove a visible identity. Check aliases across the whole manuscript. Keep a canonical full name, nicknames and role labels for the same individual together.',
   'Read a dialogue block across physical line breaks until its closing quotation or a clear next-speaker boundary. An introduction on a continuation line belongs to the same speaker. Audit explicit identity relations in profiles and prose as well as dialogue, without relying on a list of introduction phrases or name similarity.',
   'Classify the established base appearance, never guess a species from a name, nickname, occupation, magical ability or a temporary transformation. Use character for an ordinary person. A deceased human appearing as a human boy/girl/person remains character for the human appearance editor; ghost/invisibility alone must not turn the person into an animal or monster.',
   'Preserve explicitly authored dragons, animals, robots, elves and other nonhuman identities as nonhuman, including humanoid nonhuman species. Preserve any explicitly described human-shaped silhouette and clothing. Never invent a species or anatomy for an unspecified person.',

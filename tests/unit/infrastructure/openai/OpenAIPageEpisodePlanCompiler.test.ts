@@ -457,7 +457,7 @@ describe('OpenAIPageEpisodePlanCompiler', () => {
       },
       compilerProvider: 'openai',
       compilerModel: 'gpt-5',
-      compilerPromptVersion: 'episode_page_plan_v24',
+      compilerPromptVersion: 'episode_page_plan_v25',
     });
 
     const request = requests[0];
@@ -466,6 +466,7 @@ describe('OpenAIPageEpisodePlanCompiler', () => {
       format: { type: string; name: string; strict: boolean; schema: Record<string, unknown> };
     };
     const systemPrompt = input[0].content[0].text;
+    expect(systemPrompt).toMatch(/unregistered voice-only.{0,150}type=narration.{0,40}entity_id=null/i);
     const userPrompt = input[1].content[0].text;
     for (const policy of [STORY_SOURCE_POLICY,STORY_TEXT_POLICY,STORY_SPEAKER_POLICY,STORY_DIALOGUE_FLOW_POLICY,STORY_PANEL_POLICY]) expect(systemPrompt).toContain(policy);
     // Reading order is only useful to the renderer when the visible blocking agrees with it.

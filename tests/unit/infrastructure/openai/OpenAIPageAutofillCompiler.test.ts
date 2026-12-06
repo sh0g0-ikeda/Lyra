@@ -86,7 +86,7 @@ describe('OpenAIPageAutofillCompiler', () => {
       },
       compilerProvider: 'openai',
       compilerModel: 'gpt-4o-2024-08-06',
-      compilerPromptVersion: 'page_autofill_v13',
+      compilerPromptVersion: 'page_autofill_v14',
     });
 
     const request = requests[0];
@@ -122,6 +122,7 @@ describe('OpenAIPageAutofillCompiler', () => {
     });
     const input = request.input as Array<{ content: Array<{ text: string }> }>;
     const systemPrompt = input[0].content[0].text;
+    expect(systemPrompt).toMatch(/unregistered voice-only.{0,150}type=narration.{0,40}entity_id=null/i);
     const userPrompt = input[1].content[0].text;
     for (const policy of [STORY_SOURCE_POLICY,STORY_TEXT_POLICY,STORY_SPEAKER_POLICY,STORY_DIALOGUE_FLOW_POLICY,STORY_PANEL_POLICY]) expect(systemPrompt).toContain(policy);
     expect(systemPrompt).toContain('for EACH spoken turn, in array order');
