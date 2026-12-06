@@ -426,6 +426,44 @@ describe('PromptBuilder', () => {
     }
   });
 
+  // StoryAI §§5–6: bind each drawn tail to the saved speaker, independently of the reading slot.
+  it('話者と吹き出しの左右が逆でも各発言から本人の位置へ尾を向ける', async () => {
+    const panels = new FakePanelRepository();
+    const entities = new FakeEntityRepository();
+    entities.entities.push(buildEntity({ id: 'b', name: 'Noa' }), buildEntity({ id: 'c', name: 'Sora' }));
+    const panel = panels.panels[0]!;
+    const first = panel.entities[0]!;
+    panel.entities = [{ ...first, position: 'left' }, { ...first, entityId: 'b', position: 'right' }];
+    panel.dialogue = [
+      { entityId: 'entity-1', text: 'Ready?', type: 'whisper', position: 'right' },
+      { entityId: 'b', text: 'Yes!', type: 'shout', position: 'left' },
+      { entityId: 'c', text: 'Start!', type: 'speech', position: 'bottom' },
+    ];
+    const result = await new PromptBuilder(
+      new FakePageRepository(), panels, entities, new FakeCompositionGalleryRepository(),
+    ).buildPagePrompt({ userId: 'user-1', pageId: 'page-1', requestKind: 'initial', generationMode: 'standard' });
+    for (const prompt of [result.draftPrompt, result.compilerBrief]) {
+      expect(prompt).toContain('"Ready?". Single tail tip at Aki (left) only.');
+      expect(prompt).toContain('"Yes!". Single tail tip at Noa (right) only.');
+      expect(prompt).toMatch(/"Start!".{0,110}device.{0,45}frame edge/u);
+      expect(prompt).not.toContain('to Sora (');
+    }
+  });
+
+  it('話者未指定の効果音と心の声には発話の尾を付けない', async () => {
+    const panels = new FakePanelRepository();
+    panels.panels[0]!.dialogue = [
+      { entityId: null, text: 'カタ', type: 'sfx', position: 'right' },
+      { entityId: null, text: '誰だろう', type: 'thought', position: 'left' },
+    ];
+    const result = await new PromptBuilder(
+      new FakePageRepository(), panels, new FakeEntityRepository(), new FakeCompositionGalleryRepository(),
+    ).buildPagePrompt({ userId: 'user-1', pageId: 'page-1', requestKind: 'initial', generationMode: 'standard' });
+    expect(result.draftPrompt).toContain('sfx has no speech tail');
+    expect(result.draftPrompt).toContain('thought has no speech tail');
+    expect(result.draftPrompt).not.toMatch(/Tail:|Single tail tip/u);
+  });
+
   it('keeps off-panel thought identity without adding a visible subject or image reference', async () => {
     const panels=new FakePanelRepository();const entities=new FakeEntityRepository();
     entities.entities.push({...entities.entities[0]!,id:'off-panel',name:'Mio'});
@@ -433,6 +471,7 @@ describe('PromptBuilder', () => {
     const result=await new PromptBuilder(new FakePageRepository(),panels,entities,new FakeCompositionGalleryRepository()).buildPagePrompt({userId:'user-1',pageId:'page-1',requestKind:'initial',generationMode:'standard'});
     expect(result.draftPrompt).toContain('off-panel');
     expect(result.draftPrompt).toContain('thought has no speech tail');
+    expect(result.draftPrompt).not.toMatch(/Tail:|Single tail tip/u);
     expect(result.draftPrompt).toContain('Mio');
     expect(result.inputSnapshot.panels[0]?.entityIds).toEqual(['entity-1']);
     expect(result.inputSnapshot.references).toHaveLength(1);
@@ -1104,7 +1143,7 @@ describe('PromptBuilder', () => {
       'line 1 must stay assigned to Kasane, reference Image 1 (Kasane) exactly as written',
     );
     expect(result.draftPrompt).toContain(
-      'Do not assign this line to any other subject or reference image.',
+      'Single tail tip at Kasane (center) only.',
     );
     expect(result.draftPrompt).toContain(
       'Visual lock for panel 1: subjects=Kasane [Image 1 (Kasane)]',

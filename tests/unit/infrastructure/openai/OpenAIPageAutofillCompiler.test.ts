@@ -86,7 +86,7 @@ describe('OpenAIPageAutofillCompiler', () => {
       },
       compilerProvider: 'openai',
       compilerModel: 'gpt-4o-2024-08-06',
-      compilerPromptVersion: 'page_autofill_v10',
+      compilerPromptVersion: 'page_autofill_v11',
     });
 
     const request = requests[0];
@@ -136,6 +136,9 @@ describe('OpenAIPageAutofillCompiler', () => {
     expect(userPrompt).toMatch(/compare.{0,100}dialogue arrays.{0,100}count.{0,60}speaker/i);
     expect(userPrompt).toMatch(/scripted side in entities and composition_prompt/i);
     expect(userPrompt).toMatch(/balloon side is independent of body position/i);
+    expect(userPrompt).toMatch(/before and after.{0,100}count.{0,80}location/i);
+    expect(userPrompt).toMatch(/acknowledgement by a returning speaker/i);
+    expect(systemPrompt).toMatch(/future state.{0,120}earlier panel/i);
     expect(systemPrompt).toMatch(/whole page at thumbnail size/i);
     expect(systemPrompt).toMatch(/tail tip.{0,120}grille/i);
     expect(systemPrompt).not.toContain('provide at least one short speech or thought line');
