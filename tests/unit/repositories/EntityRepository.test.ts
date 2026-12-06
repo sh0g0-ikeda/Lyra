@@ -31,6 +31,29 @@ class QueryCapturingClient implements DatabaseClient, TransactionRunner {
 }
 
 describe('PostgresEntityRepository', () => {
+  it.each([1, 3])('最新の確定画像を削除した場合に古い画像が%d枚残っても参照に昇格させない', async (remaining) => {
+    const client = new QueryCapturingClient();
+    const initial = row();
+    initial.reference_images = [...initial.reference_images as Record<string, unknown>[], ...Array.from({ length: remaining }, (_, index) => ({
+      ref_id: `old-${index}`, cdn_url: `https://cdn.lyra.test/old-${index}.png`, s3_key: `saved/user-1/entities/entity-1/old-${index}.png`, source: 'generated', created_at: '2026-01-01T00:00:00.000Z',
+    }))];
+    client.rows = [initial];
+    await new PostgresEntityRepository(client).deleteReferenceImage({ entityId: 'entity-1', userId: 'user-1', refId: 'ref-1' });
+    expect(client.valuesList[1]?.[3]).toBeNull();
+    expect(client.valuesList[1]?.[4]).toBe('partial');
+    expect(client.valuesList[2]?.[2]).toBe('draft');
+    expect(JSON.parse(String(client.valuesList[1]?.[2]))).toHaveLength(remaining);
+  });
+
+  it('古い画像を削除した場合に最新の確定を維持する', async () => {
+    const client = new QueryCapturingClient();
+    const initial = row();
+    initial.reference_images = [...initial.reference_images as Record<string, unknown>[], { ref_id: 'old', cdn_url: 'https://cdn.lyra.test/old.png', s3_key: 'saved/user-1/entities/entity-1/old.png', source: 'generated', created_at: '2026-01-01T00:00:00.000Z' }];
+    client.rows = [initial];
+    await new PostgresEntityRepository(client).deleteReferenceImage({ entityId: 'entity-1', userId: 'user-1', refId: 'old' });
+    expect(client.valuesList[1]?.[3]).toBe('ref-1');
+    expect(client.valuesList[2]?.[2]).toBe('ready');
+  });
   it('create は prompt_supplement を保存する', async () => {
     const client = new QueryCapturingClient();
     const repository = new PostgresEntityRepository(client);

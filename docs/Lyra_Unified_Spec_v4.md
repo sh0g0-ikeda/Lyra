@@ -415,6 +415,12 @@ Generation and regeneration both create a new result from the current saved inpu
 A previous generated page image is not an implicit image reference. Confirmed entity
 reference images are explicit subject-consistency inputs.
 
+Deleting the current confirmed primary clears the active primary and returns the
+character to draft. Historical gallery images remain for explicit provenance but
+are never silently promoted. A new confirmation explicitly selects the next
+primary. Clients must not fall back to gallery order when a primary is missing.
+The API shape and existing authorization contracts remain unchanged.
+
 Page image prompts preserve the registered character, nonhuman, or object type.
 Objects use reference silhouettes, proportions, component counts and connections;
 human anatomy or expression instructions must not be applied to them. Holder,

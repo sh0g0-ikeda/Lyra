@@ -853,12 +853,14 @@ export class PostgresEntityRepository
       const nextImages = parseReferenceImages(currentRow.reference_images).filter(
         (image) => image.refId !== input.refId,
       );
-      const primaryRefId = currentRow.primary_ref_id === input.refId
-        ? (nextImages[0]?.refId ?? null)
-        : nextImages.some((image) => image.refId === currentRow.primary_ref_id)
-          ? currentRow.primary_ref_id
-          : (nextImages[0]?.refId ?? null);
-      const referenceSetStatus = deriveReferenceSetStatus(nextImages.length);
+      // Deleting the latest confirmation must never revive an older appearance.
+      // Gallery history remains available for explicit state provenance.
+      const primaryRefId = nextImages.some((image) => image.refId === currentRow.primary_ref_id)
+        ? currentRow.primary_ref_id
+        : null;
+      const referenceSetStatus = primaryRefId === null && nextImages.length > 0
+        ? 'partial'
+        : deriveReferenceSetStatus(nextImages.length);
 
       const updatedReferenceSet = await transactionClient.query<EntityReferenceSetRow>(
         `
@@ -927,7 +929,7 @@ export class PostgresEntityRepository
             ))
           )
         `,
-        [input.entityId, input.userId, nextImages.length === 0 ? 'draft' : 'ready', input.organizationId ?? null],
+        [input.entityId, input.userId, primaryRefId === null ? 'draft' : 'ready', input.organizationId ?? null],
       );
 
       const updatedRow = updatedReferenceSet.rows[0];
