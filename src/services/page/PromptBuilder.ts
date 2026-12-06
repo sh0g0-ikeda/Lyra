@@ -605,7 +605,7 @@ function buildDialogueLock(
     return `line ${ordinal} must stay assigned to ${speaker} exactly as written: "${dialogue.text}". Do not assign this line to any other subject or reference image.${voiceRule}${visibilityRule}`;
   });
 
-  return `Dialogue lock for panel ${panel.order}: ${lines.join('; ')}. Do not omit, paraphrase, merge, split, or reassign these lines.`;
+  return `Dialogue lock for panel ${panel.order}: ${lines.join('; ')}. Required entries: ${lines.length}. Each once, verbatim; no merges, splits or swaps.`;
 }
 
 function buildVisualLock(

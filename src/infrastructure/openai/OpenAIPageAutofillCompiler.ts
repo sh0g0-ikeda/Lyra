@@ -118,7 +118,8 @@ function buildSystemPrompt(language: CompilePageAutofillInput['language']): stri
     STORY_SOURCE_POLICY,
     'Return JSON only matching the output contract. Keep the exact page number, panel count, and panel orders.',
     'Treat the episode draft as the page content source, scenes as available concrete context, and chapter data as consistency constraints. Do not invent missing story facts.',
-    'Decide the page’s entry, progression, and exit, then allocate information to panels before writing any final dialogue. Respect already planned page purpose and adjacent story context.',
+    'First silently list the authored turns belonging to this page by beat, speaker and exact text. Include short replies, interruptions and deliberately repeated words. Count adjacent turns separately, but do not count the same event twice from overlapping summaries. Quoted names and titles alone are not speech.',
+    'Allocate these turns before optional text. Brevity applies to invented wording only. Fit overflow into available panels of the same beat within the entry limit; preserve page boundaries, explicit silence and the saved lettering mode.',
     STORY_TEXT_POLICY,
     STORY_SPEAKER_POLICY,
     STORY_DIALOGUE_FLOW_POLICY,
@@ -127,7 +128,7 @@ function buildSystemPrompt(language: CompilePageAutofillInput['language']): stri
     'Choose only the actually visible registered subjects; named off-panel voices remain dialogue speakers, not visible entity assignments. A panel centered on a visible registered character must identify that entity.',
     'Preserve natural questions and replies and the speakers’ knowledge and voice. Emotion and facing characters are not automatic requirements to add text.',
     'Prefer composition source custom unless the brief explicitly supplies an appropriate gallery ID.',
-    'Copy each authored line verbatim, including punctuation, into dialogue only. For a free two-shot of a question and reply, the first character has entities[].position=right and the second has position=left. Example staging: first voice at screen right, upper-right space above that face; reply at screen left, lower space beside that face. Substitute the actual speakers. Check that the entity positions, dialogue positions and composition_prompt all describe this same picture. Adapt the paths for fixed seats or off-panel voices. In overlay mode reserve blank space; with display disabled describe only the visual action.',
+    'Copy each authored line verbatim, including punctuation, into dialogue only. Cast list order never determines screen position. In a fixed two-shot, read the source as a map: 左にX means X has entities[].position=left, 右にY means Y has entities[].position=right. Keep that map when Y speaks first or X replies. Describe tail destinations by name without quoting the lines again.',
     'If the opening detail is visible to the camera but hidden from the character, start composition_prompt with the detail itself: its visible face, size and position in the frame. Then place the unaware character on the far side of the obstruction. Say whose view is blocked wherever this is relevant, including situation_text. Check that an illustrator following the composition alone would draw the detail in plain view.',
     `Write editable free-text values in natural ${outputLanguage}, using the source names for people and objects. Keep the staging short and drawable.`,
   ].join(' ');
@@ -138,6 +139,9 @@ function buildUserPrompt(compilerBrief: string): string {
     'Page autofill brief:',
     compilerBrief,
     '',
+    'Keep the JSON compact. Prioritize complete dialogue and visible cast. Use short phrases for visuals, built-in actions and expressions where accurate, and null for redundant optional notes. Never save space by dropping turns or required actors.',
+    'Lock each visible person to the scripted side in entities and composition_prompt. Balloon side is independent of body position. For drawn speech, use one short cue per line in order (side/height → speaker or device). In a discovery beat, describe the completed result first, including its position and what makes it different. Keep it clear but lower in contrast than the opening.',
+    'Before returning, compare the ordered dialogue arrays with the authored turns for this page. Check count, speaker, exact wording, punctuation and order. Restore missing turns in their own beats. Visual descriptions do not count as dialogue.',
     'Return the final JSON now.',
   ].join('\n');
 }

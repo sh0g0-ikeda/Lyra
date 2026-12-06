@@ -948,6 +948,26 @@ describe('PageService', () => {
     expect(pageRepository.autofillContext?.panels[0]?.panelSize).toBe('standard');
   });
 
+  // StoryAI §§5–6: protect authored turns in the existing prompt, before any panel updates.
+  it('脚本に短い応答と無言の場面がある場合に空の既存コマを台詞数の指定と扱わない', async () => {
+    const pageRepository = new FakePageRepository();
+    const compiler = new FakePageAutofillCompiler();
+    const introduction = '灯「行く？」海「うん」灯「うん」。その後は無言。';
+    pageRepository.autofillContext = { ...pageRepository.autofillContext!, introduction };
+    const service = new PageService(
+      pageRepository, new FakePanelRepository(), new FakePanelEntityAssignmentService(), compiler,
+    );
+
+    await service.autofillFromScenes('user-1', 'page-1', 'ja');
+
+    const brief = compiler.lastInput?.compilerBrief ?? '';
+    expect(brief).toContain(introduction);
+    expect(brief.indexOf('\n[PAGE]\n')).toBeGreaterThan(brief.indexOf('[CURRENT PANELS]'));
+    expect(brief).toMatch(/dialogue_count.{0,100}not a target/i);
+    expect(brief).toMatch(/one dialogue entry per authored turn/i);
+    expect(brief).toMatch(/silent beats.{0,60}\[\]/i);
+  });
+
   it('scene autofill compiler brief compacts long story context', async () => {
     const pageRepository = new FakePageRepository();
     const panelRepository = new FakePanelRepository();
