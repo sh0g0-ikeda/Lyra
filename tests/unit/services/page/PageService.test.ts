@@ -2013,6 +2013,157 @@ describe('PageService', () => {
     expect(assignmentService.updates).toHaveLength(0);
   });
 
+  // Spec §6: repair only page-reference mismatches once against the saved
+  // manifest. Never guess ownership or persist a partially validated plan.
+  it.each(['missing', 'duplicate', 'foreign', 'number', 'crossed'] as const)(
+    'ページ対応が%sの場合は正しい対応表で一度修復してから保存する', async reason => {
+      const pageRepository = new FakePageRepository();
+      pageRepository.episodePlanningContext = buildMultiPageEpisodePlanningContext(5);
+      const panelRepository = new FakePanelRepository();
+      const beat = new FakeEpisodeBeatPlanCompiler();
+      const detail = new ChunkAwareEpisodePagePlanCompiler();
+      const audit = new FakeEpisodePlanAuditCompiler();
+      const compiler: EpisodeBeatPlanCompilerPort = {
+        compileBeatPlan: async input => {
+          const result = await beat.compileBeatPlan(input);
+          if (beat.inputs.length !== 1) return result;
+          const pages = structuredClone(result.plan.pages);
+          if (reason === 'missing') pages.pop();
+          if (reason === 'duplicate') pages[1] = { ...pages[1]!, pageId: pages[0]!.pageId, pageNumber: pages[0]!.pageNumber };
+          if (reason === 'foreign') pages[0]!.pageId = 'foreign-page';
+          if (reason === 'number') pages[0]!.pageNumber = 99;
+          if (reason === 'crossed') [pages[0]!.pageNumber, pages[1]!.pageNumber] = [pages[1]!.pageNumber, pages[0]!.pageNumber];
+          return { ...result, plan: { pages } };
+        },
+      };
+      const service = new PageService(pageRepository, panelRepository,
+        new FakePanelEntityAssignmentService(), new FakePageAutofillCompiler(),
+        detail, undefined, compiler, audit, true);
+      const result = await service.autofillEpisodeFromStory('user-1', 'episode-1', 'ja');
+      expect(result.compilerUsed).toBe(true);
+      expect(beat.inputs).toHaveLength(2);
+      expect(beat.inputs[1]!.compilerBrief).toContain('[PAGE COVERAGE CORRECTION');
+      for (let n = 1; n <= 5; n += 1) {
+        expect(beat.inputs[1]!.compilerBrief).toContain('page_number=' + n + ' | page_id=page-' + n);
+      }
+      expect(beat.outlineInputs).toHaveLength(0);
+      expect(audit.inputs).toHaveLength(1);
+      expect(panelRepository.updatedPanels).toHaveLength(5);
+    },
+  );
+
+  it('ページ対応の修復後も欠落する場合は二度で停止し詳細生成と保存を行わない', async () => {
+    const pageRepository = new FakePageRepository();
+    pageRepository.episodePlanningContext = buildMultiPageEpisodePlanningContext(3);
+    const panelRepository = new FakePanelRepository();
+    const beat = new FakeEpisodeBeatPlanCompiler();
+    const detail = new ChunkAwareEpisodePagePlanCompiler();
+    const audit = new FakeEpisodePlanAuditCompiler();
+    const compiler: EpisodeBeatPlanCompilerPort = { compileBeatPlan: async input => {
+      const result = await beat.compileBeatPlan(input);
+      return { ...result, plan: { pages: result.plan.pages.slice(1) } };
+    } };
+    const service = new PageService(pageRepository, panelRepository,
+      new FakePanelEntityAssignmentService(), new FakePageAutofillCompiler(),
+      detail, undefined, compiler, audit, true);
+    const result = await service.autofillEpisodeFromStory('user-1', 'episode-1', 'ja');
+    expect(result.compilerUsed).toBe(false);
+    expect(beat.inputs).toHaveLength(2);
+    expect(detail.inputs).toHaveLength(0);
+    expect(audit.inputs).toHaveLength(0);
+    expect(panelRepository.updatedPanels).toHaveLength(0);
+  });
+
+  it.each(['outline', 'segment'] as const)(
+    '容量分割の%sでページが欠落しても対象範囲だけ一度修復する', async scope => {
+      const pageRepository = new FakePageRepository();
+      pageRepository.episodePlanningContext = buildMultiPageEpisodePlanningContext(10);
+      const panelRepository = new FakePanelRepository();
+      const beat = new FakeEpisodeBeatPlanCompiler();
+      beat.outputLimitAbovePageCount = 4;
+      let damaged = false;
+      let expected: Array<{ pageId: string; pageNumber: number }> = [];
+      const compiler = {
+        compileBeatPlan: async (input: CompileEpisodeBeatPlanInput) => {
+          const result = await beat.compileBeatPlan(input);
+          if (scope !== 'segment' || damaged) return result;
+          damaged = true;
+          expected = result.plan.pages.map(({ pageId, pageNumber }) => ({ pageId, pageNumber }));
+          return { ...result, plan: { pages: result.plan.pages.slice(1) } };
+        },
+        compileOutline: async (input: CompileEpisodeBeatPlanOutlineInput) => {
+          const result = await beat.compileOutline(input);
+          if (scope !== 'outline' || damaged) return result;
+          damaged = true;
+          expected = result.outline.pages.map(({ pageId, pageNumber }) => ({ pageId, pageNumber }));
+          return { ...result, outline: { pages: result.outline.pages.slice(1) } };
+        },
+      };
+      const service = new PageService(pageRepository, panelRepository,
+        new FakePanelEntityAssignmentService(), new FakePageAutofillCompiler(),
+        new ChunkAwareEpisodePagePlanCompiler(), undefined, compiler,
+        new FakeEpisodePlanAuditCompiler(), true);
+      const result = await service.autofillEpisodeFromStory('user-1', 'episode-1', 'ja');
+      expect(result.compilerUsed).toBe(true);
+      const repairs = [...beat.inputs, ...beat.outlineInputs]
+        .filter(input => input.compilerBrief.includes('[PAGE COVERAGE CORRECTION'));
+      expect(repairs).toHaveLength(1);
+      const correction = repairs[0]!.compilerBrief.split('[PAGE COVERAGE CORRECTION')[1]!;
+      const manifest = [...correction.matchAll(/page_number=(\d+) \| page_id=(\S+)/gu)]
+        .map(match => ({ pageId: match[2]!, pageNumber: Number(match[1]) }));
+      expect(manifest).toEqual(expected);
+      expect(panelRepository.updatedPanels).toHaveLength(10);
+    },
+  );
+
+  it('ページ対応が正しくても同じ物語の重複は再試行せず保存しない', async () => {
+    const repository = new FakePageRepository();
+    repository.episodePlanningContext = buildMultiPageEpisodePlanningContext(3);
+    const panels = new FakePanelRepository();
+    const beat = new FakeEpisodeBeatPlanCompiler();
+    const compiler = { compileBeatPlan: async (input: CompileEpisodeBeatPlanInput) => {
+      const result = await beat.compileBeatPlan(input);
+      return { ...result, plan: { pages: result.plan.pages.map(page => ({
+        ...page, storyBeats: ['The same long story event is repeated on every separate page.'],
+      })) } };
+    } };
+    const service = new PageService(repository, panels,
+      new FakePanelEntityAssignmentService(), new FakePageAutofillCompiler(),
+      new ChunkAwareEpisodePagePlanCompiler(), undefined, compiler,
+      new FakeEpisodePlanAuditCompiler(), true);
+    expect((await service.autofillEpisodeFromStory('user-1', 'episode-1', 'ja')).compilerUsed).toBe(false);
+    expect(beat.inputs).toHaveLength(1);
+    expect(panels.updatedPanels).toHaveLength(0);
+  });
+
+  it('ページ対応の修復前にキャンセルされた場合は二回目のAI呼び出しと保存を行わない', async () => {
+    const context = buildMultiPageEpisodePlanningContext(3);
+    const repository = new FakePageRepository();
+    repository.episodePlanningContext = context;
+    const panels = new FakePanelRepository();
+    const assignments = new FakePanelEntityAssignmentService();
+    const persistence = new FakeEpisodePlanPersistence(context, {
+      pageRepository: repository, panelRepository: panels, panelEntityAssignmentService: assignments,
+    });
+    const beat = new FakeEpisodeBeatPlanCompiler();
+    const compiler = { compileBeatPlan: async (input: CompileEpisodeBeatPlanInput) => {
+      const result = await beat.compileBeatPlan(input);
+      return { ...result, plan: { pages: result.plan.pages.slice(1) } };
+    } };
+    const service = new PageService(repository, panels, assignments, new FakePageAutofillCompiler(),
+      new ChunkAwareEpisodePagePlanCompiler(), undefined, compiler,
+      new FakeEpisodePlanAuditCompiler(), true, {}, persistence);
+    const cancelled = new Error('Synthetic cancellation before coverage repair');
+    await expect(service.autofillEpisodeFromStory('user-1', 'episode-1', 'ja', undefined, null, {
+      jobId: 'job-1',
+      checkpoint: async () => { if (beat.inputs.length === 1) throw cancelled; },
+      beginCommit: async () => { throw new Error('Must not commit'); },
+    })).rejects.toBe(cancelled);
+    expect(beat.inputs).toHaveLength(1);
+    expect(persistence.calls).toHaveLength(0);
+    expect(panels.updatedPanels).toHaveLength(0);
+  });
+
   it('continuity v3 は全話台帳を一度作り、後続 chunk に既出ページを渡す', async () => {
     const pageRepository = new FakePageRepository();
     pageRepository.episodePlanningContext = buildMultiPageEpisodePlanningContext(7);

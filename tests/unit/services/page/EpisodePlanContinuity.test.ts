@@ -14,10 +14,15 @@ import {
   buildEpisodePlanAuditCoverageCatalog,
   buildEpisodePlanSourceReviewForContext,
   detectDeterministicContinuityIssues,
+  EpisodeBeatPlanCoverageError,
   hasCompletePageSourceMapping,
   validateEpisodeBeatPlanCoverage,
+  validateEpisodeBeatPlanOutlineCoverage,
 } from '../../../../src/services/page/EpisodePlanContinuity.js';
-import type { EpisodeBeatPlan } from '../../../../src/services/page/EpisodeBeatPlanCompiler.js';
+import type {
+  EpisodeBeatPlan,
+  EpisodeBeatPlanOutline,
+} from '../../../../src/services/page/EpisodeBeatPlanCompiler.js';
 import { buildEpisodeAuditCapacityFixture } from '../../../fixtures/episodeAuditCapacity.js';
 
 const PAGE_COUNT = 32;
@@ -988,6 +993,102 @@ describe('EpisodePlanContinuity', () => {
     );
   });
 
+  it.each([
+    [
+      'missing_page',
+      (plan: EpisodeBeatPlan): void => { plan.pages = plan.pages.slice(0, 2); },
+    ],
+    [
+      'duplicate_page',
+      (plan: EpisodeBeatPlan): void => { plan.pages = [plan.pages[0]!, plan.pages[0]!, plan.pages[2]!]; },
+    ],
+    [
+      'foreign_page',
+      (plan: EpisodeBeatPlan): void => { plan.pages[1] = { ...plan.pages[1]!, pageId: pageId(99) }; },
+    ],
+    [
+      'page_number_mismatch',
+      (plan: EpisodeBeatPlan): void => { plan.pages[1] = { ...plan.pages[1]!, pageNumber: 99 }; },
+    ],
+  ] as const)('beat planのページcoverage違反を専用エラーの%sとして分類する', (reason, mutate) => {
+    const context = buildContext();
+    context.pages = context.pages.slice(0, 3);
+    const plan = buildBeatPlan();
+    plan.pages = plan.pages.slice(0, 3);
+    mutate(plan);
+
+    const error = captureError(() => validateEpisodeBeatPlanCoverage(context, plan));
+
+    expect(error).toBeInstanceOf(EpisodeBeatPlanCoverageError);
+    expect((error as EpisodeBeatPlanCoverageError).reason).toBe(reason);
+    expect(error.message).toBe(
+      'Episode beat plan must assign every existing page exactly once with its current page number',
+    );
+  });
+
+  it('有効なID同士でもページ番号を交差させたbeat planを番号不一致として拒否する', () => {
+    const context = buildContext();
+    context.pages = context.pages.slice(0, 2);
+    const plan = buildBeatPlan();
+    plan.pages = plan.pages.slice(0, 2);
+    plan.pages = [
+      { ...plan.pages[0]!, pageNumber: 2 },
+      { ...plan.pages[1]!, pageNumber: 1 },
+    ];
+
+    const error = captureError(() => validateEpisodeBeatPlanCoverage(context, plan));
+
+    expect(error).toBeInstanceOf(EpisodeBeatPlanCoverageError);
+    expect((error as EpisodeBeatPlanCoverageError).reason).toBe('page_number_mismatch');
+  });
+
+  it('既存ページのIDと番号が正しければbeat planの配列順は問わない', () => {
+    const context = buildContext();
+    context.pages = context.pages.slice(0, 3);
+    const plan = buildBeatPlan();
+    plan.pages = plan.pages.slice(0, 3).reverse();
+
+    expect(() => validateEpisodeBeatPlanCoverage(context, plan)).not.toThrow();
+  });
+
+  it('重複story beatはページcoverage専用エラーとして扱わない', () => {
+    const context = buildContext();
+    context.pages = context.pages.slice(0, 1);
+    const plan = buildBeatPlan();
+    plan.pages = plan.pages.slice(0, 1);
+    plan.pages[0]!.storyBeats = [
+      '主人公が閉ざされた扉を初めて発見する。',
+      '主人公が閉ざされた扉を初めて発見する。',
+    ];
+
+    const error = captureError(() => validateEpisodeBeatPlanCoverage(context, plan));
+
+    expect(error).not.toBeInstanceOf(EpisodeBeatPlanCoverageError);
+    expect(error.message).toContain('duplicate story beat');
+  });
+
+  it('outlineのページcoverage違反も既存メッセージを保った専用エラーにする', () => {
+    const context = buildContext();
+    context.pages = context.pages.slice(0, 2);
+    const outline: EpisodeBeatPlanOutline = {
+      pages: context.pages.map((page) => ({
+        pageId: page.pageId,
+        pageNumber: page.pageNumber,
+        storyAnchor: `Page ${page.pageNumber}`,
+        reservedTransition: `Next ${page.pageNumber}`,
+      })),
+    };
+    outline.pages[1] = { ...outline.pages[1]!, pageNumber: 99 };
+
+    const error = captureError(() => validateEpisodeBeatPlanOutlineCoverage(context, outline));
+
+    expect(error).toBeInstanceOf(EpisodeBeatPlanCoverageError);
+    expect((error as EpisodeBeatPlanCoverageError).reason).toBe('page_number_mismatch');
+    expect(error.message).toBe(
+      'Episode beat plan outline must assign every existing page exactly once with its current page number',
+    );
+  });
+
   it('最大構成でも監査 brief を上限内に収めつつ全ページを残す', () => {
     const context = buildContext();
     const plan = buildBeatPlan();
@@ -1562,6 +1663,18 @@ function buildVerboseSuggestion(): EpisodePagePlanSuggestion {
 
 function pageId(pageNumber: number): string {
   return `00000000-0000-4000-8000-${String(pageNumber).padStart(12, '0')}`;
+}
+
+function captureError(run: () => void): Error {
+  try {
+    run();
+  } catch (error) {
+    if (error instanceof Error) {
+      return error;
+    }
+    throw error;
+  }
+  throw new Error('Expected operation to throw');
 }
 
 function briefContainsPage(brief: string, pageNumber: number): boolean {

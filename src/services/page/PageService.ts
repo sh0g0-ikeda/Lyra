@@ -1,4 +1,5 @@
 import { describeSavedFrameCapacity } from './EpisodePlanContinuity.js';
+import { EPISODE_BEAT_PLAN_COVERAGE_MAX_ATTEMPTS } from '../../domain/constants/generation.js';
 import { normalizeAutofillDialogueReadingOrder } from '../../domain/policies/autofillDialogueReadingOrder.js';
 ﻿import {
   ConfigurationError,
@@ -128,6 +129,7 @@ import {
   fingerprintEpisodePlanningContext,
   mergeEpisodePlanAuditIssues,
   validateEpisodeBeatPlanCoverage,
+  EpisodeBeatPlanCoverageError,
   validateEpisodeBeatPlanOutlineCoverage,
 } from './EpisodePlanContinuity.js';
 
@@ -1061,7 +1063,7 @@ export class PageService implements PageServicePort {
         );
     const sourceOwnedPageContext = compiledSourceRequirements !== null;
     const compiledBeatPlan = compiledSourceRequirements === null
-      ? await this.compileEpisodeBeatPlanWithCapacity(context, language, progressReporter)
+      ? await this.compileEpisodeBeatPlanWithCapacity(context, language, progressReporter, executionControl)
       : {
           plan: buildAuditCompatibilityPlanFromSourceRequirements(
             context.pages.map((page) => ({ pageId: page.pageId, pageNumber: page.pageNumber })),
@@ -1359,15 +1361,57 @@ export class PageService implements PageServicePort {
     };
   }
 
+  private async compileWithPageCoverageRepair<T>(input: {
+    context: EpisodePagePlanContext;
+    compilerBrief: string;
+    compile: (brief: string) => Promise<T>;
+    validate: (compiled: T) => void;
+    scope: 'global' | 'outline' | 'segment';
+    executionControl?: EpisodePagePlanExecutionControl;
+  }): Promise<T> {
+    let correction = '';
+    for (let attempt = 1; attempt <= EPISODE_BEAT_PLAN_COVERAGE_MAX_ATTEMPTS; attempt += 1) {
+      // Provider/transport/capacity errors retain their existing retry policy.
+      const compiled = await input.compile(input.compilerBrief + correction);
+      try {
+        input.validate(compiled);
+        return compiled;
+      } catch (error) {
+        if (!(error instanceof EpisodeBeatPlanCoverageError)
+          || attempt === EPISODE_BEAT_PLAN_COVERAGE_MAX_ATTEMPTS) throw error;
+        await input.executionControl?.checkpoint();
+        console.warn('episode_beat_plan_page_coverage_repair', {
+          episodeId: input.context.episodeId, scope: input.scope,
+          reason: error.reason, attempt, pageCount: input.context.pages.length,
+        });
+        correction = [
+          '', '[PAGE COVERAGE CORRECTION - SERVER DATA]',
+          'The previous output failed page-reference validation: ' + error.reason + '.',
+          'Return the complete plan for exactly these saved page ID and number pairs, each once:',
+          ...[...input.context.pages].sort((a, b) => a.pageNumber - b.pageNumber)
+            .map(page => 'page_number=' + page.pageNumber + ' | page_id=' + page.pageId),
+          'Use the unchanged original manuscript. Do not invent, renumber, omit or repeat pages.',
+          'For a segment, only these target pages belong in the output; other pages remain context.',
+          'Preserve the existing output schema. Never infer ownership from array position.',
+          '[END PAGE COVERAGE CORRECTION]',
+        ].join('\n');
+      }
+    }
+    throw new ConfigurationError('Episode beat plan coverage repair did not complete');
+  }
+
   private async compileEpisodeBeatPlanWithCapacity(
     context: EpisodePagePlanContext,
     language: AppLanguage,
     progressReporter: EpisodePagePlanProgressReporter | undefined,
+    executionControl?: EpisodePagePlanExecutionControl,
   ): Promise<CompiledEpisodeBeatPlan> {
     try {
-      return await this.episodeBeatPlanCompiler!.compileBeatPlan({
+      return await this.compileWithPageCoverageRepair({
+        context, scope: 'global', executionControl,
         compilerBrief: [buildEpisodeBeatPlanCompilerBrief(context, language), manuscriptPlanPrompt(context.manuscriptPlan)].filter(Boolean).join('\n\n'),
-        language,
+        compile: compilerBrief => this.episodeBeatPlanCompiler!.compileBeatPlan({ compilerBrief, language }),
+        validate: compiled => validateEpisodeBeatPlanCoverage(context, compiled.plan),
       });
     } catch (error) {
       if (!(error instanceof EpisodeBeatPlanOutputLimitError) || context.pages.length <= 1) {
@@ -1387,6 +1431,7 @@ export class PageService implements PageServicePort {
           ? capacityPacks
           : splitEpisodeBeatPlanPages(context.pages),
         progressReporter,
+        executionControl,
       );
     }
   }
@@ -1396,6 +1441,7 @@ export class PageService implements PageServicePort {
     language: AppLanguage,
     initialPacks: EpisodePagePlanContext['pages'][],
     progressReporter: EpisodePagePlanProgressReporter | undefined,
+    executionControl?: EpisodePagePlanExecutionControl,
   ): Promise<CompiledEpisodeBeatPlan> {
     const outlineCompiler = this.episodeBeatPlanCompiler?.compileOutline;
     if (outlineCompiler === undefined) {
@@ -1408,9 +1454,11 @@ export class PageService implements PageServicePort {
       currentChunk: null,
       totalChunks: initialPacks.length,
     });
-    const compiledOutline = await outlineCompiler.call(this.episodeBeatPlanCompiler, {
+    const compiledOutline = await this.compileWithPageCoverageRepair({
+      context, scope: 'outline', executionControl,
       compilerBrief: [buildEpisodeBeatPlanOutlineCompilerBrief(context, language), manuscriptPlanPrompt(context.manuscriptPlan)].filter(Boolean).join('\n\n'),
-      language,
+      compile: compilerBrief => outlineCompiler.call(this.episodeBeatPlanCompiler, { compilerBrief, language }),
+      validate: compiled => validateEpisodeBeatPlanOutlineCoverage(context, compiled.outline),
     });
     validateEpisodeBeatPlanOutlineCoverage(context, compiledOutline.outline);
 
@@ -1432,6 +1480,7 @@ export class PageService implements PageServicePort {
         progressReporter,
         currentChunk: packIndex + 1,
         totalChunks: initialPacks.length,
+        executionControl,
       });
       compiledPacks.push(...compiledSegments);
       completedPages = compiledPacks.flatMap((compiled) => compiled.plan.pages);
@@ -1449,6 +1498,7 @@ export class PageService implements PageServicePort {
     progressReporter: EpisodePagePlanProgressReporter | undefined;
     currentChunk: number | null;
     totalChunks: number | null;
+    executionControl?: EpisodePagePlanExecutionControl;
   }): Promise<CompiledEpisodeBeatPlan[]> {
     await reportEpisodePlanProgress(input.progressReporter, {
       stage: 'planning_episode',
@@ -1458,7 +1508,9 @@ export class PageService implements PageServicePort {
     });
 
     try {
-      const compiled = await this.episodeBeatPlanCompiler!.compileBeatPlan({
+      const segmentContext = buildEpisodePlanChunkContext(input.context, input.pages);
+      const compiled = await this.compileWithPageCoverageRepair({
+        context: segmentContext, scope: 'segment', executionControl: input.executionControl,
         compilerBrief: [buildEpisodeBeatPlanSegmentCompilerBrief({
           context: input.context,
           language: input.language,
@@ -1466,7 +1518,8 @@ export class PageService implements PageServicePort {
           targetPages: input.pages,
           completedPages: input.completedPages,
         }), manuscriptPlanPrompt(input.context.manuscriptPlan)].filter(Boolean).join('\n\n'),
-        language: input.language,
+        compile: compilerBrief => this.episodeBeatPlanCompiler!.compileBeatPlan({ compilerBrief, language: input.language }),
+        validate: result => validateEpisodeBeatPlanCoverage(segmentContext, result.plan),
       });
       validateEpisodeBeatPlanCoverage(
         buildEpisodePlanChunkContext(input.context, input.pages),

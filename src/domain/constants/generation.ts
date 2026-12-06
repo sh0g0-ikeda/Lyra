@@ -116,6 +116,7 @@ export const EPISODE_PLAN_SOURCE_REVIEW_RESPONSE_MAX_CHARS = 16_000;
 
 export const EPISODE_BEAT_PLAN_COMPILER_OPENAI_MODEL = 'gpt-5';
 export const EPISODE_BEAT_PLAN_COMPILER_MAX_TOKENS = 32_000;
+export const EPISODE_BEAT_PLAN_COVERAGE_MAX_ATTEMPTS = 2;
 export const EPISODE_BEAT_PLAN_COMPILER_VERSION = 'episode_beat_plan_v11';
 export const EPISODE_BEAT_PLAN_OUTLINE_COMPILER_VERSION = 'episode_beat_outline_v6';
 // Source extraction is partitioned before a paid call. A multi-page request must

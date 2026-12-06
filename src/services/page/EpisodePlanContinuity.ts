@@ -47,6 +47,29 @@ const STORY_BEAT_DUPLICATE_MIN_NORMALIZED_CHARS = 8;
 const DIALOGUE_DUPLICATE_MIN_NORMALIZED_CHARS = 6;
 const VISUAL_DUPLICATE_MIN_NORMALIZED_CHARS = 12;
 const AUDIT_STALE_PEER_MIN_CHARS = 4;
+const EPISODE_BEAT_PLAN_COVERAGE_MESSAGE =
+  'Episode beat plan must assign every existing page exactly once with its current page number';
+const EPISODE_BEAT_PLAN_OUTLINE_COVERAGE_MESSAGE =
+  'Episode beat plan outline must assign every existing page exactly once with its current page number';
+
+export type EpisodeBeatPlanCoverageErrorReason =
+  | 'missing_page'
+  | 'duplicate_page'
+  | 'foreign_page'
+  | 'page_number_mismatch';
+
+/**
+ * Identifies provider output that is structurally valid but cannot be bound
+ * one-to-one to the server-owned episode page identities.
+ */
+export class EpisodeBeatPlanCoverageError extends ConfigurationError {
+  public constructor(
+    public readonly reason: EpisodeBeatPlanCoverageErrorReason,
+    outline = false,
+  ) {
+    super(outline ? EPISODE_BEAT_PLAN_OUTLINE_COVERAGE_MESSAGE : EPISODE_BEAT_PLAN_COVERAGE_MESSAGE);
+  }
+}
 
 export function buildEpisodePlanAuditVisualSnapshot(
   suggestion: EpisodePagePlanSuggestion,
@@ -453,18 +476,20 @@ export function validateEpisodeBeatPlanCoverage(
 
   for (const page of plan.pages) {
     const expectedPageNumber = expected.get(page.pageId);
-    if (expectedPageNumber === undefined || expectedPageNumber !== page.pageNumber || seen.has(page.pageId)) {
-      throw new ConfigurationError(
-        'Episode beat plan must assign every existing page exactly once with its current page number',
-      );
+    if (expectedPageNumber === undefined) {
+      throw new EpisodeBeatPlanCoverageError('foreign_page');
+    }
+    if (expectedPageNumber !== page.pageNumber) {
+      throw new EpisodeBeatPlanCoverageError('page_number_mismatch');
+    }
+    if (seen.has(page.pageId)) {
+      throw new EpisodeBeatPlanCoverageError('duplicate_page');
     }
     seen.add(page.pageId);
   }
 
   if (seen.size !== expected.size) {
-    throw new ConfigurationError(
-      'Episode beat plan must assign every existing page exactly once with its current page number',
-    );
+    throw new EpisodeBeatPlanCoverageError('missing_page');
   }
 
   const storyBeatOwners = new Map<string, string>();
@@ -496,18 +521,20 @@ export function validateEpisodeBeatPlanOutlineCoverage(
 
   for (const page of outline.pages) {
     const expectedPageNumber = expected.get(page.pageId);
-    if (expectedPageNumber === undefined || expectedPageNumber !== page.pageNumber || seen.has(page.pageId)) {
-      throw new ConfigurationError(
-        'Episode beat plan outline must assign every existing page exactly once with its current page number',
-      );
+    if (expectedPageNumber === undefined) {
+      throw new EpisodeBeatPlanCoverageError('foreign_page', true);
+    }
+    if (expectedPageNumber !== page.pageNumber) {
+      throw new EpisodeBeatPlanCoverageError('page_number_mismatch', true);
+    }
+    if (seen.has(page.pageId)) {
+      throw new EpisodeBeatPlanCoverageError('duplicate_page', true);
     }
     seen.add(page.pageId);
   }
 
   if (seen.size !== expected.size) {
-    throw new ConfigurationError(
-      'Episode beat plan outline must assign every existing page exactly once with its current page number',
-    );
+    throw new EpisodeBeatPlanCoverageError('missing_page', true);
   }
 }
 
