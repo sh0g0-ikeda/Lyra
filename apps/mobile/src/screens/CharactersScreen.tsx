@@ -2248,7 +2248,6 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
           renderStyles={['color']}
           sessionKey={sessionKey}
           triggerRequest={characterGenerationTrigger}
-          autoStart
           continuationPrompt={refreshMessage(language, 'extractImagesQuestion')}
           hideAction
           workId={activeWorkId}

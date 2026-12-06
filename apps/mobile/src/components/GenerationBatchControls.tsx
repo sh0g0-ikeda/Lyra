@@ -159,7 +159,7 @@ export function GenerationBatchControls(props: GenerationBatchControlsProps): Re
       const target = { batch: result, requestKey: Crypto.randomUUID() };
       await SecureStore.setItemAsync(requestKeyStorageKey(result.batch_id), target.requestKey);
       setQuoted(target);
-      if (props.autoStart === true) {
+      if (props.autoStart === true && props.continuationPrompt === undefined) {
         await acceptQuote(target, originScope);
         return;
       }

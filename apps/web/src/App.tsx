@@ -191,11 +191,6 @@ const creditPurchaseOptions: Array<{
   { code: 'credits_3000', credits: 150, priceJpy: 3300 },
 ];
 
-const creditUsageItems: Array<{ en: string; ja: string }> = [
-  { en: 'Character preview / import: 1 credit', ja: '\u30ad\u30e3\u30e9\u30d7\u30ec\u30d3\u30e5\u30fc\u30fb\u53d6\u308a\u8fbc\u307f: 1\u30af\u30ec\u30b8\u30c3\u30c8' },
-  { en: 'Page generation: 3 credits+', ja: '\u30da\u30fc\u30b8\u751f\u6210: 3\u30af\u30ec\u30b8\u30c3\u30c8\u4ee5\u4e0a' },
-  { en: 'Text AI: free', ja: '\u30c6\u30ad\u30b9\u30c8AI: \u7121\u6599' },
-];
 interface NoticeState {
   type: 'error' | 'success' | 'info';
   message: string;
@@ -768,6 +763,7 @@ const UI_JA_DICTIONARY: Record<string, string> = {
   Identity: '基本情報',
   Anchors: '再現アンカー',
   Face: '顔',
+  Eyes: '目',
   Hair: '髪',
   Outfit: '服装',
   'Clothing details': '服装の詳細',
@@ -5720,7 +5716,7 @@ function StudioShell(props: {
 
       <PanelSection title="Account" className="mobile-account-controls" compact>
         <div className="mobile-account-meta">
-          <strong>{props.email}</strong>
+          <strong>{imageDeliverySessionQuery.data?.user?.email ?? props.email}</strong>
         </div>
         <div className="account-language-actions" aria-label={translateUiString(uiLanguage, 'Language')}><button aria-pressed={uiLanguage === 'ja'} className="ghost-button" onClick={() => setUiLanguageStored('ja')} type="button">日本語</button><button aria-pressed={uiLanguage === 'en'} className="ghost-button" onClick={() => setUiLanguageStored('en')} type="button">English</button></div>
         <button className="ghost-button mobile-account-logout" onClick={() => void props.onLogout()} type="button">
@@ -8696,7 +8692,6 @@ function BillingPanel(props: {
     (plan): plan is SubscriptionPlanOption & { plan_code: ConsumerSubscriptionCheckoutPlanCode } =>
       !plan.is_enterprise && isConsumerSubscriptionCheckoutPlanCode(plan.plan_code),
   );
-  const isPaidPlan = currentPlanCode !== null && currentPlanCode !== 'free';
   const canSelectSubscriptionPlan = (planCode: ConsumerSubscriptionCheckoutPlanCode): boolean => {
     const plan = subscriptionPlans.find((current) => current.plan_code === planCode);
     if (actionBusy || currentPlanCode === null || currentPlanCode === planCode || plan?.configured !== true) {
@@ -8711,13 +8706,6 @@ function BillingPanel(props: {
   };
   const planLabel = (plan: SubscriptionPlanOption): string =>
     pickUiText(language, plan.display_name_en, plan.display_name_ja);
-  const paidPlanNote = isPaidPlan
-    ? pickUiText(
-        language,
-        'Manage paid plan changes and cancellation from "Manage subscription and invoices".',
-        '\u6709\u6599\u30d7\u30e9\u30f3\u306e\u5909\u66f4\u30fb\u89e3\u7d04\u306f\u300c\u30b5\u30d6\u30b9\u30af\u30fb\u8acb\u6c42\u3092\u7ba1\u7406\u300d\u3067\u884c\u3063\u3066\u304f\u3060\u3055\u3044\u3002',
-      )
-    : null;
   const billingStatusMessage = actionBusy
     ? pickUiText(language, 'Opening Stripe...', 'Stripe\u3092\u958b\u3044\u3066\u3044\u307e\u3059...')
     : props.billingReturnChecking
@@ -8765,7 +8753,6 @@ function BillingPanel(props: {
   return (
     <PanelSection
       title="Credits"
-      subtitle={pickUiText(language, 'Buy and manage credits', '\u6b8b\u9ad8\u3068\u8cfc\u5165')}
       compact
       collapsible
       className="billing-panel"
@@ -8799,16 +8786,13 @@ function BillingPanel(props: {
       <div className="billing-block">
         <div className="billing-block-header">
           <strong>{pickUiText(language, 'Monthly plans', '\u6708\u984d\u30d7\u30e9\u30f3')}</strong>
-          <span>{pickUiText(language, 'Personal use', '\u500b\u4eba\u5411\u3051')}</span>
         </div>
         {consumerSubscriptionPlans.map((plan) => renderSubscriptionPlanButton(plan, true))}
-        {isPaidPlan && paidPlanNote !== null ? <div className="billing-note">{paidPlanNote}</div> : null}
       </div>
 
       <div className="billing-block">
         <div className="billing-block-header">
           <strong>{pickUiText(language, 'One-time credits', '\u8ffd\u52a0\u30af\u30ec\u30b8\u30c3\u30c8')}</strong>
-          <span>{pickUiText(language, 'No renewal', '\u66f4\u65b0\u306a\u3057')}</span>
         </div>
         <div className="billing-pack-grid">
           {creditPurchaseOptions.map((pack) => (
@@ -8827,12 +8811,6 @@ function BillingPanel(props: {
             </button>
           ))}
         </div>
-      </div>
-
-      <div className="billing-usage">
-        {creditUsageItems.map((item) => (
-          <span key={item.en}>{pickUiText(language, item.en, item.ja)}</span>
-        ))}
       </div>
 
       <button className="ghost-button billing-portal-button" disabled={actionBusy} onClick={props.onOpenPortal} type="button">

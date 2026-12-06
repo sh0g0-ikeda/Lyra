@@ -19,11 +19,12 @@ Baseline: root checkout has unrelated tracked modifications/deletions and untrac
 - Free extraction/planning completes before pricing its actual missing image targets. Only a fresh affordable quote offers image continuation; declining retains the free result. No text operation is repeated or charged.
 - Single image previews confirm only the just-accepted local job in the same scope/revision. Historic completed jobs are display-only. Batch generation keeps server auto-confirm and existing request-key reconciliation.
 - A visited character editor stays mounted but inaccessible while another step/tab is active. Its accepted job can finish confirmation after navigation; changing the workflow scope unmounts the old editor. Lifecycle regression tests passed (19).
+- A continuation prompt always requires an explicit Yes, even if a caller also requests automatic start. No, dismissal, and repeated Yes taps cannot cause an unapproved or duplicate paid admission.
 - Page autofill explicitly resets saved starting states to defaults, with the existing episode revision check, only after the user starts the action. Merely hiding/viewing fields never writes data.
 - The only backend behavior change prevents deleting the latest primary from reviving a historical image. Gallery history and API/DB shapes remain intact; a new confirmation is required. Repository and service regression tests passed (38); PostgreSQL18 image-retention integration passed (9).
-- Mobile: all 1,402 tests passed; after final guard refinement the 52 affected tests passed again. TypeScript, ESLint, generated API contract, mojibake and production-config Android export passed. Scenarii icon is included in the bundle.
+- Mobile: all 1,404 tests passed, including explicit-consent, dismissal, double-tap and editor-lifecycle regressions. TypeScript, ESLint, generated API contract, mojibake and production-config Android export passed. Scenarii icon is included in the bundle.
 - Backend: 4,132 unit tests and TypeScript build passed. Existing migrations 001–058 and 71 deployment invariants passed on isolated PostgreSQL16 and 18 databases.
-- Web: single/batch paid admission uses explicit quote review and fresh scoped balance. Targeted 9 unit and 5 browser tests, lint and production build passed. Full CI remains the final combined gate.
+- Web: single/batch paid admission uses explicit quote review and fresh scoped balance. Targeted 9 unit tests, all 106 browser tests (including organization cases), lint and production build passed. Updated screen selectors retain dirty-draft, scoped-balance, idempotency and no-write protections. GitHub CI is the final combined gate.
 
 The APK uses `production-apk` with the isolated `ui-refresh-apk-20261207` channel. This work does not deploy Web/backend, publish production OTA, or submit stores. Physical Android safe-area/save/share verification remains a device check.
 

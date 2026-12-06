@@ -16,7 +16,7 @@ const refreshTranslations = {
     panelAdd: 'コマを追加', pdfPreparing: 'PDFを準備中', pdfRegenerate: 'PDFを作り直す', pdfSave: 'PDFを保存',
     pdfSaveAs: 'PDFとして保存', planChange: 'プランを変更', purchaseCredits: 'クレジットを購入',
     readerPromoBody: 'あなたのアイデアがすぐに脚本として出来上がります。',
-    readerPromoTitle: 'ストーリーを作るなら、脚本制作ゲーム「シナリィ」でやると簡単！',
+    readerPromoTitle: 'ストーリーを作るなら、脚本制作ゲーム『シナリィ』でやると簡単！',
     retry: '再確認', series: 'シリーズ', yes: 'はい', manageBilling: '請求を管理', extractCharacters: '脚本からキャラ情報を抽出'
   },
   en: {

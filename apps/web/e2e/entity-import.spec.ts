@@ -151,6 +151,8 @@ async function mockApi(route: Route, state: State): Promise<void> {
     return json({ organization_id: organizationWorkspace.organization.id, ...state.organizationBalance });
   }
   if (pathname === '/api/auth/capabilities') return json({ google_sign_in: false, google_linking: false, google_ios: false });
+  if (pathname === '/api/generation-quote-capabilities') return json({ image_model: 'gpt-image-2' });
+  if (pathname === '/api/story/production-notes-capabilities') return json({ enabled: false });
   if (pathname === '/api/story/page-skeleton-capabilities') return json({ preserve_generated_images: true });
   if (pathname === '/api/works') {
     return json({
@@ -212,12 +214,10 @@ test('画像import成功後にpersonal残高を再取得して最新値を表示
 
   await open(page, state, 'Entities');
   await expect.poll(() => state.balanceRequests).toBeGreaterThan(0);
-  await page.getByRole('button', { name: 'Character editor', exact: true }).first().click();
-  await page.locator('.entity-reference-import input[type=file]').setInputFiles(imageFile);
+  await page.locator('input[type=file]').setInputFiles(imageFile);
   await expect(page.locator('.notice.success')).toBeVisible();
   await expect.poll(() => state.balanceRequestsAfterImportCompletion).toBe(1);
   await page.getByRole('button', { name: 'Account menu', exact: true }).click();
-  await page.getByRole('button', { name: 'Workspace settings', exact: true }).click();
   await expect(page.locator('.billing-balance-grid .metric').first()).toContainText('10');
 });
 
@@ -237,12 +237,10 @@ test('画像importが500でも返還済みpersonal残高を再取得する', asy
 
   await open(page, state, 'Entities');
   await expect.poll(() => state.balanceRequests).toBeGreaterThan(0);
-  await page.getByRole('button', { name: 'Character editor', exact: true }).first().click();
-  await page.locator('.entity-reference-import input[type=file]').setInputFiles(imageFile);
+  await page.locator('input[type=file]').setInputFiles(imageFile);
   await expect(page.locator('.notice.error')).toBeVisible();
   await expect.poll(() => state.balanceRequestsAfterImportCompletion).toBe(1);
   await page.getByRole('button', { name: 'Account menu', exact: true }).click();
-  await page.getByRole('button', { name: 'Workspace settings', exact: true }).click();
   await expect(page.locator('.billing-balance-grid .metric').first()).toContainText('11');
 });
 
@@ -264,17 +262,13 @@ test('画像import成功後は元organizationの残高と一覧だけを再取�
     throw new Error(`Unexpected write ${pathname}`);
   };
 
+  await page.addInitScript((organizationId) => window.localStorage.setItem('lyra:web:selected-organization:email:session', organizationId), organizationWorkspace.organization.id);
   await open(page, state, 'Entities');
-  const scope = page.locator('aside.sidebar').getByRole('combobox', { name: 'Scope', exact: true });
-  await scope.selectOption(organizationWorkspace.organization.id);
-  await expect(scope).toHaveValue(organizationWorkspace.organization.id);
-  await page.getByRole('button', { name: 'Character editor', exact: true }).first().click();
-  await page.locator('.entity-reference-import input[type=file]').setInputFiles(imageFile);
+  await page.locator('input[type=file]').setInputFiles(imageFile);
   await expect(page.locator('.notice.success')).toBeVisible();
   await expect.poll(() => state.organizationBalanceRequestsAfterImportCompletion).toBe(1);
   await expect.poll(() => state.organizationListRequestsAfterImportCompletion).toBe(1);
   expect(state.balanceRequestsAfterImportCompletion).toBe(0);
-  await expect(page.locator('.sidebar-workspace-summary')).toContainText('10 credits');
 });
 
 test('new draft importは追加入力を保持してCreate後bindしpreviewへv1 tokenを渡す', async ({ page }) => {
@@ -295,14 +289,23 @@ test('new draft importは追加入力を保持してCreate後bindしpreviewへv1
     }
     if (path === '/api/entities/entity-created/reference-candidate/bind') { await route.fulfill({ json: { candidate_token: 'bound-v1' } }); return; }
     if (path === '/api/entities/entity-created' && route.request().method() === 'PUT') { const current = state.entities[0]!; const saved = { ...current, ...body, updated_at: '2026-10-05T00:00:02.000Z' }; state.entities[0] = saved as EntityRecord; await route.fulfill({ json: saved }); return; }
-    if (path === '/api/entities/entity-created/generate-reference') { await route.fulfill({ json: { job_id: 'job-entity-preview' } }); return; }
+    if (path === '/api/generation-quotes') {
+      await route.fulfill({ json: { quote_id: 'quote-entity-preview', quote_token: 'quote-token', operation: 'entity_preview', target_id: 'entity-created', billing_scope: { kind: 'personal', organization_id: null }, image_model: 'gpt-image-2', quality: 'medium', render_style: 'color', reference_count: 1, amount_credits: 3, pricing_version: 'v1', input_revision: '2026-10-05T00:00:02.000Z', expires_at: '2099-01-01T00:00:00.000Z', blockers: [] } });
+      return;
+    }
+    if (path === '/api/generation-quotes/quote-entity-preview/accept') {
+      expect(body.quote_token).toBe('quote-token');
+      expect(typeof body.request_key).toBe('string');
+      await route.fulfill({ json: { quote_id: 'quote-entity-preview', job_id: 'job-entity-preview', status: 'queued', amount_credits: 3, charged_credits: 3, refunded_credits: 0, accepted_at: '2026-10-05T00:00:03.000Z', expires_at: '2099-01-01T00:00:00.000Z' } });
+      return;
+    }
     throw new Error(`Unexpected write ${route.request().method()} ${path}`);
   };
   await open(page, state, 'Entities');
-  await page.getByRole('button', { name: 'Character editor', exact: true }).first().click();
+  await page.getByRole('button', { name: 'New character', exact: true }).first().click();
   await page.getByRole('textbox', { name: 'Name', exact: true }).fill('Imported hero');
   const importRequest = page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === '/api/entities/import-image');
-  await page.locator('.entity-reference-import input[type=file]').setInputFiles(imageFile); await importRequest;
+  await page.locator('input[type=file]').setInputFiles(imageFile); await importRequest;
   await page.getByRole('textbox', { name: 'Free description', exact: true }).fill('Typed while import waited');
   await page.getByRole('combobox', { name: 'Art style', exact: true }).selectOption('manga');
   releaseImport(); await expect(page.locator('.notice.success')).toBeVisible();
@@ -315,10 +318,15 @@ test('new draft importは追加入力を保持してCreate後bindしpreviewへv1
   releaseCreate();
   await expect(page.getByRole('button', { name: 'Save character', exact: true })).toBeVisible();
   await expect(page.getByRole('textbox', { name: 'Free description', exact: true })).toHaveValue('Typed after create started');
-  await page.getByRole('button', { name: 'Generate full-body preview', exact: true }).click();
-  await expect.poll(() => bodies.filter((entry) => entry.path.endsWith('/generate-reference')).length).toBe(1);
+  await page.getByRole('button', { name: 'Generate character image', exact: true }).click();
+  const review = page.getByRole('dialog', { name: 'Confirm image generation', exact: true });
+  await expect(review).toContainText('3 credits');
+  expect(bodies.filter((entry) => entry.path.endsWith('/accept'))).toHaveLength(0);
+  await review.getByRole('button', { name: 'Generate in color', exact: true }).click();
+  await expect.poll(() => bodies.filter((entry) => entry.path.endsWith('/accept')).length).toBe(1);
   expect(bodies.find((entry) => entry.path.endsWith('/reference-candidate/bind'))?.body).toEqual({ candidate_token: 'draft-v3' });
-  expect(bodies.find((entry) => entry.path.endsWith('/generate-reference'))?.body).toEqual({ source_candidate_token: 'bound-v1' });
+  expect(bodies.find((entry) => entry.path === '/api/generation-quotes')?.body).toMatchObject({ operation: 'entity_preview', target_id: 'entity-created', source_candidate_token: 'bound-v1' });
+  expect(bodies.some((entry) => entry.path.endsWith('/generate-reference'))).toBe(false);
 });
 
 test('bind失敗後は作成済みrecordとtokenを保持しbindだけ再試行する', async ({ page }) => {
@@ -332,9 +340,9 @@ test('bind失敗後は作成済みrecordとtokenを保持しbindだけ再試行�
     throw new Error(`Unexpected write ${path}`);
   };
   await open(page, state, 'Entities');
-  await page.getByRole('button', { name: 'Character editor', exact: true }).first().click();
+  await page.getByRole('button', { name: 'New character', exact: true }).first().click();
   await page.getByRole('textbox', { name: 'Name', exact: true }).fill('Retry hero');
-  await page.locator('.entity-reference-import input[type=file]').setInputFiles(imageFile);
+  await page.locator('input[type=file]').setInputFiles(imageFile);
   await expect(page.locator('.notice.success')).toBeVisible();
   await page.getByRole('button', { name: 'Create character', exact: true }).click();
   await expect(page.locator('.notice.error')).toBeVisible();
@@ -354,8 +362,8 @@ test('同tickのimport再送を一回に絞りtokenだけのdraftでもReset Can
     throw new Error(`Unexpected write ${path}`);
   };
   await open(page, state, 'Entities');
-  await page.getByRole('button', { name: 'Character editor', exact: true }).first().click();
-  await page.locator('.entity-reference-import input[type=file]').evaluate((input) => {
+  await page.getByRole('button', { name: 'New character', exact: true }).first().click();
+  await page.locator('input[type=file]').evaluate((input) => {
     const transfer = new DataTransfer(); transfer.items.add(new File(['candidate'], 'candidate.png', { type: 'image/png' }));
     Object.defineProperty(input, 'files', { configurable: true, value: transfer.files });
     input.dispatchEvent(new Event('change', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true }));
@@ -366,20 +374,16 @@ test('同tickのimport再送を一回に絞りtokenだけのdraftでもReset Can
   expect(dialogs).toBe(1); expect(imports).toBe(1);
 });
 
-test('Create scene応答後も待機中に追記したLocationを保持する', async ({ page }) => {
-  const state = createState(); let release!: () => void; const pending = new Promise<void>((resolve) => { release = resolve; });
+test('Storyでは非推奨のscene入力を隠し、初期表示でscene書込みを送らない', async ({ page }) => {
+  const state = createState();
   state.handleWrite = async (route) => {
-    const path = new URL(route.request().url()).pathname;
-    if (path === `/api/episodes/${episode.id}/scenes` && route.request().method() === 'POST') { const body = route.request().postDataJSON() as Record<string, unknown>; await pending; state.scenes = [{ id: 'scene-created', episode_id: episode.id, order: Number(body.order), location: body.location as string, time: body.time as string | null, atmosphere: body.atmosphere as string | null, involved_entity_ids: [], entity_states: [], status: 'draft', created_at: '2026-10-05T00:00:01.000Z', updated_at: '2026-10-05T00:00:01.000Z' }]; await route.fulfill({ json: state.scenes[0] }); return; }
-    throw new Error(`Unexpected write ${path}`);
+    throw new Error(`Unexpected write ${route.request().method()} ${new URL(route.request().url()).pathname}`);
   };
   await open(page, state, 'Story');
-  await page.getByRole('textbox', { name: 'Order', exact: true }).fill('1');
-  const location = page.getByRole('textbox', { name: 'Location', exact: true }); await location.fill('Submitted location');
-  const request = page.waitForRequest((item) => item.method() === 'POST' && new URL(item.url()).pathname.endsWith('/scenes'));
-  await page.getByRole('button', { name: 'Add', exact: true }).click(); await request;
-  await location.fill('Later location'); release(); await expect(page.locator('.notice.success')).toBeVisible();
-  await expect(location).toHaveValue('Later location');
+  await expect(page.getByText('Scenes', { exact: true })).toBeHidden();
+  await expect(page.getByRole('textbox', { name: 'Location', exact: true })).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeHidden();
+  expect(state.scenes).toEqual([]);
 });
 
 test('ページ設計開始に失敗した場合は未保存のpage入力を消さない', async ({ page }) => {
@@ -393,7 +397,7 @@ test('ページ設計開始に失敗した場合は未保存のpage入力を消�
   await open(page, state, 'Pages');
   const style = page.getByRole('textbox', { name: 'Art style reference', exact: true }); await style.fill('Keep after failure');
   page.on('dialog', (dialog) => dialog.accept());
-  await page.getByRole('button', { name: 'Design pages and autofill from story', exact: true }).click();
+  await page.getByRole('button', { name: 'Autofill manga settings', exact: true }).click();
   await expect(page.locator('.notice.error')).toBeVisible(); await expect(style).toHaveValue('Keep after failure');
 });
 
@@ -433,10 +437,10 @@ test('import待機中にTypeを変更しても元typeの候補を保持し戻せ
     }
     throw new Error('Unexpected write '+path);
   };
-  await open(page,state,'Entities');await page.getByRole('button',{name:'Character editor',exact:true}).first().click();
+  await open(page,state,'Entities');await page.getByRole('button',{name:'New character',exact:true}).first().click();
   await page.getByRole('textbox',{name:'Name',exact:true}).fill('Keep original image');
   const sent=page.waitForRequest(request=>new URL(request.url()).pathname==='/api/entities/import-image');
-  await page.locator('.entity-reference-import input[type=file]').setInputFiles(imageFile);await sent;
+  await page.locator('input[type=file]').setInputFiles(imageFile);await sent;
   const type=page.getByRole('combobox',{name:'Type',exact:true});await type.selectOption('object');release();
   await expect(page.locator('.notice.info')).toBeVisible();
   await page.getByRole('button',{name:'Create character',exact:true}).click();

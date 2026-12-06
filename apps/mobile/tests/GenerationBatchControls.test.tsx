@@ -125,4 +125,31 @@ describe('GenerationBatchControls', () => {
     expect(api.acceptGenerationBatch).not.toHaveBeenCalled();
     act(() => renderer.unmount());
   });
+
+  it('継続提案がある場合は自動開始指定でも承認前や拒否後に有料受付しない', async () => {
+    const api = {
+      getBalance: vi.fn().mockResolvedValue({ total_credits: 100 }),
+      getGenerationBatchCapabilities: vi.fn().mockResolvedValue({ enabled: true }),
+      listGenerationBatches: vi.fn().mockResolvedValue([]),
+      createGenerationBatchQuote: vi.fn().mockResolvedValue(makeBatch('quoted', null)),
+      acceptGenerationBatch: vi.fn().mockResolvedValue(makeBatch('running', '2026-11-22T00:01:00.000Z')),
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const element = (trigger: number): React.JSX.Element => <QueryClientProvider client={client}><GenerationBatchControls api={api as never} beforeQuote={async () => true} canGenerate episodeId={episodeId} kind="pages" language="ja" onCompleted={vi.fn()} renderStyles={['color']} sessionKey="session" workId={workId} triggerRequest={trigger} autoStart continuationPrompt="各ページの画像まで一気に作る" hideAction /></QueryClientProvider>;
+    let renderer: ReactTestRenderer;
+    await act(async () => { renderer = create(element(1)); });
+    await vi.waitFor(() => expect(mocks.alert).toHaveBeenCalledOnce());
+    expect(api.acceptGenerationBatch).not.toHaveBeenCalled();
+    await act(async () => mocks.alert.mock.calls[0][2][0].onPress());
+    expect(api.acceptGenerationBatch).not.toHaveBeenCalled();
+    await act(async () => renderer.update(element(2)));
+    await vi.waitFor(() => expect(mocks.alert).toHaveBeenCalledTimes(2));
+    await act(async () => mocks.alert.mock.calls[1][3].onDismiss());
+    expect(api.acceptGenerationBatch).not.toHaveBeenCalled();
+    await act(async () => renderer.update(element(3)));
+    await vi.waitFor(() => expect(mocks.alert).toHaveBeenCalledTimes(3));
+    await act(async () => { const accept = mocks.alert.mock.calls[2][2][1].onPress as () => void; accept(); accept(); });
+    expect(api.acceptGenerationBatch).toHaveBeenCalledOnce();
+    act(() => renderer.unmount());
+  });
 });
