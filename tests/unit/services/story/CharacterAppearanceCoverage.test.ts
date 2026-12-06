@@ -24,6 +24,17 @@ describe('CharacterAppearanceCoverage', () => {
     },
   );
 
+  it('音源と同名でも、台詞しかない人物を根拠のない除外指定や名前だけで削除しない', async () => {
+    const turn = 'ラジオ「行こう」';
+    for (const nonvisual_cast of [[], [{ name: 'ラジオ', quote: 'ラジオ「別の台詞」', reason: 'voice_only' as const }]]) {
+      const client = new FakeStoryAiClient([
+        { name: 'ラジオ', name_quote: turn, entity_type: 'character', appearance: [], changes: [] },
+      ], { ...emptyCoverage(), nonvisual_cast });
+      const result = await extractCharacterAutofillWithCoverage(client, episode(turn));
+      expect(result.candidates.map(row => row.name)).toEqual(['ラジオ']);
+    }
+  });
+
   it('台詞内で音源に言及しても、音源だけを除き、放送担当者と後で姿を現す同名のキャラは残す', async () => {
     const names = ['放送', '放送委員', 'ラジオ'];
     const turns = names.map(name => name + '「こんにちは」');

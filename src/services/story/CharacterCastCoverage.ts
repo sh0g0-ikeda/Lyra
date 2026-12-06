@@ -72,19 +72,16 @@ export function verifiedNonvisualCast(
   source: readonly string[],
   claims: readonly NonvisualCastClaim[],
 ): NonvisualCastClaim[] {
-  const labels = screenplaySpeakerLabels(source);
-  const speakers = new Set(labels.map(speaker => castNameKey(speaker.name)));
-  const channels = labels.filter(label => isChannelOnlyLabel(source, label.name))
-    .map(({ name, name_quote }): NonvisualCastClaim => ({ name, quote: name_quote, reason: 'voice_only' }));
-  const verified = claims.filter(({ name, quote, reason }) => {
-    if (channels.some(channel => castNameKey(channel.name) === castNameKey(name))) return false;
+  const speakers = new Set(screenplaySpeakerLabels(source).map(speaker => castNameKey(speaker.name)));
+  return claims.filter(({ name, quote, reason }) => {
     if (!source.some(part => part.includes(quote)) || !mentionsLiteralName(quote, name)
       || castNameKey(quote) === castNameKey(name)) return false;
     if (speakers.has(castNameKey(name))) {
       if (reason !== 'voice_only') return false;
-      // A bare turn cannot waive the required-cast gate. Require the surrounding cue.
+      // A channel label can be the cue itself, but removing an extracted
+      // candidate still requires a grounded voice-only decision from the audit.
       if (quote.trim().startsWith(name) && /^\s*[「『:：]/u.test(quote.trim().slice(name.length))
-        && !/[\r\n]/u.test(quote)) return false;
+        && !/[\r\n]/u.test(quote)) return isChannelOnlyLabel(source, name);
     }
     // An isolated remote turn must not erase an independently staged entrance.
     return !source.some(part => part.replaceAll(quote, '\n').split(/\r\n?|\n/u).some(line => {
@@ -93,7 +90,6 @@ export function verifiedNonvisualCast(
       return literalNameRanges(stage, name).some(({ end }) => /^(?:は|が|、)\s*\S/u.test(stage.slice(end)));
     }));
   });
-  return [...channels, ...verified];
 }
 
 /** Conservative fallback for unambiguous screenplay syntax missed by the audit.
