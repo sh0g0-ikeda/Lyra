@@ -10,16 +10,15 @@ import lyraPanels from './slides/lyra-3.webp';
 import lyraLink from './slides/lyra-4.png';
 import './generationSlideshow.css';
 
-const SLIDE_DURATION_MS = 20_000;
 const slides = [
-  { src: scenarioIntro, alt: 'シナロウ。賢いフクロウと紡ぐ、あなただけの物語' },
-  { src: scenarioChat, alt: 'フクロウが場面の例や選択肢を出して、物語づくりをお手伝いします' },
-  { src: scenarioScript, alt: '話したことを設計図にまとめ、完成ボタンで脚本にします' },
-  { src: scenarioLink, alt: 'シナロウの物語をLyraで漫画に。シナロウの利用案内とQRコード' },
-  { src: lyraIntro, alt: 'AI漫画エディタ Lyra。あなたのアイデアを漫画にします' },
-  { src: lyraCast, alt: '顔立ちまで選んで、自分だけのキャラクターに' },
-  { src: lyraPanels, alt: '場面、構図、背景、カメラを1コマずつ決められます' },
-  { src: lyraLink, alt: '会場のあともLyraで漫画づくり。iPhone版、Android版、ウェブ版のQRコード。検索は「Lyra 漫画」' },
+  { src: scenarioIntro, durationMs: 5_000, alt: 'シナロウ。賢いフクロウと紡ぐ、あなただけの物語' },
+  { src: scenarioChat, durationMs: 8_000, alt: 'フクロウが場面の例や選択肢を出して、物語づくりをお手伝いします' },
+  { src: scenarioScript, durationMs: 12_000, alt: '話したことを設計図にまとめ、完成ボタンで脚本にします' },
+  { src: scenarioLink, durationMs: 10_000, alt: 'シナロウの物語をLyraで漫画に。シナロウの利用案内とQRコード' },
+  { src: lyraIntro, durationMs: 6_000, alt: 'AI漫画エディタ Lyra。あなたのアイデアを漫画にします' },
+  { src: lyraCast, durationMs: 6_000, alt: '顔立ちまで選んで、自分だけのキャラクターに' },
+  { src: lyraPanels, durationMs: 8_000, alt: '場面、構図、背景、カメラを1コマずつ決められます' },
+  { src: lyraLink, durationMs: 10_000, alt: '会場のあともLyraで漫画づくり。iPhone版、Android版、ウェブ版のQRコード。検索は「Lyra 漫画」' },
 ];
 
 export function GenerationSlideshow({ progress }: { progress: string }): React.JSX.Element {
@@ -38,9 +37,9 @@ export function GenerationSlideshow({ progress }: { progress: string }): React.J
   useEffect(() => {
     const next = new Image();
     next.src = slides[(index + 1) % slides.length]!.src;
-    const timer = window.setTimeout(() => setIndex((index + 1) % slides.length), SLIDE_DURATION_MS);
+    const timer = window.setTimeout(() => setIndex((index + 1) % slides.length), slide.durationMs);
     return () => window.clearTimeout(timer);
-  }, [index]);
+  }, [index, slide.durationMs]);
 
   return (
     <dialog ref={dialog} className="ori-slideshow" aria-label="漫画を生成しています"

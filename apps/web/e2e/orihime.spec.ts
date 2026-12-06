@@ -76,7 +76,8 @@ test('paused manga batch stops with a staff message and resumes the same batch o
 test('ページ自動補完から初回4ページの画像が揃うまで生成待機モーダルを閉じない',async({page},info)=>{
   // Spec §§6/10: batch polling is held by this test, so the modal must remain
   // modal throughout autofill and must only disappear after the terminal batch.
-  await page.clock.install();
+  const start=Date.now();
+  await page.clock.install({time:start});
   const pageIds=Array.from({length:4},(_,index)=>`66666666-6666-4666-8666-6666666666${String(index).padStart(2,'0')}`);
   let autofillComplete=false;
   let completedImages=0;
@@ -120,6 +121,7 @@ test('ページ自動補完から初回4ページの画像が揃うまで生成�
   const generate=page.getByRole('button',{name:'漫画を生成',exact:true});
   await expect(generate).toBeEnabled();
   await firstSlide;
+  await page.clock.pauseAt(start+60_000);
   const openedOnClick=await generate.evaluate(button=>{
     (button as HTMLButtonElement).click();
     return document.querySelector('dialog:modal img')?.getAttribute('src');
@@ -137,18 +139,28 @@ test('ページ自動補完から初回4ページの画像が揃うまで生成�
   await page.screenshot({path:info.outputPath('slideshow.png')});
   await page.mouse.click(1,1);
   await expect(dialog).toBeVisible();
-  await page.clock.fastForward(20_000);
-  await expect(dialog).toContainText('2 / 8');
-  await dialog.getByRole('button',{name:'前へ',exact:true}).click();
-  await expect(dialog).toContainText('1 / 8');
+  // Check both sides of each deadline, including the wrap after 65 seconds.
+  const durations=[5,8,12,10,6,6,8,10];
+  for(const [index,seconds] of durations.entries()){
+    await page.clock.fastForward(seconds*1_000-1);
+    await expect(dialog).toContainText(`${index+1} / 8`);
+    await page.clock.fastForward(1);
+    await expect(dialog).toContainText(`${(index+1)%durations.length+1} / 8`);
+  }
+  await page.clock.fastForward(4_000);
   await dialog.getByRole('button',{name:'前へ',exact:true}).click();
   await expect(dialog).toContainText('8 / 8');
   await expect(dialog.getByRole('img')).toHaveAttribute('alt',/QRコード/u);
   await page.setViewportSize({width:390,height:844});
   await expect.poll(()=>dialog.getByRole('img').evaluate(image=>(image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   await page.screenshot({path:info.outputPath('slideshow-phone.png')});
+  await page.clock.fastForward(9_999);
+  await expect(dialog).toContainText('8 / 8');
   await dialog.getByRole('button',{name:'次へ',exact:true}).click();
+  await page.clock.fastForward(4_999);
   await expect(dialog).toContainText('1 / 8');
+  await page.clock.fastForward(1);
+  await expect(dialog).toContainText('2 / 8');
   autofillComplete=true;
   await expect.poll(async()=>{await page.clock.fastForward(1_000);return accepted;}).toBe(true);
   await expect(dialog).toContainText('ページ画像を生成しています');
