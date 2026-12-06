@@ -12,6 +12,13 @@ import { buildPersistedPromptDiagnostics } from '../../lib/promptDiagnostics.js'
 import { PAGE_VISUAL_INTEGRITY_POLICY } from '../../services/page/PageVisualPolicy.js';
 import { OpenAIClient } from './OpenAIClient.js';
 
+// Keep final drawing instructions out of the editable brief, including on pages with dialogue locks.
+const PAGE_READING_GUIDANCE = [
+  'At thumbnail size lead the eye to the first panel in saved order. For a late reveal, keep its panel quieter in overall contrast than the opening. Show the answer clearly on close reading through local detail, without an oversized spotlight or solid black/white mass that jumps ahead.',
+  'Reserve space for every numbered dialogue entry before drawing faces. Match the required count per panel, including short replies. Follow the locked wording, speaker and reading order over conflicting staging cues. Do not repeat a line just because it also appears in a description.',
+  'Only for requested drawn speech: give each balloon one distinct tapered tail tip aimed just beside its own speaking mouth. For transmitted speech aim it at the visible sound outlet (radio speaker grille), never the listener. Use the source-side frame edge if unseen. Keep tips clear of other faces and tails; border spikes do not count. Thoughts and narration are tail-free.',
+].join(' ');
+
 interface OpenAIImageGenerationResponse {
   data?: Array<{
     b64_json?: unknown;
@@ -101,9 +108,15 @@ function assembleStyledPagePrompt(input: RenderPageImageInput, includePlan: bool
     ? `${integrityPrompt}\n\nFinal rendering constraint: black-and-white manga ink with grayscale screentones only; no colored fills.`
     : integrityPrompt;
 
-  return input.panelCount === undefined
+  const prompt = input.panelCount === undefined
     ? styledPrompt
     : assemblePageRenderPrompt(styledPrompt, null, input.layoutControl ?? null, input.panelCount);
+  // Budget the optional reading cues after the saved dialogue, plan, style and final layout.
+  const guidance = `\n\n${PAGE_READING_GUIDANCE}`;
+  if (countPromptCharacters(prompt) + countPromptCharacters(guidance) > PAGE_IMAGE_PROMPT_MAX_CHARACTERS) {
+    return prompt;
+  }
+  return prompt.replace(PAGE_VISUAL_INTEGRITY_POLICY, PAGE_VISUAL_INTEGRITY_POLICY + guidance);
 }
 
 function appendVisualIntegrityPolicy(prompt: string): string {

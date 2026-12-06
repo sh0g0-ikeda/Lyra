@@ -409,6 +409,23 @@ describe('PromptBuilder', () => {
   });
 
 
+  it('同じ話者が短い返答を繰り返す場合もコマごとの描画件数に含める', async () => {
+    const panels = new FakePanelRepository();
+    const first = panels.panels[0]!;
+    first.dialogue = [
+      { entityId: 'entity-1', text: 'うん', type: 'speech', position: 'right' },
+      { entityId: 'entity-1', text: 'うん', type: 'speech', position: 'left' },
+    ];
+    panels.panels.push({ ...buildPanel(), id: 'panel-2', order: 2 });
+    const result = await new PromptBuilder(
+      new FakePageRepository(), panels, new FakeEntityRepository(), new FakeCompositionGalleryRepository(),
+    ).buildPagePrompt({ userId: 'user-1', pageId: 'page-1', requestKind: 'initial', generationMode: 'standard' });
+    for (const prompt of [result.draftPrompt, result.compilerBrief]) {
+      expect(prompt).toMatch(/Dialogue lock for panel 1:.*Required entries: 2\b/u);
+      expect(prompt).toMatch(/Dialogue lock for panel 2:.*Required entries: 1\b/u);
+    }
+  });
+
   it('keeps off-panel thought identity without adding a visible subject or image reference', async () => {
     const panels=new FakePanelRepository();const entities=new FakeEntityRepository();
     entities.entities.push({...entities.entities[0]!,id:'off-panel',name:'Mio'});

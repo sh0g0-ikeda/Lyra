@@ -58,6 +58,12 @@ describe('OpenAIPageImageRenderer', () => {
     expect(prompt.indexOf('black-and-white manga')).toBeLessThan(prompt.indexOf('FINAL AUTHORITATIVE'));
     expect(prompt.indexOf(PAGE_VISUAL_INTEGRITY_POLICY)).toBeGreaterThan(prompt.indexOf('Internal generation plan:'));
     expect(prompt.indexOf(PAGE_VISUAL_INTEGRITY_POLICY)).toBeLessThan(prompt.indexOf('black-and-white manga'));
+    // Check the actual image request, including paths where dialogue locks bypass compilation.
+    expect(prompt).toMatch(/tail tip.{0,80}mouth/i);
+    expect(prompt).toMatch(/radio.{0,80}grille.{0,80}listener/i);
+    expect(prompt).toMatch(/thumbnail.{0,100}first panel/i);
+    expect(prompt).toMatch(/late reveal.{0,100}contrast/i);
+    expect(prompt).toMatch(/required count per panel.{0,60}short replies/i);
     expect(result).toMatchObject({
       providerPromptSha256: buildPersistedPromptDiagnostics(prompt).sha256,
       providerPromptBytes: buildPersistedPromptDiagnostics(prompt).bytes,
@@ -111,6 +117,9 @@ describe('OpenAIPageImageRenderer', () => {
       inputImages: [],
     });
 
+    const sentPrompt = postJson.mock.calls[0][1].prompt as string;
+    expect(sentPrompt).toContain(`page prompt\n\nInternal generation plan:\nkeep panel 1 wide\n\n${PAGE_VISUAL_INTEGRITY_POLICY}`);
+    const diagnostics = buildPersistedPromptDiagnostics(sentPrompt);
     expect(result).toEqual({
       imageData: Buffer.from('png-bytes'),
       mimeType: 'image/png',
@@ -119,8 +128,8 @@ describe('OpenAIPageImageRenderer', () => {
       imageModel: 'gpt-image-2',
       providerModelId: 'gpt-image-2',
       provider: 'openai',
-      providerPromptSha256: buildPersistedPromptDiagnostics(`page prompt\n\nInternal generation plan:\nkeep panel 1 wide\n\n${PAGE_VISUAL_INTEGRITY_POLICY}`).sha256,
-      providerPromptBytes: buildPersistedPromptDiagnostics(`page prompt\n\nInternal generation plan:\nkeep panel 1 wide\n\n${PAGE_VISUAL_INTEGRITY_POLICY}`).bytes,
+      providerPromptSha256: diagnostics.sha256,
+      providerPromptBytes: diagnostics.bytes,
     });
     expect(postJson).toHaveBeenCalledWith(
       '/images/generations',
@@ -145,6 +154,18 @@ describe('OpenAIPageImageRenderer', () => {
     expect(prompt).toContain(PAGE_VISUAL_INTEGRITY_POLICY);
     expect(prompt).toContain('black-and-white manga');
     expect(prompt.endsWith(control.finalSuffix)).toBe(true);
+  });
+
+  it('必須の本文と従来の描画制約が上限ちょうどの場合も本文を削らず生成できる', async () => {
+    const postJson = vi.fn().mockResolvedValue({ body: { data: [{ b64_json: 'cG5n' }] }, requestId: 'req-1' });
+    const renderer = new OpenAIPageImageRenderer({ postJson } as unknown as OpenAIClient);
+    const suffix = `\n\n${PAGE_VISUAL_INTEGRITY_POLICY}`;
+    const prompt = '字'.repeat(PAGE_IMAGE_PROMPT_MAX_CHARACTERS - Array.from(suffix).length);
+    await renderer.render({
+      jobId: 'job', userId: 'user', pageId: 'page', requestKind: 'initial', generationMode: 'standard',
+      quality: 'medium', prompt, internalPlan: null, inputImages: [],
+    });
+    expect(postJson.mock.calls[0][1].prompt).toBe(prompt + suffix);
   });
 
   it('本文とポリシーが上限を超える edits は provider 呼出し前に拒否する', async () => {
