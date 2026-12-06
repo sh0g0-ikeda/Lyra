@@ -10,6 +10,34 @@ import type {
 } from '../../../../src/services/story/StoryAiClientPort.js';
 
 describe('CharacterAppearanceCoverage', () => {
+  // Spec §6: a channel can identify itself in the speaker slot alone. Keep
+  // actual speakers mandatory, including a channel depicted as a character.
+  it.each(['放送', '車内アナウンス', '校内放送', '自動音声', '無線', 'PA system'])(
+    '音源ラベルだけの%sは、照合結果に除外指定がなくても人物の補完を要求しない', async name => {
+      const line = '渚「間に合った」';
+      const client = new FakeStoryAiClient([
+        { name: '渚', name_quote: line, entity_type: 'character', appearance: [], changes: [] },
+      ], emptyCoverage());
+      const result = await extractCharacterAutofillWithCoverage(client, episode([line, name + '「次は『海の駅』です」'].join('\n')));
+      expect(result.candidates.map(row => row.name)).toEqual(['渚']);
+      expect(client.coverageRequests).toHaveLength(1);
+    },
+  );
+
+  it('台詞内で音源に言及しても、音源だけを除き、放送担当者と後で姿を現す同名のキャラは残す', async () => {
+    const names = ['放送', '放送委員', 'ラジオ'];
+    const turns = names.map(name => name + '「こんにちは」');
+    turns[0] = '放送「本日の放送を終了します」';
+    turns[1] = '放送委員「放送が終わったよ」';
+    const client = new FakeStoryAiClient(names.map((name, i) => ({
+      name, name_quote: turns[i]!, entity_type: 'character' as const, appearance: [], changes: [],
+    })), { ...emptyCoverage(), nonvisual_cast: names.map((name, i) => ({
+      name, quote: turns[i]!, reason: 'voice_only' as const,
+    })) });
+    const result = await extractCharacterAutofillWithCoverage(client, episode([...turns, 'ラジオが舞台に現れてお辞儀する。'].join('\n')));
+    expect(result.candidates.map(row => row.name)).toEqual(['放送委員', 'ラジオ']);
+  });
+
   // Spec §§3/6: speaker coverage protects drawable identities. Audit the entire
   // episode before repair so a voice or a mention cannot force a new cast row.
   it('初回と追加の両方から声だけの話者と会話で言及されただけの人物を外す', async () => {

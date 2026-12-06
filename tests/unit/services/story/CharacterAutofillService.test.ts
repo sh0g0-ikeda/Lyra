@@ -13,6 +13,18 @@ import {
 import type { StoryAiClientPort } from '../../../../src/services/story/StoryAiClientPort.js';
 
 describe('CharacterAutofillService', () => {
+  it('保存直前にも現行の脚本で音源を確認し、登場人物だけを必須にする', async () => {
+    const saved = { ...episode(4), storyFullDraft: '場内放送「開演です」\n灯「行こう」' };
+    const repository = new FakeCharacterAutofillRepository();
+    const service = new CharacterAutofillService(storyRepository([saved, saved]), {} as StoryAiClientPort,
+      repository, async () => ({
+        candidates: [{ name: '灯', entityType: 'character', freeDescription: null, structuredFields: {}, changes: [] }],
+        unresolved: [],
+      }));
+    await service.autofillEpisodeCharacters('user', 'episode', 4);
+    expect(repository.input?.requiredNames).toEqual(['灯']);
+  });
+
   it('保存前の再照合でも声だけの人物は必須に戻さず原文にない除外は拒否する', async () => {
     const quote = '山吹は録音で声のみ。';
     const saved = { ...episode(4), storyFullDraft: [quote, '山吹「こんにちは」', '樹「誰？」'].join('\n') };

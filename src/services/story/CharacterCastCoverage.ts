@@ -42,13 +42,42 @@ export interface NonvisualCastClaim {
   reason: 'voice_only' | 'mention_only';
 }
 
+// A channel can be the entire attribution. Match the complete label so roles
+// such as a broadcaster or a radio operator still require a cast decision.
+const audioChannel = /^(?:(?:(?:校内|館内|場内|構内|車内|機内|院内|店内|駅構内|会場|防災|緊急|公共|街頭|自動|録音|音声|ラジオ|テレビ|一斉)の?)?(?:放送|アナウンス)|(?:自動|合成|録音|機械|案内|電子)音声|録音|留守番電話|留守電|無線(?:機)?|トランシーバー|ラジオ|スピーカー|拡声器|インターホン|intercom|loudspeaker|radio|broadcast|announcement|pa system|recorded (?:voice|message))(?:の(?:声|音声))?$/iu;
+
+function isChannelOnlyLabel(source: readonly string[], name: string): boolean {
+  const key = castNameKey(name);
+  if (!audioChannel.test(key)) return false;
+  // Leave profiles, stage directions and later appearances to the full audit.
+  // The automatic exemption applies only to occurrences in speaker position.
+  return source.every(part => part.split(/\r\n?|\n/u).every(line => {
+    if (!mentionsLiteralName(line, name)) return true;
+    const speaker = parseSpeakerLabel(line);
+    if (speaker === null) return false;
+    // Ignore spoken text and distinct speaker labels (放送委員 vs 放送),
+    // but retain any action following the closing quote.
+    if (/[「『]$/u.test(speaker.name_quote)) {
+      if (/[はがもをにへとの]$/u.test(speaker.name)) return false;
+      const close = line.indexOf(speaker.name_quote.endsWith('「') ? '」' : '』');
+      return close >= 0 && !mentionsLiteralName(line.slice(close + 1), name);
+    }
+    return castNameKey(speaker.name) === key && line.trimStart().startsWith(speaker.name_quote)
+      && !mentionsLiteralName(line.trimStart().slice(speaker.name_quote.length), name);
+  }));
+}
+
 /** A speaker label proves attribution, not that the episode needs a character image. */
 export function verifiedNonvisualCast(
   source: readonly string[],
   claims: readonly NonvisualCastClaim[],
 ): NonvisualCastClaim[] {
-  const speakers = new Set(screenplaySpeakerLabels(source).map(speaker => castNameKey(speaker.name)));
-  return claims.filter(({ name, quote, reason }) => {
+  const labels = screenplaySpeakerLabels(source);
+  const speakers = new Set(labels.map(speaker => castNameKey(speaker.name)));
+  const channels = labels.filter(label => isChannelOnlyLabel(source, label.name))
+    .map(({ name, name_quote }): NonvisualCastClaim => ({ name, quote: name_quote, reason: 'voice_only' }));
+  const verified = claims.filter(({ name, quote, reason }) => {
+    if (channels.some(channel => castNameKey(channel.name) === castNameKey(name))) return false;
     if (!source.some(part => part.includes(quote)) || !mentionsLiteralName(quote, name)
       || castNameKey(quote) === castNameKey(name)) return false;
     if (speakers.has(castNameKey(name))) {
@@ -64,6 +93,7 @@ export function verifiedNonvisualCast(
       return literalNameRanges(stage, name).some(({ end }) => /^(?:は|が|、)\s*\S/u.test(stage.slice(end)));
     }));
   });
+  return [...channels, ...verified];
 }
 
 /** Conservative fallback for unambiguous screenplay syntax missed by the audit.
@@ -110,7 +140,7 @@ export function namedScreenplaySpeakers(source: readonly string[]): NamedScreenp
       if (result.size > MAX_NAMED_CAST) throw new CharacterAutofillIncompleteError();
     }
   }
-  return [...result.values()];
+  return [...result.values()].filter(speaker => !isChannelOnlyLabel(source, speaker.name));
 }
 
 /** Collect bounded syntactic speaker labels, including generic roles, for semantic audit. */
