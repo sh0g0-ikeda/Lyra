@@ -230,7 +230,7 @@ function normalizePagePrompt(
         layoutControl?.frames.find(frame => frame.readingOrder === panel.order)?.physicalPlacement,
       ),
     ),
-    qualityConstraints: buildQualityConstraints(page, orderedPanels.length, referenceRoles),
+    qualityConstraints: buildQualityConstraints(page, orderedPanels, referenceRoles),
     negativeConstraints: buildNegativeConstraints(page),
     styleLock: buildStyleLock(page, input.renderStyle ?? 'color'),
     dialogueMode: page.dialogueMode,
@@ -708,11 +708,11 @@ function buildLayoutInstruction(panelCount: number): string {
 
 function buildQualityConstraints(
   page: PagePromptContext,
-  panelCount: number,
+  panels: readonly Panel[],
   referenceRoles: NormalizedReferenceRole[],
 ): string[] {
   const constraints = [
-    `Maintain exactly ${panelCount} readable panels in right-to-left manga reading order.`,
+    `Maintain exactly ${panels.length} readable panels in right-to-left manga reading order.`,
     'Follow authored action, composition, and background cues. Each panel subject lock is authoritative: every listed subject must be visible and recognizable, and unlisted named subjects must not appear.',
     'Do not merge, swap, or substitute referenced subjects.',
     PAGE_VISUAL_INTEGRITY_POLICY,
@@ -727,7 +727,11 @@ function buildQualityConstraints(
   }
 
   if (page.pageDialogueToggle && page.dialogueMode !== 'balloon_only') {
-    constraints.push('Render required dialogue and SFX legibly and exactly with the locked speaker or narration role.');
+    const hasLettering = panels.some(panel => shouldBakeDialogueForPanel(page, panel)
+      && panel.dialogue.some(line => line.type !== 'sfx'));
+    constraints.push(hasLettering
+      ? 'Exact dialogue/SFX and speakers. Vertical Japanese: top to bottom, columns right to left. Horizontal only for foreign-language lines.'
+      : 'Render required dialogue and SFX legibly and exactly with the locked speaker or narration role.');
   }
 
   return constraints;

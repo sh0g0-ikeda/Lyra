@@ -86,7 +86,7 @@ describe('OpenAIPageAutofillCompiler', () => {
       },
       compilerProvider: 'openai',
       compilerModel: 'gpt-4o-2024-08-06',
-      compilerPromptVersion: 'page_autofill_v12',
+      compilerPromptVersion: 'page_autofill_v13',
     });
 
     const request = requests[0];
@@ -145,6 +145,7 @@ describe('OpenAIPageAutofillCompiler', () => {
     expect(systemPrompt).toMatch(/future state.{0,120}earlier panel/i);
     expect(systemPrompt).toMatch(/whole page at thumbnail size/i);
     expect(systemPrompt).toMatch(/tail tip.{0,120}grille/i);
+    expect(systemPrompt).toMatch(/tall.{0,75}vertical Japanese.{0,110}foreign.language/i);
     expect(systemPrompt).not.toContain('provide at least one short speech or thought line');
 
 

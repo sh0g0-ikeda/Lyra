@@ -457,7 +457,7 @@ describe('OpenAIPageEpisodePlanCompiler', () => {
       },
       compilerProvider: 'openai',
       compilerModel: 'gpt-5',
-      compilerPromptVersion: 'episode_page_plan_v23',
+      compilerPromptVersion: 'episode_page_plan_v24',
     });
 
     const request = requests[0];
@@ -480,6 +480,7 @@ describe('OpenAIPageEpisodePlanCompiler', () => {
     expect(systemPrompt).toMatch(/near the seam.{0,100}short tails/i);
     expect(systemPrompt).toMatch(/question.{0,80}upper right.{0,100}reply.{0,60}below/i);
     expect(systemPrompt).toMatch(/tail tip.{0,120}grille/i);
+    expect(systemPrompt).toMatch(/tall.{0,75}vertical Japanese.{0,110}foreign.language/i);
     expect(systemPrompt).toMatch(/without reading the dialogue.{0,200}too early/i);
     expect(systemPrompt).toMatch(/next saved panel/i);
     expect(systemPrompt).toMatch(/only the character sees it.{0,120}out of frame/i);

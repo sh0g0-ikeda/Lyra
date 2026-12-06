@@ -60,6 +60,9 @@ describe('OpenAIPageImageRenderer', () => {
     expect(prompt.indexOf(PAGE_VISUAL_INTEGRITY_POLICY)).toBeLessThan(prompt.indexOf('black-and-white manga'));
     // Check the actual image request, including paths where dialogue locks bypass compilation.
     expect(prompt).toMatch(/tail tip.{0,80}mouth/i);
+    expect(prompt).toMatch(/upright.{0,65}top to bottom.{0,50}right to left/i);
+    expect(prompt).toMatch(/short replies.{0,75}digits.{0,50}Latin/i);
+    expect(prompt).toMatch(/horizontal.{0,65}foreign.language.{0,70}alone/i);
     expect(prompt).toMatch(/radio.{0,80}grille.{0,80}listener/i);
     expect(prompt).toMatch(/thumbnail.{0,100}first panel/i);
     expect(prompt).toMatch(/late reveal.{0,100}contrast/i);

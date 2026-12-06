@@ -994,6 +994,50 @@ describe('PromptBuilder', () => {
     expect(result.compilerBrief).not.toContain('regenerate');
   });
 
+  // Spec §§3, 6: lettering is per baked entry. Preserve the script, speaker
+  // routing, and saved text visibility even when languages share one panel.
+  it('日英が混在するコマでは日本語の短い返事や英数字混じりのセリフも縦書きにする', async () => {
+    const panels = new FakePanelRepository();
+    panels.panels[0]!.dialogue = [
+      { entityId: 'entity-1', text: 'AIは3台？', type: 'speech', position: 'right' },
+      { entityId: 'entity-1', text: 'Yes!', type: 'shout', position: 'right' },
+      { entityId: 'entity-1', text: 'え？', type: 'thought', position: 'left' },
+      { entityId: null, text: '翌朝。', type: 'narration', position: 'left' },
+    ];
+    const result = await new PromptBuilder(
+      new FakePageRepository(), panels, new FakeEntityRepository(), new FakeCompositionGalleryRepository(),
+    ).buildPagePrompt({ userId: 'user-1', pageId: 'page-1', requestKind: 'initial', generationMode: 'standard' });
+    for (const text of [result.draftPrompt, result.compilerBrief]) {
+      expect(text).toMatch(/vertical Japanese.{0,90}top to bottom.{0,55}right to left/i);
+      expect(text).toMatch(/horizontal only for foreign.language lines/i);
+      for (const entry of panels.panels[0]!.dialogue) expect(text).toContain(entry.text);
+      expect(text).toContain('Required entries: 4');
+    }
+  });
+
+  it.each(['off', 'balloon_only', 'mixed', 'sfx', 'silent'] as const)(
+    '%s で画像内にセリフがない場合は縦書き指示を追加しない', async mode => {
+      const pages = new FakePageRepository();
+      pages.promptContext = buildPagePromptContext({
+        dialogueMode: mode === 'mixed' || mode === 'balloon_only' ? mode : 'image_baked',
+        pageDialogueToggle: mode !== 'off',
+      });
+      const panels = new FakePanelRepository();
+      const panel = panels.panels[0]!;
+      panel.dialogueInPanel = mode !== 'mixed';
+      if (mode === 'silent') panel.dialogue = [];
+      if (mode === 'sfx') panel.dialogue = [{ entityId: null, text: 'ドン', type: 'sfx', position: 'left' }];
+      const result = await new PromptBuilder(
+        pages, panels, new FakeEntityRepository(), new FakeCompositionGalleryRepository(),
+      ).buildPagePrompt({ userId: 'user-1', pageId: 'page-1', requestKind: 'initial', generationMode: 'standard' });
+      for (const text of [result.draftPrompt, result.compilerBrief]) {
+        expect(text).not.toMatch(/vertical Japanese/i);
+        if (mode === 'sfx') expect(text).toContain('ドン');
+        else expect(text).not.toContain('Dialogue lock for panel');
+      }
+    },
+  );
+
   it('omits dialogue instructions for balloon_only pages', async () => {
     const pageRepository = new FakePageRepository();
     pageRepository.promptContext = buildPagePromptContext({
