@@ -10,6 +10,37 @@ import type {
 } from '../../../../src/services/story/StoryAiClientPort.js';
 
 describe('CharacterAppearanceCoverage', () => {
+  // Spec §§3/6: recover only ages attached to the matched cast entry. The
+  // existing two extraction passes, stored field and job contract stay intact.
+  it('人物紹介で名前の直後にある括弧の年齢は抽出から漏れても本人に歳付きで残す', async () => {
+    const manuscript = '・ユキ（七十五） 女。店主。\n- タク (１６) 男性\n・ユキノ（４２歳） 医師。';
+    const client = new FakeStoryAiClient([
+      { name: 'ユキ', name_quote: '・ユキ（七十五） 女。', entity_type: 'character', appearance: [], changes: [] },
+      { name: 'タク', name_quote: '- タク (１６) 男性', entity_type: 'character',
+        appearance: [{ field: 'age_range', value: '１６', quote: 'タク (１６) 男性' }], changes: [] },
+      { name: 'ユキノ', name_quote: 'ユキノ（４２歳）', entity_type: 'character', appearance: [], changes: [] },
+    ], emptyCoverage());
+    const result = await extractCharacterAutofillWithCoverage(client, episode(manuscript));
+    expect(result.candidates.map(row => [row.name, row.structuredFields.age_range])).toEqual([
+      ['ユキ', '七十五歳'], ['タク', '16歳'], ['ユキノ', '42歳'],
+    ]);
+    expect(client.coverageRequests).toHaveLength(1);
+  });
+
+  it.each([
+    '・ユキ（10） 頭身', '・ユキ（10頭身） 女', '・ユキ（160cm） 女', '・ユキ（十代） 女',
+    '・ユキ（10〜12） 女', 'ユキ（10）「待って」', '台詞「ユキ（10） 女」',
+    '・ユキ（17） 女\n・ユキ（48） 女', '・ユキノ（75） 女\n・ユキ 女',
+    'ユキ（10）番の席に座る。', '・ユキ 女\n・ユキ（75）ではない。',
+  ])('人物紹介以外の数字や競合する年齢を保存しない場合 %s', async manuscript => {
+    const client = new FakeStoryAiClient([
+      { name: 'ユキ', name_quote: 'ユキ', entity_type: 'character', appearance: [], changes: [] },
+    ], emptyCoverage());
+    const result = await extractCharacterAutofillWithCoverage(client, episode(manuscript));
+    expect(result.candidates).toHaveLength(1);
+    expect(result.candidates[0]?.structuredFields.age_range).toBeUndefined();
+  });
+
   it('初回抽出の正式名を同じ台詞行の自己紹介で短い必須話者名へ結び付ける', async () => {
     const manuscript = '・ミオ 女\n・カブ大臣 男\nミオ「こんにちは」\n大臣「カブ大臣と申します。」';
     const client = new FakeStoryAiClient([

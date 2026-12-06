@@ -991,6 +991,29 @@ export function hasGroundedNonhumanIdentity(
     }));
 }
 
+// A screenplay cast entry can put an age in parentheses without a unit.
+// Match a complete credited name, never a number found in dialogue or prose.
+function castEntryAges(source: readonly string[]): Map<string, Set<string>> {
+  const ages = new Map<string, Set<string>>();
+  const entry = /^(?:([-+*・●•])\s*)?([^()「」『』:]{1,100}?)\s*\(\s*([0-9]{1,3}|[〇零一二三四五六七八九十百]{1,5})\s*(歳|才)?\s*\)(.*)$/u;
+  for (const text of source) {
+    for (const line of text.normalize('NFKC').split(/[\r\n]+/u)) {
+      const match = entry.exec(line.trim());
+      if (!match) continue;
+      const [, bullet, name, number, unit, tail = ''] = match;
+      if (!name || !number || uncertain.test(tail) || /^\s*(?:[「『]|頭身|cm\b|センチ|番|号|人目|回目)/iu.test(tail)) continue;
+      // Without a list marker or unit, require a clear profile descriptor.
+      if (!bullet && !unit && !/^\s*(?:[:、,]|(?:男|女)(?:性)?(?:[、。,\s]|$))/u.test(tail)) continue;
+      if (tail && !/^(?:[\s:、,。]|(?:男|女)(?:性)?(?:[、。,\s]|$))/u.test(tail)) continue;
+      const key = keyOf(name);
+      const values = ages.get(key) ?? new Set<string>();
+      values.add(number + '歳');
+      ages.set(key, values);
+    }
+  }
+  return ages;
+}
+
 export function buildCharacterAutofillCandidates(
   source: readonly string[],
   cast: CharacterAutofillExtraction,
@@ -1006,6 +1029,7 @@ export function buildCharacterAutofillCandidates(
     if (!aliases.some(alias => keyOf(alias) === keyOf(binding.surfaceName))) aliases.push(binding.surfaceName);
     aliasesByCanonical.set(key, aliases);
   }
+  const ages = castEntryAges(source);
   const candidates = named.map(person => {
     const canonicalName = canonicalBySurface.get(keyOf(person.name)) ?? person.name;
     const verifiedAliases = aliasesByCanonical.get(keyOf(canonicalName)) ?? [];
@@ -1056,6 +1080,14 @@ export function buildCharacterAutofillCandidates(
         const sources = groupedSources.get(assignment.field) ?? [];
         sources.push(assignment.source);
         groupedSources.set(assignment.field, sources);
+      }
+    }
+    if (person.entity_type === 'character') {
+      const profileAges = new Set(identityNames.flatMap(name => [...(ages.get(keyOf(name)) ?? [])]));
+      if (profileAges.size === 1) {
+        grouped.set('age_range', [...(grouped.get('age_range') ?? []), ...profileAges]);
+      } else if (profileAges.size > 1) {
+        grouped.delete('age_range');
       }
     }
     const nonhumanDetails = [...(grouped.get('distinctive_features') ?? [])];
