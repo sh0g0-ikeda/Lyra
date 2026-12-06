@@ -323,6 +323,7 @@ describe('OpenAIEpisodePlanAuditCompiler', () => {
     const sourceOwnedPrompt = JSON.stringify(requests[0]?.input);
     const legacyPrompt = JSON.stringify(requests[1]?.input);
     for (const prompt of [sourceOwnedPrompt, legacyPrompt]) {
+      expect(prompt).toMatch(/unregistered voice-only.{0,150}type=narration.{0,40}entity_id=null/i);
       expect(prompt).toMatch(/trace each spoken balloon.{0,160}crosses another tail.{0,40}another face/i);
       expect(prompt).toMatch(/repair the staging.{0,150}speaker IDs/i);
       expect(prompt).toContain('refer to turns by order and owner without quoting the dialogue');

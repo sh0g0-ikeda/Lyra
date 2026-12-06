@@ -16,7 +16,7 @@ describe('OpenAI character appearance coverage', () => {
         return {
           body: { output_text: requests.length === 1
             ? JSON.stringify({ characters: [] })
-            : JSON.stringify({ additions: [], unresolved: [], identity_bindings: [], identity_issues: [] }) },
+            : JSON.stringify({ additions: [], unresolved: [], identity_bindings: [], identity_issues: [], nonvisual_cast: [] }) },
           requestId: `req-${requests.length}`,
         };
       },
@@ -38,7 +38,7 @@ describe('OpenAI character appearance coverage', () => {
       format: { schema: { required: string[]; properties: Record<string, unknown> } };
     };
     expect(coverageText.format.schema.required).toEqual(
-      expect.arrayContaining(['additions', 'unresolved', 'identity_bindings', 'identity_issues']),
+      expect.arrayContaining(['additions', 'unresolved', 'identity_bindings', 'identity_issues', 'nonvisual_cast']),
     );
     expect(coverageText.format.schema.properties.identity_bindings).toMatchObject({
           type: 'array', maxItems: 30,
@@ -62,7 +62,7 @@ describe('OpenAI character appearance coverage', () => {
     const client = {
       postJson: async () => ({
         body: { output_text: JSON.stringify({
-          additions: [], unresolved: [], identity_issues: [], identity_bindings: [{
+          additions: [], unresolved: [], identity_issues: [], nonvisual_cast: [], identity_bindings: [{
             surface_name: '館長', canonical_name: '佐藤一郎',
             quote: '館長「佐藤一郎です」', relation: 'similar_name',
           }],
@@ -88,7 +88,7 @@ describe('OpenAI character appearance coverage', () => {
             name: 'ミオ', name_quote: 'ミオは黒い短髪である。', entity_type: 'character',
             appearance, changes: [],
           }],
-          unresolved: [], identity_bindings: [], identity_issues: [],
+          unresolved: [], identity_bindings: [], identity_issues: [], nonvisual_cast: [],
         }) },
         requestId: 'req-invalid-option',
       }),

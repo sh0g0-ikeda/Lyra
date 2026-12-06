@@ -71,7 +71,7 @@ describe('OpenAIEpisodeBeatPlanCompiler', () => {
       textPlan:{requiredTextBeats:['疑念の所在'],visualOnlyBeats:['傷に気づく'],densityReason:'観察を画像で伝える'},
       handoff: '次ページで傷に触れる行動へつなぐ。',
     });
-    expect(result.compilerPromptVersion).toBe('episode_beat_plan_v10');
+    expect(result.compilerPromptVersion).toBe('episode_beat_plan_v11');
     const request = requests[0];
     const input = request?.input as Array<{ content: Array<{ text: string }> }>;
     const text = request?.text as {
