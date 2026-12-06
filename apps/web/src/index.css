@@ -2941,7 +2941,7 @@ a {
 }
 
 .page-section-style-constraints {
-  order: 5;
+  order: -1;
   border-color: rgba(229, 199, 107, 0.24);
   background: rgba(229, 199, 107, 0.035);
 }
@@ -4393,9 +4393,60 @@ details.stack summary {
 .page-section-planning .section-toggle-actions .toolbar { grid-template-columns: minmax(0, 1fr); width: 100%; }
 .page-section-planning .skeleton-plan-button { width: 100%; min-height: 48px; justify-content: center; }
 
-/* Keep page and batch actions together without squeezing their labels on phones. */
-.page-generation-actions > .batch-generation { width: 100%; grid-column: 1 / -1; margin-bottom: 0; }
+/* Keep the next action on the right even when there is no previous step. */
+.creation-next-action { margin-left: auto; }
+.character-save-actions { display: flex; justify-content: flex-end; }
+
+/* Autofill and its batch actions share a row, wrapping as space requires. */
+.panel-section:has(.autofill-generation-actions) > .section-header { flex-wrap: wrap; }
+.section-toggle-actions:has(> .autofill-generation-actions) {
+  flex: 1 1 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+.autofill-generation-actions {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.autofill-generation-actions > button { flex: 1 1 240px; min-width: 0; }
+.autofill-generation-actions > .batch-generation,
+.autofill-generation-actions > .page-batch-controls { flex: 2 1 440px; min-width: 0; margin-bottom: 0; }
+.page-batch-controls, .page-art-direction-fields { padding: 0; margin: 0; border: 0; min-width: 0; }
+.page-batch-controls > .batch-generation { margin-bottom: 0; }
+.autofill-generation-actions .batch-generation-actions { display: flex; flex-wrap: wrap; }
+.autofill-generation-actions .batch-generation-actions > button { flex: 1 1 200px; min-width: 0; }
+.page-section-planning .autofill-generation-actions .skeleton-plan-button { width: auto; }
+
+.zoomable-image, .image-thumbnail-card { position: relative; display: block; min-width: 0; }
+.zoomable-image > img { display: block; width: 100%; }
+.image-thumbnail-card > .page-card, .image-thumbnail-card > .composition-card { width: 100%; height: 100%; }
+.image-zoom-button {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  width: 44px;
+  height: 44px;
+  background: #171717ed;
+  border-color: rgba(229, 199, 107, 0.5);
+  box-shadow: 0 2px 8px #0008;
+}
+.image-zoom-button:focus-visible { outline: 2px solid #e5c76b; outline-offset: 2px; }
 @media (max-width: 760px) {
-  .page-generation-actions,
-  .page-generation-actions .batch-generation-actions { grid-template-columns: minmax(0, 1fr); }
+  .panel-section:has(.autofill-generation-actions) > .section-header { flex-wrap: nowrap; }
+  .section-toggle-actions:has(> .autofill-generation-actions) { flex: 0 1 auto; }
+  .page-section-planning .autofill-generation-actions .skeleton-plan-button {
+    width: 100%;
+    min-width: 0;
+    white-space: normal;
+  }
+  .autofill-generation-actions { flex-direction: column; align-items: stretch; }
+  .autofill-generation-actions > button,
+  .autofill-generation-actions > .batch-generation,
+  .autofill-generation-actions > .page-batch-controls { flex: 0 1 auto; width: 100%; }
+  .autofill-generation-actions .batch-generation-actions { display: grid; grid-template-columns: minmax(0, 1fr); }
 }

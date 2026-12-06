@@ -118,6 +118,7 @@ type SubscriptionPlanCode = 'free' | 'standard' | 'premium' | 'enterprise_a' | '
 type ConsumerSubscriptionCheckoutPlanCode = 'standard' | 'premium';
 type SubscriptionCheckoutPlanCode = Exclude<SubscriptionPlanCode, 'free'>;
 type CreditCheckoutPackageCode = 'credits_200' | 'credits_1000' | 'credits_3000';
+const STORY_AI_UI_VISIBLE = false;
 type EnterprisePlanCode = 'enterprise_a' | 'enterprise_b' | 'enterprise_c';
 type OrganizationDetailPanelKey = 'billing' | 'usage' | 'invoices' | 'audit' | 'members' | 'invitations';
 
@@ -673,7 +674,7 @@ const UI_JA_DICTIONARY: Record<string, string> = {
   'No work selected': '作品が選択されていません',
   'Create or select a work from the left panel to start editing.': '左側で作品を作成または選択すると編集を始められます。',
   'Choose the current work, chapter, and episode while editing characters.': 'キャラ編集中の作品・章・話を選択します。',
-  'New character': '新規キャラ',
+  'New character': 'キャラ編集',
   'Importing image...': '画像を取り込み中...',
   'Drop or choose image': '画像をドロップまたは選択',
   'Select a preview and confirm it as the primary image.': 'プレビューを選んで確定します。',
@@ -835,7 +836,7 @@ const UI_JA_DICTIONARY: Record<string, string> = {
   'New episode title': '新しい話のタイトル',
   'Z-index': '重なり順',
   'Style constraints': '画風制約',
-  'Import reference': 'レファレンス取り込み',
+  'Import reference': '既存の画像からキャラを作る',
   'Upload a character image you already have. Lyra will use its appearance as a reference when creating your manga.':
     '手元のキャラクター画像をアップロードすると、その見た目を参考にLyraの漫画へ登場させられます。',
   'Preview / Confirm': 'プレビュー / 確定',
@@ -1662,10 +1663,9 @@ const tutorialSteps: Array<{
       { en: 'Add a chapter, then add episodes inside that chapter.', ja: '章を追加し、その章の中に話を追加します。' },
       { en: 'Write the episode in the full story field. This is the main source for page planning.', ja: '話は全体入力欄にまとめて書きます。ここがページ骨格やコマ内容の主な材料になります。' },
       {
-        en: 'On mobile, Save is directly before Story AI. On desktop, Save remains in the episode header.',
-        ja: 'スマホでは「保存」はストーリーAIの直前、PCでは話の入力欄の見出し部分にあります。',
+        en: 'On mobile, Save is available in the episode editor. On desktop, Save remains in the episode header.',
+        ja: 'スマホでは「保存」は話の入力欄の直下、PCでは話の入力欄の見出し部分にあります。',
       },
-      { en: 'Story AI can improve the current episode and apply the result back into the fields.', ja: 'ストーリーAIを使うと、現在の話を改善して入力欄へ反映できます。' },
       { en: 'Scenes are optional. Add location, time, and atmosphere when you want more control over page planning.', ja: 'シーンは任意です。場所・時間帯・雰囲気を細かく指定したい時だけ使います。' },
     ],
   },
@@ -1673,8 +1673,8 @@ const tutorialSteps: Array<{
     title: { en: 'Characters', ja: 'キャラクター' },
     steps: [
       {
-        en: 'On desktop, use New character in Character list. On mobile, use New character beside Reset draft and Delete in Character editor.',
-        ja: 'PCでは「キャラ一覧」、スマホでは「キャラ編集」の「下書きを戻す」「削除」の隣にある「新規キャラ」を使います。',
+        en: 'On desktop, use Character editor in Character list. On mobile, use Character editor beside Reset draft and Delete in Character editor.',
+        ja: 'PCでは「キャラ一覧」、スマホでは「キャラ編集」の「下書きを戻す」「削除」の隣にある「キャラ編集」を使います。',
       },
       { en: 'You do not need to fill every blank field. Save the selected character before generation.', ja: 'すべての空欄を埋める必要はありません。生成前に、選択中のキャラを保存してください。' },
       { en: 'Generate a full-body preview, then confirm the image you want to use as the reference.', ja: '全身プレビューを生成し、使いたい画像をレファレンスとして確定します。' },
@@ -5871,14 +5871,14 @@ function StudioShell(props: {
   </div>;
   const workflowFooter = <div className="creation-workflow-actions">
     {currentStepIndex > 0 ? <button className="ghost-button" onClick={() => setActiveTab(creationSteps[currentStepIndex - 1].view)} type="button">{pickUiText(uiLanguage, 'Previous step', '前の工程へ')}</button> : null}
-    {currentStepIndex < 2 ? <button className="primary-button" disabled={creationSteps[currentStepIndex + 1]?.disabled} onClick={() => setActiveTab(creationSteps[currentStepIndex + 1].view)} type="button">{pickUiText(uiLanguage, currentStepIndex === 0 ? 'Next: Characters' : 'Next: Pages', currentStepIndex === 0 ? '次へ：キャラクター' : '次へ：ページ')}</button> : null}
+    {currentStepIndex < 2 ? <button className="primary-button creation-next-action" disabled={creationSteps[currentStepIndex + 1]?.disabled} onClick={() => setActiveTab(creationSteps[currentStepIndex + 1].view)} type="button">{pickUiText(uiLanguage, currentStepIndex === 0 ? 'Next: Characters' : 'Next: Pages', currentStepIndex === 0 ? '次へ：キャラクター' : '次へ：ページ')}</button> : null}
   </div>;
   const readerPages = pages.filter((page) => page.generated_image !== null).sort((left, right) => left.page_number - right.page_number);
   const readerPageIndex = Math.min(readerPage, Math.max(0, readerPages.length - 1));
   const readablePage = readerPages[readerPageIndex];
   const renderReaderImage = (page: PageRecord): ReactNode => !canReadWebImage(page.generated_image, webImageDeliveryEnabled)
     ? <p>{imageDeliveryNotice(uiLanguage)}</p>
-    : <AuthenticatedImage alt={pickUiText(uiLanguage, `Page ${page.page_number}`, `${page.page_number}ページ`)} errorLabel={pickUiText(uiLanguage, 'Image could not be loaded.', '画像を読み込めませんでした。')} loadImage={() => api.exportPageImage(page.id, activeOrganizationId, page.generated_image, webImageDeliveryEnabled)} queryKey={scopedQueryKey(['page-image', page.id, page.generated_image?.generated_at, page.generated_image?.image_model, webImageDeliveryEnabled])} />;
+    : <AuthenticatedImage alt={pickUiText(uiLanguage, `Page ${page.page_number}`, `${page.page_number}ページ`)} errorLabel={pickUiText(uiLanguage, 'Image could not be loaded.', '画像を読み込めませんでした。')} loadImage={() => api.exportPageImage(page.id, activeOrganizationId, page.generated_image, webImageDeliveryEnabled)} onZoom={(url) => openImageLightbox(url, `${translateUiString(uiLanguage, 'Page')} ${page.page_number}`)} queryKey={scopedQueryKey(['page-image', page.id, page.generated_image?.generated_at, page.generated_image?.image_model, webImageDeliveryEnabled])} zoomLabel={pickUiText(uiLanguage, `Enlarge page ${page.page_number}`, `${page.page_number}ページを拡大`)} />;
   const readerPanel = <section className="manga-reader" aria-label={pickUiText(uiLanguage, 'Manga reader', '漫画リーダー')}>
     <header className="manga-library-heading"><div><h1>{pickUiText(uiLanguage, 'Assets', 'アセット')}</h1><p>{selectedWork?.title} {selectedEpisode?.title}</p></div>{selectionButton}</header>
     <div className="reader-toolbar"><button aria-pressed={readerLayout === 'rtl'} className="ghost-button" onClick={() => setReaderLayout('rtl')} type="button">{pickUiText(uiLanguage, 'Right to left', '右から左')}</button><button aria-pressed={readerLayout === 'vertical'} className="ghost-button" onClick={() => setReaderLayout('vertical')} type="button">{pickUiText(uiLanguage, 'Vertical', '縦読み')}</button><button className="ghost-button" disabled={selectedEpisode === null} onClick={() => setActiveTab('pages')} type="button">{pickUiText(uiLanguage, 'Open Pages', 'ページを開く')}</button></div>
@@ -6511,7 +6511,7 @@ function StudioShell(props: {
                     </div>
                   </PanelSection>
 
-                  <PanelSection
+                  {STORY_AI_UI_VISIBLE ? <PanelSection
                     title="Story AI"
                     className="story-ai-section"
                     subtitle="Story AI follows your instruction to improve the episode and rewrites it for reliable page and panel planning. Recommended before planning pages."
@@ -6699,7 +6699,7 @@ function StudioShell(props: {
                         </div>
                       </>
                     )}
-                  </PanelSection>
+                  </PanelSection> : null}
 
                   <PanelSection
                     title="Scenes"
@@ -6783,37 +6783,10 @@ function StudioShell(props: {
                         type="button"
                       >
                         <RefreshCw size={16} />
-                        {translateUiString(uiLanguage, 'New character')}
+                        {pickUiText(uiLanguage, 'Character editor', 'キャラ編集')}
                       </button>
                     }
                   >
-                    <GenerationBatchControls
-                      api={api}
-                      beforeQuote={async () => {
-                        if (isEntityDraftDirty()) {
-                          if (selectedEntity === null) {
-                            throw new Error(pickUiText(uiLanguage, 'Save the new character before batch generation.', '一括生成の前に新しいキャラクターを保存してください。'));
-                          }
-                          await saveCurrentEntityGenerationContext();
-                        }
-                      }}
-                      canGenerate={canCreateActiveOrganizationWorks && !paidGenerationBlocked}
-                      kind="character_references"
-                      language={uiLanguage}
-                      onCompleted={async () => {
-                        await invalidateScopedQuery(['entities', selectedWork.id]);
-                        if (selectedEntity !== null) {
-                          await Promise.all([
-                            invalidateScopedQuery(['entity-reference-set', selectedEntity.id]),
-                            invalidateScopedQuery(['entity-states', selectedEntity.id]),
-                          ]);
-                        }
-                      }}
-                      organizationId={activeOrganizationId}
-                      renderStyles={['color']}
-                      sessionKey={props.authSessionKey}
-                      workId={selectedWork.id}
-                    />
                     <CharacterPortraitPicker
                       key={JSON.stringify([props.authSessionKey, activeOrganizationId, selectedWork.id])}
                       api={api}
@@ -6827,14 +6800,46 @@ function StudioShell(props: {
                     />
                   </PanelSection>
 
-                  {selectedEpisode !== null && characterAutofillCapabilitiesQuery.data?.enabled === true ? <PanelSection title="Autofill character details" collapsible actions={<button className="secondary-button" disabled={busyAction !== null} onClick={() => {
-                    // The confirmation must happen before the server transaction writes any character or state.
-                    if (!confirmEntityNavigation()) return;
-                    if (isEntityDraftDirty()) discardEntityDraft();
-                    void runAction('Save named characters from this episode', runEpisodeCharacterAutofill);
-                  }} type="button"><Save size={16} />{pickUiText(uiLanguage, 'Autofill and save character details', 'キャラ情報を自動入力して保存')}</button>}>
-                    <p className="muted small">{pickUiText(uiLanguage, 'Extracts new characters from the entered story.', '入力されたストーリーから新規キャラクターを抽出します')}</p>
-                    {characterAutofillResult?.scope === readerScope && characterAutofillResult.result.version === selectedEpisode.version ? <div className="stack">
+                  <PanelSection title="Autofill character details" collapsible actions={
+                    <div className="autofill-generation-actions">
+                      {selectedEpisode !== null && characterAutofillCapabilitiesQuery.data?.enabled === true ? <button className="secondary-button" disabled={busyAction !== null} onClick={() => {
+                        // The confirmation must happen before the server transaction writes any character or state.
+                        if (!confirmEntityNavigation()) return;
+                        if (isEntityDraftDirty()) discardEntityDraft();
+                        void runAction('Save named characters from this episode', runEpisodeCharacterAutofill);
+                      }} type="button"><Save size={16} />{pickUiText(uiLanguage, 'Autofill and save character details', 'キャラ情報を自動入力して保存')}</button> : null}
+                      <GenerationBatchControls
+                        api={api}
+                        beforeQuote={async () => {
+                          if (isEntityDraftDirty()) {
+                            if (selectedEntity === null) {
+                              throw new Error(pickUiText(uiLanguage, 'Save the new character before batch generation.', '一括生成の前に新しいキャラクターを保存してください。'));
+                            }
+                            await saveCurrentEntityGenerationContext();
+                          }
+                        }}
+                        canGenerate={canCreateActiveOrganizationWorks && !paidGenerationBlocked}
+                        kind="character_references"
+                        language={uiLanguage}
+                        onCompleted={async () => {
+                          await invalidateScopedQuery(['entities', selectedWork.id]);
+                          if (selectedEntity !== null) {
+                            await Promise.all([
+                              invalidateScopedQuery(['entity-reference-set', selectedEntity.id]),
+                              invalidateScopedQuery(['entity-states', selectedEntity.id]),
+                            ]);
+                          }
+                        }}
+                        organizationId={activeOrganizationId}
+                        renderStyles={['color']}
+                        sessionKey={props.authSessionKey}
+                        workId={selectedWork.id}
+                      />
+                    </div>
+                  }>
+                    {selectedEpisode !== null && characterAutofillCapabilitiesQuery.data?.enabled === true ? <>
+                      <p className="muted small">{pickUiText(uiLanguage, 'Extracts new characters from the entered story.', '入力されたストーリーから新規キャラクターを抽出します')}</p>
+                      {characterAutofillResult?.scope === readerScope && characterAutofillResult.result.version === selectedEpisode.version ? <div className="stack">
                       {characterAutofillResult.result.characters.length === 0 && characterAutofillResult.result.skipped_names.length === 0 ? <div className="notice notice-info">
                         {pickUiText(uiLanguage, 'No named characters were found to save from this episode.', 'この話には保存する名前付きキャラクターが見つかりませんでした。')}
                       </div> : null}
@@ -6862,8 +6867,9 @@ function StudioShell(props: {
                           </div>
                         ))}
                       </details> : null}
-                    </div> : null}
-                  </PanelSection> : null}
+                      </div> : null}
+                    </> : <p className="muted small">{pickUiText(uiLanguage, 'Batch generation remains available for saved characters.', '保存済みキャラの一括生成はここから実行できます。')}</p>}
+                  </PanelSection>
 
                   {selectedEpisode !== null && characterAutofillCapabilitiesQuery.data?.enabled !== true && characterSuggestionCapabilitiesQuery.data?.enabled === true ? <PanelSection title="Character suggestions (legacy)" collapsible actions={<button className="secondary-button" disabled={busyAction !== null} onClick={() => void runAction('Find character suggestions', async () => {
                     const result = await api.getEpisodeCharacterSuggestions(selectedEpisode.id, { version: selectedEpisode.version }, activeOrganizationId);
@@ -6941,7 +6947,7 @@ function StudioShell(props: {
                           type="button"
                         >
                           <Plus size={16} />
-                          {translateUiString(uiLanguage, 'New character')}
+                          {pickUiText(uiLanguage, 'Character editor', 'キャラ編集')}
                         </button>
                         <button
                           className="ghost-button"
@@ -6978,6 +6984,7 @@ function StudioShell(props: {
                   >
                     <div className="muted small">{translateUiString(uiLanguage, 'You do not need to fill every blank field.')}</div>
                     <div className="form-grid two">
+                      <InputField label="Name" value={entityDraft.name} onChange={(value) => setEntityDraft({ ...entityDraft, name: value })} />
                       <SelectField
                         label="Type"
                         value={entityDraft.entity_type}
@@ -6993,7 +7000,6 @@ function StudioShell(props: {
                           ['object', 'Object'],
                         ]}
                       />
-                      <InputField label="Name" value={entityDraft.name} onChange={(value) => setEntityDraft({ ...entityDraft, name: value })} />
                     </div>
                     <div className="entity-reference-import">
                       <div className="entity-reference-import-header">
@@ -7053,7 +7059,7 @@ function StudioShell(props: {
                         )}
                       </span>
                     </div>
-                    <div className="toolbar">
+                    <div className="toolbar character-save-actions">
                       {entityEditorMode === 'create' || (selectedEntityId.length === 0 && entities.length === 0) ? (
                         <button
                           className="secondary-button"
@@ -7127,23 +7133,24 @@ function StudioShell(props: {
                         {translateUiString(uiLanguage, 'Preview generation costs 1 credit.')}
                       </span>
                     </div>
-                    {selectedEntity !== null ? (
-                      <div className="toolbar">
+                    <div className="toolbar">
                         <button
                           className="secondary-button"
-                          disabled={entityReferenceGenerationBlocked || draftImportedReference?.entityId === selectedEntity.id}
+                          disabled={selectedEntity === null || entityReferenceGenerationBlocked || draftImportedReference?.entityId === selectedEntity?.id}
                           onClick={() =>
                             void runEntityAction('Generate reference', async () => {
+                              if (selectedEntity === null) return;
+                              const entityId = selectedEntity.id;
                               await saveCurrentEntityGenerationContext();
                               setGeneratedReferenceCandidatesByEntityId((current) => ({
                                 ...current,
-                                [selectedEntity.id]: [],
+                                [entityId]: [],
                               }));
                               setReferenceSelection([]);
                               setReferencePrimaryKey('');
-                              const sourceCandidateToken = uploadedReferenceSourceByEntityId[selectedEntity.id];
+                              const sourceCandidateToken = uploadedReferenceSourceByEntityId[entityId];
                               const result = await api.generatePreferredEntityReference(
-                                selectedEntity.id,
+                                entityId,
                                 sourceCandidateToken,
                                 activeOrganizationId,
                               );
@@ -7157,9 +7164,11 @@ function StudioShell(props: {
                         </button>
                         <button
                           className="primary-button"
-                          disabled={referenceConfirmationBlocked}
+                          disabled={selectedEntity === null || referenceConfirmationBlocked}
                           onClick={() =>
                             void runEntityAction('Confirm references', async () => {
+                              if (selectedEntity === null) return;
+                              const entityId = selectedEntity.id;
                               const selectedReferenceKeys = Array.from(
                                 new Set(
                                   referencePrimaryKey.length > 0
@@ -7168,7 +7177,7 @@ function StudioShell(props: {
                                 ),
                               );
                               await api.confirmEntityReference(
-                                selectedEntity.id,
+                                entityId,
                                 {
                                   selected_candidate_tokens: selectedReferenceKeys,
                                   primary_candidate_token: referencePrimaryKey,
@@ -7178,10 +7187,10 @@ function StudioShell(props: {
                               );
                               setUploadedReferenceCandidatesByEntityId((current) => {
                                 const nextValue = { ...current };
-                                delete nextValue[selectedEntity.id];
+                                delete nextValue[entityId];
                                 return nextValue;
                               });
-                              await invalidateScopedQuery(['entity-reference-set', selectedEntity.id]);
+                              await invalidateScopedQuery(['entity-reference-set', entityId]);
                               await invalidateScopedQuery(['page-generation-readiness']);
                             })
                           }
@@ -7190,22 +7199,8 @@ function StudioShell(props: {
                           <Check size={16} />
                           {translateUiString(uiLanguage, 'Confirm')}
                         </button>
-                      </div>
-                    ) : null}
-                    <section aria-label={translateUiString(uiLanguage, 'More flexible generation')}>
-                      <h3>{translateUiString(uiLanguage, 'More flexible generation')}</h3>
-                      <p className="muted">{translateUiString(uiLanguage, 'More flexible generation: Hy4 Preview (Tencent). Requests and references are not sent to OpenAI image models. Images are available only on the web.')}</p>
-                      <p className="muted">{translateUiString(uiLanguage, 'Characters confirmed with flexible generation cannot be used for standard page generation. Generate and confirm a standard preview to use standard page generation again.')}</p>
-                      <div className="toolbar">
-                        <button className="secondary-button" disabled type="button" aria-describedby="hy4-character-unavailable">
-                          {translateUiString(uiLanguage, 'Generate in color (Hy4 Preview)')}
-                        </button>
-                        <button className="secondary-button" disabled type="button" aria-describedby="hy4-character-unavailable">
-                          {translateUiString(uiLanguage, 'Generate in black and white (Hy4 Preview)')}
-                        </button>
-                      </div>
-                      <p className="muted" id="hy4-character-unavailable">{translateUiString(uiLanguage, 'We are checking the Hy4 Preview image generation and reference-image editing API. It is not available yet.')}</p>
-                    </section>
+                    </div>
+                    {selectedEntity === null ? <p className="muted">{pickUiText(uiLanguage, 'Create the character first to generate and confirm a preview.', '先にキャラを作成すると、プレビュー生成と確定を使えます。')}</p> : null}
                     {draftImportedReference?.entityId === selectedEntity?.id && draftImportedReference !== null ? (
                       <button className="secondary-button" disabled={busyAction !== null || importingImage} type="button"
                         onClick={() => void runEntityAction('Attach imported image', async () => {await attachDraftReferenceCandidate(draftImportedReference);})}>
@@ -7325,7 +7320,9 @@ function StudioShell(props: {
                                       )
                                     }
                                     onClick={(url) => openImageLightbox(url, translateUiString(uiLanguage, 'Confirmed references'))}
+                                    onZoom={(url) => openImageLightbox(url, translateUiString(uiLanguage, 'Confirmed references'))}
                                     queryKey={scopedQueryKey(['entity-reference-image', selectedEntity?.id, image.ref_id, image.created_at, image.image_model, webImageDeliveryEnabled])}
+                                    zoomLabel={pickUiText(uiLanguage, 'Enlarge confirmed reference', '確定済みレファレンスを拡大')}
                                   />}
                                 </div>
                                 <div className="reference-card-body">
@@ -7373,12 +7370,56 @@ function StudioShell(props: {
               {activeTab === 'pages' && selectedEpisode !== null ? (
                 <>
                   <div className="page-sections-stack">
+                  {selectedPage !== null ? (
+                    <PanelSection
+                      title="Page art direction"
+                      subtitle="Keep generated pages visually consistent by adding an art reference and the desired linework, color, or mood."
+                      className="page-section-style-constraints"
+                      compact
+                      collapsible
+                      actions={
+                        <button
+                          className="secondary-button"
+                          disabled={pageDesignStage !== null}
+                          onClick={() =>
+                            void runAction('Save page settings', async () => {
+                              await persistCurrentPage();
+                              await invalidateScopedQuery(['pages', selectedEpisode.id]);
+                            })
+                          }
+                          type="button"
+                        >
+                          <Save size={16} />
+                          {translateUiString(uiLanguage, 'Save')}
+                        </button>
+                      }
+                    >
+                      <fieldset className="page-art-direction-fields" disabled={pageDesignStage !== null}>
+                        <div className="form-grid two">
+                          <InputField
+                            label="Art style reference"
+                            value={pageSettingsDraft.style_reference_title}
+                            onChange={(value) =>
+                              setPageSettingsDraft((current) => ({ ...current, style_reference_title: value }))
+                            }
+                          />
+                          <InputField
+                            label="Visual direction notes"
+                            value={pageSettingsDraft.style_reference_notes}
+                            onChange={(value) =>
+                              setPageSettingsDraft((current) => ({ ...current, style_reference_notes: value }))
+                            }
+                          />
+                        </div>
+                      </fieldset>
+                    </PanelSection>
+                  ) : null}
                   <PanelSection
                     title="Page planning"
                     className="page-section-planning"
                     collapsible
                     actions={
-                      <div className="toolbar">
+                      <div className="autofill-generation-actions">
                         <button className="primary-button skeleton-plan-button" disabled={
                           skeletonActionDisabled || pageDesignStage !== null || selectedEpisodePageSkeletonJob !== null ||
                           selectedEpisodeStoryAutofillJob !== null || pageSkeletonBlocked || storyApplyBlocked ||
@@ -7388,6 +7429,26 @@ function StudioShell(props: {
                             ? <LoaderCircle className="spin" size={16} /> : <Sparkles size={16} />}
                           {pickUiText(uiLanguage, 'Design pages and autofill from story', 'ページを設計してストーリーから自動入力')}
                         </button>
+                        <fieldset className="page-batch-controls" disabled={pageDesignStage !== null}>
+                          <GenerationBatchControls
+                            api={api}
+                            beforeQuote={saveCurrentPageGenerationContext}
+                            canGenerate={selectedPage !== null && canCreateActiveOrganizationWorks && !paidGenerationBlocked}
+                            episodeId={selectedEpisode.id}
+                            kind="pages"
+                            language={uiLanguage}
+                            onCompleted={async () => {
+                              await invalidateScopedQuery(['pages', selectedEpisode.id]);
+                              if (selectedPage !== null) {
+                                await invalidateScopedQuery(['page', selectedPage.id]);
+                              }
+                            }}
+                            organizationId={activeOrganizationId}
+                            renderStyles={['color', 'monochrome']}
+                            sessionKey={props.authSessionKey}
+                            workId={selectedWork?.id ?? null}
+                          />
+                        </fieldset>
                       </div>
                     }
                   >
@@ -7455,40 +7516,17 @@ function StudioShell(props: {
                   <PanelSection title="Pages" className="page-section-pages" collapsible>
                     <div className="page-grid">
                       {pages.map((page) => (
-                        <button
+                        <PageThumbnailCard
+                          activeOrganizationId={activeOrganizationId}
+                          api={api}
                           key={page.id}
-                          className={`page-card ${selectedPage?.id === page.id ? 'active' : ''}`}
-                          onClick={() => selectPageForEditing(page.id)}
-                          type="button"
-                        >
-                          <div className="page-card-header">
-                            <strong>{page.page_number}</strong>
-                            <StatusBadge value={page.status} />
-                          </div>
-                          {page.generated_image !== null && !canReadWebImage(page.generated_image, webImageDeliveryEnabled) ? (
-                            <div className="page-placeholder">{imageDeliveryNotice(uiLanguage)}</div>
-                          ) : page.generated_image !== null ? (
-                            <AuthenticatedImage
-                              loadImage={() => api.exportPageImage(page.id, activeOrganizationId, page.generated_image, webImageDeliveryEnabled)}
-                              loading="lazy"
-                              onDoubleClick={(url) => openImageLightbox(url, `${translateUiString(uiLanguage, 'Page')} ${page.page_number}`)}
-                              placeholderClassName="page-placeholder"
-                              queryKey={scopedQueryKey(['page-image', page.id, page.generated_image.generated_at, page.generated_image.image_model, webImageDeliveryEnabled])}
-                            />
-                          ) : (
-                            <div className="page-placeholder">
-                              <LayoutGrid size={18} />
-                            </div>
-                          )}
-                          <div className="page-meta-list">
-                            <span>
-                              {uiLanguage === 'ja'
-                                ? `枠 ${page.frame_count} / コマ ${page.panel_count}`
-                                : `frames ${page.frame_count} / panels ${page.panel_count}`}
-                            </span>
-                            <span>{translateUiString(uiLanguage, 'Double-click image to enlarge')}</span>
-                          </div>
-                        </button>
+                          onPreview={(url) => openImageLightbox(url, `${translateUiString(uiLanguage, 'Page')} ${page.page_number}`)}
+                          onSelect={() => selectPageForEditing(page.id)}
+                          page={page}
+                          scopedQueryKey={scopedQueryKey}
+                          selected={selectedPage?.id === page.id}
+                          webImageDeliveryEnabled={webImageDeliveryEnabled}
+                        />
                       ))}
                     </div>
                   </PanelSection>
@@ -7900,24 +7938,33 @@ function StudioShell(props: {
                         />
                         <div className="composition-strip">
                           {compositions.slice(0, 10).map((composition) => (
-                            <button
-                              key={composition.id}
-                              className="composition-card"
-                              onClick={() =>
-                                setPanelDraft((current) => ({
-                                  ...current,
-                                  composition_source: 'gallery',
-                                  composition_gallery_item_id: composition.id,
-                                  composition_prompt: composition.composition_prompt,
-                                  shot_type: composition.shot_type ?? '',
-                                  angle: composition.angle ?? '',
-                                }))
-                              }
-                              type="button"
-                            >
-                              {composition.preview_cdn_url !== null ? <img alt="" src={composition.preview_cdn_url} /> : <div className="thumb-placeholder" />}
-                              <span>{composition.name}</span>
-                            </button>
+                            <div className="image-thumbnail-card" key={composition.id}>
+                              <button
+                                className="composition-card"
+                                onClick={() =>
+                                  setPanelDraft((current) => ({
+                                    ...current,
+                                    composition_source: 'gallery',
+                                    composition_gallery_item_id: composition.id,
+                                    composition_prompt: composition.composition_prompt,
+                                    shot_type: composition.shot_type ?? '',
+                                    angle: composition.angle ?? '',
+                                  }))
+                                }
+                                type="button"
+                              >
+                                {composition.preview_cdn_url !== null ? <img alt="" src={composition.preview_cdn_url} /> : <div className="thumb-placeholder" />}
+                                <span>{composition.name}</span>
+                              </button>
+                              {composition.preview_cdn_url !== null ? <button
+                                aria-label={pickUiText(uiLanguage, `Enlarge ${composition.name}`, `${composition.name}を拡大`)}
+                                className="icon-button image-zoom-button"
+                                onClick={() => openImageLightbox(composition.preview_cdn_url ?? '', composition.name)}
+                                type="button"
+                              >
+                                <ZoomIn size={16} />
+                              </button> : null}
+                            </div>
                           ))}
                         </div>
                         {selectedPanel !== null ? (
@@ -8008,24 +8055,6 @@ function StudioShell(props: {
                               <Play size={16} />
                               {pickUiText(uiLanguage, 'Generate monochrome page', 'このページを生成（推奨）（モノクロ）')}
                             </button>
-                            <GenerationBatchControls
-                              api={api}
-                              beforeQuote={saveCurrentPageGenerationContext}
-                              canGenerate={canCreateActiveOrganizationWorks && !paidGenerationBlocked}
-                              episodeId={selectedEpisode.id}
-                              kind="pages"
-                              language={uiLanguage}
-                              onCompleted={async () => {
-                                await invalidateScopedQuery(['pages', selectedEpisode.id]);
-                                if (selectedPage !== null) {
-                                  await invalidateScopedQuery(['page', selectedPage.id]);
-                                }
-                              }}
-                              organizationId={activeOrganizationId}
-                              renderStyles={['color', 'monochrome']}
-                              sessionKey={props.authSessionKey}
-                              workId={selectedWork?.id ?? null}
-                            />
                             <button
                               className="ghost-button"
                               onClick={() =>
@@ -8071,21 +8100,6 @@ function StudioShell(props: {
                           </span>
                         </div>
                         <p className="muted">{translateUiString(uiLanguage, 'Standard generation: GPT Image 2 (OpenAI)')}</p>
-                        <section aria-label={translateUiString(uiLanguage, 'More flexible generation')}>
-                          <h3>{translateUiString(uiLanguage, 'More flexible generation')}</h3>
-                          <p className="muted">{translateUiString(uiLanguage, 'More flexible generation: Hy4 Preview (Tencent). Requests and references are not sent to OpenAI image models. Images are available only on the web.')}</p>
-                          <div className="toolbar">
-                            <button className="secondary-button" disabled type="button" aria-describedby="hy4-preview-unavailable">
-                              {translateUiString(uiLanguage, 'Generate in color (Hy4 Preview)')}
-                            </button>
-                            <button className="secondary-button" disabled type="button" aria-describedby="hy4-preview-unavailable">
-                              {translateUiString(uiLanguage, 'Generate in black and white (Hy4 Preview)')}
-                            </button>
-                          </div>
-                          <p className="muted" id="hy4-preview-unavailable">
-                            {translateUiString(uiLanguage, 'We are checking the Hy4 Preview image generation and reference-image editing API. It is not available yet.')}
-                          </p>
-                        </section>
                         {hasUnsavedFrameGeometry ? <p role="status" className="muted">{pickUiText(uiLanguage, 'Save frame geometry before generating.', '生成する前にコマ形状を保存してください。')}</p> : null}
                         <GenerationReadinessNotice
                           blockers={pageGenerationBlockers}
@@ -8101,51 +8115,13 @@ function StudioShell(props: {
                               loadImage={() => api.exportPageImage(selectedPage.id, activeOrganizationId, selectedPage.generated_image, webImageDeliveryEnabled)}
                               loading="eager"
                               onDoubleClick={(url) => openImageLightbox(url, `${translateUiString(uiLanguage, 'Page')} ${selectedPage.page_number}`)}
+                              onZoom={(url) => openImageLightbox(url, `${translateUiString(uiLanguage, 'Page')} ${selectedPage.page_number}`)}
                               placeholderClassName="page-placeholder generated-image"
                               queryKey={scopedQueryKey(['page-image', selectedPage.id, selectedPage.generated_image.generated_at, selectedPage.generated_image.image_model, webImageDeliveryEnabled])}
+                              zoomLabel={pickUiText(uiLanguage, `Enlarge page ${selectedPage.page_number}`, `${selectedPage.page_number}ページを拡大`)}
                             />
                           </div>
                         ) : null}
-                      </PanelSection>
-
-                      <PanelSection
-                        title="Page art direction"
-                        subtitle="Keep generated pages visually consistent by adding an art reference and the desired linework, color, or mood."
-                        className="page-section-style-constraints"
-                        compact
-                        collapsible
-                        actions={
-                          <button
-                            className="secondary-button"
-                            onClick={() =>
-                              void runAction('Save page settings', async () => {
-                                await persistCurrentPage();
-                                await invalidateScopedQuery(['pages', selectedEpisode.id]);
-                              })
-                            }
-                            type="button"
-                          >
-                            <Save size={16} />
-                            {translateUiString(uiLanguage, 'Save')}
-                          </button>
-                        }
-                      >
-                        <div className="form-grid two">
-                          <InputField
-                            label="Art style reference"
-                            value={pageSettingsDraft.style_reference_title}
-                            onChange={(value) =>
-                              setPageSettingsDraft((current) => ({ ...current, style_reference_title: value }))
-                            }
-                          />
-                          <InputField
-                            label="Visual direction notes"
-                            value={pageSettingsDraft.style_reference_notes}
-                            onChange={(value) =>
-                              setPageSettingsDraft((current) => ({ ...current, style_reference_notes: value }))
-                            }
-                          />
-                        </div>
                       </PanelSection>
 
                       <PanelSection title="Export" className="page-section-export" collapsible mobileDefaultCollapsed>
@@ -8221,10 +8197,10 @@ function StudioShell(props: {
       </dialog> : null}
       {lightboxImageUrl !== null ? (
         <div className="image-lightbox" onClick={closeImageLightbox} role="presentation">
-          <div className="image-lightbox-dialog" onClick={(event) => event.stopPropagation()} role="dialog" aria-modal="true">
+          <div aria-label={lightboxTitle} className="image-lightbox-dialog" onClick={(event) => event.stopPropagation()} role="dialog" aria-modal="true">
             <div className="image-lightbox-header">
               <strong>{lightboxTitle}</strong>
-              <button className="ghost-button image-lightbox-close" onClick={closeImageLightbox} type="button">
+              <button aria-label={pickUiText(uiLanguage, 'Close enlarged image', '拡大画像を閉じる')} className="ghost-button image-lightbox-close" onClick={closeImageLightbox} type="button">
                 {'\u00d7'}
               </button>
             </div>
@@ -8337,6 +8313,77 @@ function CharacterThumbnailCard(props: CharacterPhotoSource & {
   </div>;
 }
 
+function PageThumbnailCard(props: {
+  activeOrganizationId: string | null;
+  api: LyraApiClient;
+  onPreview: (url: string) => void;
+  onSelect: () => void;
+  page: PageRecord;
+  scopedQueryKey: (key: readonly unknown[]) => readonly unknown[];
+  selected: boolean;
+  webImageDeliveryEnabled?: boolean;
+}): React.JSX.Element {
+  const language = useContext(UiLanguageContext);
+  const image = props.page.generated_image;
+  const readable = image !== null && canReadWebImage(image, props.webImageDeliveryEnabled);
+  const { imageQuery, objectUrl } = useAuthenticatedImage({
+    enabled: readable,
+    queryKey: props.scopedQueryKey([
+      'page-image',
+      props.page.id,
+      image?.generated_at,
+      image?.image_model,
+      props.webImageDeliveryEnabled,
+    ]),
+    loadImage: async () => {
+      if (image === null) throw new Error('No generated page image.');
+      return props.api.exportPageImage(
+        props.page.id,
+        props.activeOrganizationId,
+        image,
+        props.webImageDeliveryEnabled,
+      );
+    },
+  });
+  return (
+    <div className="image-thumbnail-card">
+      <button className={`page-card ${props.selected ? 'active' : ''}`} onClick={props.onSelect} type="button">
+        <div className="page-card-header">
+          <strong>{props.page.page_number}</strong>
+          <StatusBadge value={props.page.status} />
+        </div>
+        {image !== null && !readable ? (
+          <div className="page-placeholder">{imageDeliveryNotice(language)}</div>
+        ) : objectUrl !== null ? (
+          <img alt="" decoding="async" loading="lazy" src={objectUrl} />
+        ) : image !== null ? (
+          <div className="page-placeholder image-loading-placeholder">
+            {imageQuery.isFetching ? <span className="image-loading-dot" aria-hidden="true" /> : null}
+            {imageQuery.isError ? <span className="image-load-error">{pickUiText(language, 'Image could not be loaded.', '画像を読み込めませんでした。')}</span> : null}
+          </div>
+        ) : (
+          <div className="page-placeholder"><LayoutGrid size={18} /></div>
+        )}
+        <div className="page-meta-list">
+          <span>{language === 'ja'
+            ? `枠 ${props.page.frame_count} / コマ ${props.page.panel_count}`
+            : `frames ${props.page.frame_count} / panels ${props.page.panel_count}`}</span>
+        </div>
+      </button>
+      {objectUrl !== null ? (
+        <button
+          aria-label={pickUiText(language, `Enlarge page ${props.page.page_number}`, `${props.page.page_number}ページを拡大`)}
+          className="icon-button image-zoom-button"
+          onClick={() => props.onPreview(objectUrl)}
+          type="button"
+        >
+          <ZoomIn size={16} />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 interface AuthenticatedImageSource {
   enabled?: boolean;
   loadImage: () => Promise<BlobResponse>;
@@ -8378,7 +8425,9 @@ function AuthenticatedImage(props: AuthenticatedImageSource & {
   loading?: 'eager' | 'lazy';
   onClick?: (url: string) => void;
   onDoubleClick?: (url: string) => void;
+  onZoom?: (url: string) => void;
   placeholderClassName?: string;
+  zoomLabel?: string;
 }) {
   const { imageQuery, objectUrl } = useAuthenticatedImage(props);
   if (objectUrl === null) {
@@ -8391,7 +8440,7 @@ function AuthenticatedImage(props: AuthenticatedImageSource & {
     );
   }
 
-  return (
+  const image = (
     <img
       alt={props.alt ?? ''}
       className={props.className}
@@ -8409,6 +8458,21 @@ function AuthenticatedImage(props: AuthenticatedImageSource & {
       }
       src={objectUrl}
     />
+  );
+  if (props.onZoom === undefined) return image;
+
+  return (
+    <div className="zoomable-image">
+      {image}
+      <button
+        aria-label={props.zoomLabel ?? 'Enlarge image'}
+        className="icon-button image-zoom-button"
+        onClick={() => props.onZoom?.(objectUrl)}
+        type="button"
+      >
+        <ZoomIn size={16} />
+      </button>
+    </div>
   );
 }
 
@@ -8435,14 +8499,24 @@ function ReferenceCandidateImage(props: {
   if (!imageAllowed) return <p className="muted">{imageDeliveryNotice(language)}</p>;
   if (directUrl !== undefined && directUrl.trim().length > 0 && !directUrlFailed) {
     return (
-      <img
-        alt=""
-        decoding="async"
-        loading="lazy"
-        onClick={() => props.onClick(directUrl)}
-        onError={() => setDirectUrlFailed(true)}
-        src={directUrl}
-      />
+      <div className="zoomable-image">
+        <img
+          alt=""
+          decoding="async"
+          loading="lazy"
+          onClick={() => props.onClick(directUrl)}
+          onError={() => setDirectUrlFailed(true)}
+          src={directUrl}
+        />
+        <button
+          aria-label={pickUiText(language, 'Enlarge generated preview', '生成プレビューを拡大')}
+          className="icon-button image-zoom-button"
+          onClick={() => props.onClick(directUrl)}
+          type="button"
+        >
+          <ZoomIn size={16} />
+        </button>
+      </div>
     );
   }
 
@@ -8460,7 +8534,9 @@ function ReferenceCandidateImage(props: {
         )
       }
       onClick={props.onClick}
+      onZoom={props.onClick}
       queryKey={props.queryKey}
+      zoomLabel={pickUiText(language, 'Enlarge generated preview', '生成プレビューを拡大')}
     />
   );
 }
