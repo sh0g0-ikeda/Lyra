@@ -96,7 +96,7 @@ export function ReceivePage(): React.JSX.Element {
   },[hash]);
   if(loading)return <main className="orihime ori-receive" aria-busy="true"><Stardust/><meta name="referrer" content="no-referrer"/><h1>漫画の受取を準備しています…</h1><p>そのままお待ちください。</p></main>;
   if(url===null)return <main className="orihime ori-receive"><Stardust/><meta name="referrer" content="no-referrer"/><h1>{linkError==='expired'?'受取リンクの有効期限が切れています':'受取リンクを確認できません'}</h1><p>{linkError==='unavailable'?'通信を確認し、この画面を再読み込みしてください。':'展示端末で新しいQRを表示して、もう一度読み取ってください。'}</p></main>;
-  return <main className="orihime ori-receive"><Stardust/><meta name="referrer" content="no-referrer"/><p className="ori-kicker">Lyra Orihime</p><h1>作った漫画を、スマホへ。</h1><p className="ori-receive-lead">ストアを開いてから<br/>漫画を受け取る</p><p>お使いのストアを開くと、約2秒後、またはストアからこの画面に戻ったときに漫画PDFを開きます。アプリのインストールは不要です。</p>
+  return <main className="orihime ori-receive"><Stardust/><meta name="referrer" content="no-referrer"/><p className="ori-kicker">Lyra Orihime</p><h1>作った漫画をダウンロードしよう！</h1><p className="ori-receive-lead">下のボタンを押すと漫画をダウンロードできます!</p><p>せっかくですのでアプリストアからLyraのインストールもお願いします！</p>
     <div className="ori-store-buttons">
       <a className="ori-store-button" href={IOS_STORE_URL} target="_blank" rel="noopener noreferrer" aria-label="App Storeを開いて漫画を受け取る" onClick={queueStoreDownload}><StoreLogo platform="apple"/><span><strong>iPhone / iPad</strong><small>App Storeを開いて受け取る</small></span></a>
       <a className="ori-store-button" href={ANDROID_STORE_URL} target="_blank" rel="noopener noreferrer" aria-label="Google Playを開いて漫画を受け取る" onClick={queueStoreDownload}><StoreLogo platform="android"/><span><strong>Android</strong><small>Google Playを開いて受け取る</small></span></a>
