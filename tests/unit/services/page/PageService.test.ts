@@ -2030,7 +2030,7 @@ describe('PageService', () => {
           const pages = structuredClone(result.plan.pages);
           if (reason === 'missing') pages.pop();
           if (reason === 'duplicate') pages[1] = { ...pages[1]!, pageId: pages[0]!.pageId, pageNumber: pages[0]!.pageNumber };
-          if (reason === 'foreign') pages[0]!.pageId = 'foreign-page';
+          if (reason === 'foreign') pages[0]!.pageId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
           if (reason === 'number') pages[0]!.pageNumber = 99;
           if (reason === 'crossed') [pages[0]!.pageNumber, pages[1]!.pageNumber] = [pages[1]!.pageNumber, pages[0]!.pageNumber];
           return { ...result, plan: { pages } };
@@ -2162,6 +2162,41 @@ describe('PageService', () => {
     expect(beat.inputs).toHaveLength(1);
     expect(persistence.calls).toHaveLength(0);
     expect(panels.updatedPanels).toHaveLength(0);
+  });
+
+  it.each([true, false])('状態オートフィルのページ対応修復結果が%sの場合は保存とジョブ完了を一括して扱う', async repaired => {
+    const context = buildMultiPageEpisodePlanningContext(3);
+    context.stateLibrary = [];
+    const repository = new FakePageRepository();
+    repository.episodePlanningContext = context;
+    const panels = new FakePanelRepository();
+    const assignments = new FakePanelEntityAssignmentService();
+    let completions = 0;
+    const persistence = new FakeEpisodePlanPersistence(context, {
+      pageRepository: repository, panelRepository: panels, panelEntityAssignmentService: assignments,
+      completeStoryAutofillJob: async () => { completions += 1; return true; },
+    });
+    const beat = new FakeEpisodeBeatPlanCompiler();
+    const compiler = { compileBeatPlan: async (input: CompileEpisodeBeatPlanInput) => {
+      const result = await beat.compileBeatPlan(input);
+      return repaired && beat.inputs.length > 1 ? result : { ...result, plan: { pages: result.plan.pages.slice(1) } };
+    } };
+    const stateCompiler = { compileStateTransitions: async () => ({
+      plan: { transitions: [], unresolved: [] }, compilerProvider: 'openai' as const,
+      compilerModel: 'test', compilerPromptVersion: 'episode_state_transition_v6',
+    }) };
+    const service = new PageService(repository, panels, assignments, new FakePageAutofillCompiler(),
+      new ChunkAwareEpisodePagePlanCompiler(), undefined, compiler,
+      new FakeEpisodePlanAuditCompiler(), true, { inlineRepairEnabled: true }, persistence, stateCompiler);
+    const result = service.autofillEpisodeFromStory('user-1', 'episode-1', 'ja', undefined, null,
+      { jobId: 'job-1', checkpoint: async () => undefined, beginCommit: async () => undefined },
+      { statePlanVersion: 'episode_state_plan_v1', stateAssignmentPolicy: 'overwrite_existing', allowVisualStateFallback: true });
+    if (repaired) await expect(result).resolves.toMatchObject({ compilerUsed: true, jobCompletedAtomically: true });
+    else await expect(result).rejects.toBeInstanceOf(ConfigurationError);
+    expect(beat.inputs).toHaveLength(2);
+    expect(persistence.calls).toHaveLength(repaired ? 1 : 0);
+    expect(completions).toBe(repaired ? 1 : 0);
+    expect(panels.updatedPanels).toHaveLength(repaired ? 3 : 0);
   });
 
   it('continuity v3 は全話台帳を一度作り、後続 chunk に既出ページを渡す', async () => {
