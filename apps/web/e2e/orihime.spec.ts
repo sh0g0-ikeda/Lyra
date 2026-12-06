@@ -576,7 +576,10 @@ test('QRの受取画面はログイン不要でストア経由の受取リンク
     return route.fulfill(expired?{status:410,json:{error:'expired'}}:{json:{download_url:'https://downloads.example.test/comic.pdf?signature=test',expires_at:'2099-01-01T00:00:00.000Z'}});
   });
   await page.goto('/?receive=1#r='+receiptToken);
-  await expect(page.getByRole('heading',{name:'作った漫画を、スマホへ。'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'作った漫画をダウンロードしよう！'})).toBeVisible();
+  await expect(page.getByText('下のボタンを押すと漫画をダウンロードできます!',{exact:true})).toBeVisible();
+  await expect(page.getByText('せっかくですのでアプリストアからLyraのインストールもお願いします！',{exact:true})).toBeVisible();
+  await expect(page.getByText(/ストアを開いてから|お使いのストアを開くと/)).toHaveCount(0);
   await expect(page.getByRole('link',{name:'漫画PDFをダウンロード',exact:true})).toHaveCount(0);
   await expect(page.getByRole('link',{name:'App Storeを開いて漫画を受け取る',exact:true})).toHaveAttribute('href','https://apps.apple.com/jp/app/lyra-mobile/id6797564060');
   await expect(page.getByRole('link',{name:'Google Playを開いて漫画を受け取る',exact:true})).toHaveAttribute('href','https://play.google.com/store/apps/details?id=com.lyra.mobile');
@@ -584,7 +587,7 @@ test('QRの受取画面はログイン不要でストア経由の受取リンク
   expect(apiCalls).toBe(0);
   expect(relayCalls).toBe(1);
   await page.goto('/?receive=1#'+new URLSearchParams({url:'https://downloads.example.test/comic.pdf?signature=test'}).toString());
-  await expect(page.getByRole('heading',{name:'作った漫画を、スマホへ。'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'作った漫画をダウンロードしよう！'})).toBeVisible();
   expect(relayCalls).toBe(1);
   await page.goto('/?receive=1#'+new URLSearchParams({url:'https://attacker.example.test/comic.pdf'}).toString());
   await expect(page.getByRole('heading',{name:'受取リンクを確認できません'})).toBeVisible();
