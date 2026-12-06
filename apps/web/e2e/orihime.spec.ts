@@ -312,7 +312,8 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   await expect(page.getByLabel('キャラの種類',{exact:true})).toBeVisible();
   await expect(page.getByRole('textbox',{name:'名前',exact:true})).toBeVisible();
   await expect(page.getByRole('textbox',{name:'自由な説明',exact:true})).toBeVisible();
-  await expect(appearanceSummary).toHaveText('見た目のパーツを選択して指定');
+  await expect(appearanceSummary).toHaveText('外見を詳細に設定（選択式）');
+  expect(await appearanceSummary.evaluate(element=>parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThanOrEqual(20);
   await expect(appearanceDisclosure).toHaveJSProperty('open',false);
   await expect(appearanceField).toBeHidden();
   if(entityType==='character'){
@@ -557,12 +558,28 @@ test('縦書き脚本全文と右開きの漫画4ページをA4縦の両面に�
   expect(pdfSize).not.toBeNull();
   expect(Math.abs(Number(pdfSize![1])-595.28)).toBeLessThan(2);
   expect(Math.abs(Number(pdfSize![2])-841.89)).toBeLessThan(2);
-  const cells=await printPage.locator('.orihime-front figure').evaluateAll(figures=>figures.map(figure=>({width:figure.getBoundingClientRect().width,height:figure.getBoundingClientRect().height})));
-  for(const cell of cells)expect(cell.height).toBeGreaterThan(cell.width);
+  // 表裏で同じ脚本の題名を使い、漫画面では題名と4枠が重ならないようにする。
+  const front=printPage.locator('.orihime-front');
+  const heading=front.getByRole('heading',{name:'屋根裏の、ひみつ'});
+  await expect(heading).toBeVisible();
+  await expect(heading).toHaveCSS('text-align','center');
+  expect(await heading.evaluate(element=>parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThanOrEqual(24);
+  const titleRect=(await heading.boundingBox())!;
+  const cells=await front.locator('figure').evaluateAll(figures=>figures.map(figure=>{
+    const {width,height,top,bottom}=figure.getBoundingClientRect();
+    return {width,height,top,bottom};
+  }));
+  expect(cells).toHaveLength(4);
+  for(const cell of cells){
+    expect(cell.height).toBeGreaterThan(cell.width);
+    expect(cell.top).toBeGreaterThan(titleRect.y+titleRect.height);
+  }
+  expect(cells[0].bottom).toBeLessThan(cells[2].top);
   await printPage.locator('.orihime-front').screenshot({path:info.outputPath('orihime-print-front-portrait.png')});
   const extracted=execFileSync('pdftotext',['-enc','UTF-8',info.outputPath('orihime-print.pdf'),'-'],{encoding:'utf8'});
   const counts=(value:string):Map<string,number>=>{const result=new Map<string,number>();for(const character of value.replace(/\s+/gu,''))result.set(character,(result.get(character)??0)+1);return result;};
-  const expectedCounts=counts(body+'屋根裏の、ひみつ'),actualCounts=counts(extracted);
+  expect(extracted.split('\f')[0].replace(/\s+/gu,'')).toBe('屋根裏の、ひみつ');
+  const expectedCounts=counts(body+'屋根裏の、ひみつ'.repeat(2)),actualCounts=counts(extracted);
   const changedCharacters=[...new Set([...expectedCounts.keys(),...actualCounts.keys()])].filter(character=>(expectedCounts.get(character)??0)!==(actualCounts.get(character)??0)).map(character=>({character,expected:expectedCounts.get(character)??0,actual:actualCounts.get(character)??0}));
   expect(changedCharacters).toEqual([]);
   await printPage.locator('.orihime-back').screenshot({path:info.outputPath('orihime-print-back.png')});
