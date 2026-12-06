@@ -4,9 +4,9 @@ import scenarioIntro from './slides/scenaro-1.webp';
 import scenarioChat from './slides/scenaro-2.webp';
 import scenarioScript from './slides/scenaro-3.webp';
 import scenarioLink from './slides/scenaro-4.png';
-import lyraIntro from './slides/lyra-1.webp';
-import lyraCast from './slides/lyra-2.webp';
-import lyraPanels from './slides/lyra-3.webp';
+import lyraIntro from './slides/lyra-1.png';
+import lyraCast from './slides/lyra-2.png';
+import lyraPanels from './slides/lyra-3.png';
 import lyraLink from './slides/lyra-4.png';
 import './generationSlideshow.css';
 
@@ -15,10 +15,10 @@ const slides = [
   { src: scenarioChat, durationMs: 8_000, alt: 'フクロウが場面の例や選択肢を出して、物語づくりをお手伝いします' },
   { src: scenarioScript, durationMs: 12_000, alt: '話したことを設計図にまとめ、完成ボタンで脚本にします' },
   { src: scenarioLink, durationMs: 10_000, alt: 'シナロウの物語をLyraで漫画に。シナロウの利用案内とQRコード' },
-  { src: lyraIntro, durationMs: 6_000, alt: 'AI漫画エディタ Lyra。あなたのアイデアを漫画にします' },
-  { src: lyraCast, durationMs: 6_000, alt: '顔立ちまで選んで、自分だけのキャラクターに' },
-  { src: lyraPanels, durationMs: 8_000, alt: '場面、構図、背景、カメラを1コマずつ決められます' },
-  { src: lyraLink, durationMs: 10_000, alt: '会場のあともLyraで漫画づくり。iPhone版、Android版、ウェブ版のQRコード。検索は「Lyra 漫画」' },
+  { src: lyraIntro, durationMs: 6_000, alt: 'アイデアひとつで漫画が作れるAI漫画エディタ、Lyra' },
+  { src: lyraCast, durationMs: 6_000, alt: 'キャラクターの顔の細かい部分まで設定できます。シナリオからの自動設定も可能です' },
+  { src: lyraPanels, durationMs: 8_000, alt: 'シナリオから各コマの詳細設定を自動化。場面、構図、背景、カメラの設定例' },
+  { src: lyraLink, durationMs: 10_000, alt: 'Lyraで楽しむ漫画作り体験。iPhone版、Android版、ウェブ版のQRコード。検索は「Lyra 漫画」。会場で生成した漫画の受け取り用とは別のコードです' },
 ];
 
 export function GenerationSlideshow({ progress }: { progress: string }): React.JSX.Element {

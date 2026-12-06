@@ -141,7 +141,15 @@ test('ページ自動補完から初回4ページの画像が揃うまで生成�
   await expect(dialog).toBeVisible();
   // Check both sides of each deadline, including the wrap after 65 seconds.
   const durations=[5,8,12,10,6,6,8,10];
+  const lyraSlides=['アイデアひとつで','顔の細かい部分','各コマの詳細設定','Lyraで楽しむ漫画作り体験'];
   for(const [index,seconds] of durations.entries()){
+    if(index>=4){
+      const image=dialog.getByRole('img');
+      await expect(image).toHaveAccessibleName(new RegExp(lyraSlides[index-4]!));
+      await image.evaluate(element=>(element as HTMLImageElement).decode());
+      await expect(image).toBeVisible();
+      await page.screenshot({path:info.outputPath(`lyra-slide-${index-3}.png`)});
+    }
     await page.clock.fastForward(seconds*1_000-1);
     await expect(dialog).toContainText(`${index+1} / 8`);
     await page.clock.fastForward(1);
