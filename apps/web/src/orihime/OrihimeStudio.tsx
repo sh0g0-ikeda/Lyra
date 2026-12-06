@@ -7,6 +7,7 @@ import type { EntityRecord, PageRecord } from '../types/api';
 import { formatUserFacingError } from '../lib/userFacingErrors';
 import { OrihimeWorkflow, type OrihimeSession } from './workflow';
 import { CharacterEditor } from './CharacterEditor';
+import { appearanceChangeDescriptionId, editAppearanceChange } from './characterEditorNavigation';
 import { PageEditor } from './PageEditor';
 import { Delivery } from './Delivery';
 import { Stardust } from './Stardust';
@@ -119,6 +120,7 @@ export function OrihimeStudio(props: { token: string; sessionKey: string }): Rea
     window.history.replaceState(null, '', window.location.pathname);
   };
 
+
   return <div className="orihime">
     <Stardust/>
     <header className="ori-header"><a className="ori-wordmark" href="#" onClick={e=>e.preventDefault()}><img className="ori-brand-mark" src="/orihime/brand/orihime-logo.png" alt="" aria-hidden="true"/><span className="ori-brand-type">Lyra <em>Orihime</em></span></a><span className="ori-event">4ページの漫画制作体験</span></header>
@@ -132,7 +134,7 @@ export function OrihimeStudio(props: { token: string; sessionKey: string }): Rea
         <div className="ori-character-grid">{entities.map(item=><EntityCard key={item.id} api={api} entity={item} scope={scope} selected={entity?.id===item.id} onSelect={()=>{if(busy)return;setSelectedEntity(item.id);if(step===3 && charactersComplete)setStep(4);}} onZoom={(url)=>setZoom({url,label:item.name})}/>)}</div>
         {!entities.length && <div className="ori-empty"><Users size={32}/><p>「キャラを自動で作成する」を押すと、ここに登場人物が並びます。</p></div>}
         {step===4 && entity && <>
-          {states.length>0 && <div className="ori-character-grid">{states.map(state=><StateCard key={`${state.id}:${state.updated_at}`} api={api} entityId={entity.id} stateId={state.id} name={state.name ?? '状態変化'} scope={scope} onZoom={url=>setZoom({url,label:state.name ?? '状態変化'})}/>)}</div>}
+          {states.length>0 && <div className="ori-character-grid">{states.map(state=><StateCard key={`${state.id}:${state.updated_at}`} api={api} entityId={entity.id} stateId={state.id} name={state.name ?? '外見の変化'} scope={scope} busy={busy} onSelect={()=>editAppearanceChange(state.id)} onZoom={url=>setZoom({url,label:state.name ?? '外見の変化'})}/>)}</div>}
           <CharacterEditor key={`${entity.id}:${entity.updated_at}`} entity={entity} states={states} busy={busy} onSaveAndRegenerate={patch=>updateCharacter(async flow=>{await flow.regenerateCharacter(entity.id,patch);})} onSaveState={(stateId,patch)=>updateCharacter(async flow=>{await api.saveNamedEntityState(entity.id,stateId,{name:String(patch.name ?? ''),description:String(patch.description ?? '')});await flow.regenerateState(entity.id,stateId);})}/>
         </>}
         <div className="ori-bottom"><button disabled={busy || (step===3 && entities.length>0)} onClick={()=>setStep(step===3?2:3)}>戻る</button><button className="ori-primary" disabled={busy || !entities.length || !charactersComplete} onClick={()=>setStep(step===3?4:5)}>次へ</button></div>
@@ -182,7 +184,7 @@ function PagePicture(props:{api:LyraApiClient;page:PageRecord;scope:readonly unk
   return <>{url?<img src={url} alt={`${props.page.page_number}ページ`}/>:<span>{error?'画像を読み込めませんでした':'画像を読み込み中'}</span>}{url&&<button className="ori-zoom" aria-label={`${props.page.page_number}ページを拡大`} onClick={()=>props.onZoom(url)}><ZoomIn size={20}/></button>}</>;
 }
 
-function StateCard(props:{api:LyraApiClient;entityId:string;stateId:string;name:string;scope:readonly unknown[];onZoom:(url:string)=>void}):React.JSX.Element {
+function StateCard(props:{api:LyraApiClient;entityId:string;stateId:string;name:string;scope:readonly unknown[];busy:boolean;onSelect:()=>void;onZoom:(url:string)=>void}):React.JSX.Element {
   const {url,error}=useBlobImage(()=>props.api.exportEntityStateReferenceImage(props.entityId,props.stateId),[...props.scope,'state-image',props.stateId]);
-  return <article className="ori-character-card ori-character-state-card"><div className="ori-card-crown" aria-hidden="true"><span>LYRA ORIHIME</span><i/></div><div className="ori-character-picture">{url?<img src={url} alt={props.name}/>:<span>{error?'画像を準備してください':'読み込み中'}</span>}{url&&<button className="ori-zoom" aria-label={`${props.name}を拡大`} onClick={()=>props.onZoom(url)}><ZoomIn size={20}/></button>}</div><strong className="ori-state-name">{props.name}</strong></article>;
+  return <article className="ori-character-card ori-character-state-card"><div className="ori-card-crown" aria-hidden="true"><span>LYRA ORIHIME</span><i/></div><button className="ori-state-select" type="button" disabled={props.busy} aria-label={`${props.name}の外見の変化を編集`} aria-controls={appearanceChangeDescriptionId(props.stateId)} onClick={props.onSelect}><span className="ori-character-picture">{url?<img src={url} alt={props.name}/>:<span>{error?'画像を準備してください':'読み込み中'}</span>}</span><span className="ori-state-name">{props.name}</span></button>{url&&<button className="ori-zoom" type="button" aria-label={`${props.name}を拡大`} onClick={()=>props.onZoom(url)}><ZoomIn size={20}/></button>}</article>;
 }

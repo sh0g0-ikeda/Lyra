@@ -37,7 +37,7 @@ export class OrihimeWorkflow {
     if (active !== undefined) return this.finishBatch(active, 'キャラクター画像を生成しています');
     // A completed image batch does not prove the latest script's cast is complete.
     // Refresh extraction on an explicit retry; missing_only preserves confirmed images.
-    const episode = await this.latestEpisode(session); this.progress('キャラクターと状態を抽出しています'); await this.apiCall(() => this.api.autofillEpisodeCharacters(session.episodeId, { version: episode.version }));
+    const episode = await this.latestEpisode(session); this.progress('キャラクターと外見の変化を抽出しています'); await this.apiCall(() => this.api.autofillEpisodeCharacters(session.episodeId, { version: episode.version }));
     const batch = await this.apiCall(() => this.api.createGenerationBatchQuote({ work_id: session.workId, kind: 'character_references', selection: 'missing_only', render_style: 'color' })); await this.acceptAndFinish(batch, 'キャラクター画像を生成しています');
   }
   public async pages(session: OrihimeSession): Promise<void> {
@@ -80,12 +80,12 @@ export class OrihimeWorkflow {
   public async regenerateCharacter(entityId: string, patch: Record<string, unknown>): Promise<void> {
     this.progress('キャラクターを更新しています'); await this.apiCall(() => this.api.updateEntity(entityId, patch)); const job = await this.apiCall(() => this.api.generatePreferredEntityReference(entityId, undefined)); const completed = await this.waitJob(job.job_id, 'キャラクター画像を生成しています'); const candidateToken = requiredCandidateToken(completed);
     await this.apiCall(() => this.api.confirmEntityReference(entityId, { selected_candidate_tokens: [candidateToken], primary_candidate_token: candidateToken })); const states = await this.apiCall(() => this.api.getEntityStates(entityId));
-    for (const state of states.entity_states) { this.checkAbort(); this.progress('状態画像を更新しています'); const stateJob = await this.apiCall(() => this.api.generateEntityStateReference(entityId, state.id)); const stateCompleted = await this.waitJob(stateJob.job_id, '状態画像を生成しています'); await this.apiCall(() => this.api.confirmEntityStateReference(entityId, state.id, { candidate_token: requiredCandidateToken(stateCompleted), expected_state_revision: stateJob.state_revision })); }
+    for (const state of states.entity_states) { this.checkAbort(); this.progress('外見の変化の画像を更新しています'); const stateJob = await this.apiCall(() => this.api.generateEntityStateReference(entityId, state.id)); const stateCompleted = await this.waitJob(stateJob.job_id, '外見の変化の画像を生成しています'); await this.apiCall(() => this.api.confirmEntityStateReference(entityId, state.id, { candidate_token: requiredCandidateToken(stateCompleted), expected_state_revision: stateJob.state_revision })); }
   }
   public async regeneratePage(pageId: string): Promise<void> { const page = await this.apiCall(() => this.api.getPage(pageId)); if (page.status === 'confirmed') await this.apiCall(() => this.api.reopenPage(pageId)); const job = await this.apiCall(() => this.api.generatePreferredPage(pageId, true, undefined)); await this.waitJob(job.job_id, 'ページ画像を再生成しています'); }
   public async regenerateState(entityId: string, stateId: string): Promise<void> {
     const stateJob = await this.apiCall(() => this.api.generateEntityStateReference(entityId, stateId));
-    const completed = await this.waitJob(stateJob.job_id, '状態変化の画像を作成しています');
+    const completed = await this.waitJob(stateJob.job_id, '外見の変化の画像を作成しています');
     await this.apiCall(() => this.api.confirmEntityStateReference(entityId, stateId, { candidate_token: requiredCandidateToken(completed), expected_state_revision: stateJob.state_revision }));
   }
   private async acceptAndFinish(batch: GenerationBatch, message: string): Promise<void> {
