@@ -1,6 +1,8 @@
 import { PAGE_VISUAL_INTEGRITY_POLICY } from './PageVisualPolicy.js';
 import { resolvePageGenerationLayoutControl, type PageGenerationLayoutControl } from './PageGenerationLayoutControl.js';
 import { NotFoundError, ValidationError } from '../../domain/errors/index.js';
+import { EPISODE_PAGE_PLAN_MAX_DIALOGUE_LINES_PER_PANEL } from '../../domain/constants/generation.js';
+import { normalizeAutofillDialogueReadingOrder } from '../../domain/policies/autofillDialogueReadingOrder.js';
 import type { CompositionGalleryItem } from '../../domain/types/composition.js';
 import type { Entity } from '../../domain/types/entity.js';
 import type { Panel, PanelDialogueLine } from '../../domain/types/panel.js';
@@ -586,6 +588,15 @@ function buildDialogueLock(
     return null;
   }
 
+  // Only describe the standard reading path when it agrees with every saved slot.
+  const staggerSpeech = panel.dialogue.length > 1
+    && panel.dialogue.length <= EPISODE_PAGE_PLAN_MAX_DIALOGUE_LINES_PER_PANEL
+    && normalizeAutofillDialogueReadingOrder(panel.dialogue).every((slot, index) =>
+      slot.position === panel.dialogue[index]?.position
+      && (slot.type === 'speech' || slot.type === 'whisper' || slot.type === 'shout'));
+  const reversedOpening = staggerSpeech
+    && panel.entities.some(({ entityId, position }) => entityId === panel.dialogue[0]?.entityId && position === 'left')
+    && panel.entities.some(({ entityId, position }) => entityId === panel.dialogue[1]?.entityId && position === 'right');
   const lines = panel.dialogue.map((dialogue, index) => {
     const ordinal = index + 1;
     if (dialogue.type === 'narration') {
@@ -604,19 +615,25 @@ function buildDialogueLock(
       referenceLabelByEntityId,
       assignment?.stateId ?? null,
     );
-    const line = `line ${ordinal} must stay assigned to ${speaker} exactly as written: "${dialogue.text}".`;
+    const slot = !staggerSpeech ? '' : index === 0
+      ? 'Balloon TOP RIGHT: '
+      : `Balloon ${dialogue.position.toUpperCase()} below line ${index}: `;
+    const line = `${slot}line ${ordinal} must stay assigned to ${speaker} exactly as written: "${dialogue.text}".`;
     if (tailFree) {
       const visibility = assignment ? '' : ' Keep the source off-panel.';
       return `${line} This ${dialogue.type} has no speech tail.${visibility}`;
     }
     if (!assignment) {
-      return `${line} Keep the speaker off-panel. Tail: ${dialogue.position} balloon to the established device if shown, otherwise the source-side frame edge. Never aim at the listener.`;
+      return `${line} Keep the speaker off-panel. Tail: ${dialogue.position} balloon to the established device if shown, otherwise the source-side frame edge. Never aim at the listener. Keep the path to the sound outlet clear of props. An object mentioned in speech is not its source.`;
     }
     const entity = entityMap.get(dialogue.entityId);
     const target = entity?.entityType === 'object'
       ? `${entity.name} at its sound outlet`
       : `${entity?.name ?? speaker} (${assignment.position})`;
-    return `${line} Single tail tip at ${target} only.`;
+    const rim = !reversedOpening || index > 1 ? '' : index === 0
+      ? ' One lower-left point, above both faces. Smooth right rim.'
+      : ' One upper-right point, below both faces. Smooth left rim.';
+    return `${line} Single tail tip at ${target} only.${rim}`;
   });
 
   return `Dialogue lock for panel ${panel.order}: ${lines.join(' ')} Required entries: ${lines.length}. Each once, verbatim; no merges, splits or swaps.`;

@@ -457,7 +457,7 @@ describe('OpenAIPageEpisodePlanCompiler', () => {
       },
       compilerProvider: 'openai',
       compilerModel: 'gpt-5',
-      compilerPromptVersion: 'episode_page_plan_v22',
+      compilerPromptVersion: 'episode_page_plan_v23',
     });
 
     const request = requests[0];
@@ -473,11 +473,12 @@ describe('OpenAIPageEpisodePlanCompiler', () => {
     expect(systemPrompt).toMatch(/entities\[\]\.position.{0,120}facing_direction.{0,120}composition_prompt/i);
     expect(systemPrompt).toMatch(/alternating.{0,180}stagger/i);
     expect(systemPrompt).toContain('for EACH spoken turn, in array order');
-    expect(systemPrompt).toContain('separate approach paths');
+    expect(systemPrompt).toMatch(/first balloon above the faces.{0,40}down-left.{0,50}below the faces.{0,40}up-right/i);
     expect(systemPrompt).toMatch(/first catches the eye.{0,120}notice last/i);
     expect(systemPrompt).toMatch(/whole page at thumbnail size/i);
     expect(systemPrompt).toMatch(/future state.{0,120}earlier panel/i);
     expect(systemPrompt).toMatch(/near the seam.{0,100}short tails/i);
+    expect(systemPrompt).toMatch(/question.{0,80}upper right.{0,100}reply.{0,60}below/i);
     expect(systemPrompt).toMatch(/tail tip.{0,120}grille/i);
     expect(systemPrompt).toMatch(/without reading the dialogue.{0,200}too early/i);
     expect(systemPrompt).toMatch(/next saved panel/i);

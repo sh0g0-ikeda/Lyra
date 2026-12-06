@@ -426,7 +426,55 @@ describe('PromptBuilder', () => {
     }
   });
 
-  // StoryAI §§5–6: bind each drawn tail to the saved speaker, independently of the reading slot.
+  // StoryAI §§5–6: stage only the lettering in reading order. Keep saved blocking and manual placements intact.
+  it.each([
+    ['left', 'right'] as const,
+    ['right', 'left'] as const,
+  ])('質問者が%s、返答者が%sの場合も右上の質問から左下の返答へ読み、尾は本人へ向く', async (asker, respondent) => {
+    const panels = new FakePanelRepository();
+    const entities = new FakeEntityRepository();
+    entities.entities.push(buildEntity({ id: 'b', name: 'Noa' }));
+    const panel = panels.panels[0]!;
+    const first = panel.entities[0]!;
+    panel.entities = [{ ...first, position: asker }, { ...first, entityId: 'b', position: respondent }];
+    panel.dialogue = [
+      { entityId: 'entity-1', text: '聞いた？', type: 'whisper', position: 'right' },
+      { entityId: 'b', text: 'うん', type: 'speech', position: 'left' },
+    ];
+    const saved = structuredClone(panel);
+    const result = await new PromptBuilder(
+      new FakePageRepository(), panels, entities, new FakeCompositionGalleryRepository(),
+    ).buildPagePrompt({ userId: 'user-1', pageId: 'page-1', requestKind: 'initial', generationMode: 'standard' });
+    for (const prompt of [result.draftPrompt, result.compilerBrief]) {
+      expect(prompt).toContain(`Balloon TOP RIGHT: line 1 must stay assigned to Aki, reference Image 1 (Aki) exactly as written: "聞いた？". Single tail tip at Aki (${asker}) only.`);
+      expect(prompt).toContain(`Balloon LEFT below line 1: line 2 must stay assigned to Noa, reference Image 2 (Noa) exactly as written: "うん". Single tail tip at Noa (${respondent}) only.`);
+      if (asker === 'left') {
+        expect(prompt).toMatch(/line 1.{0,160}Aki \(left\) only\. One lower-left point.{0,190}Noa \(right\) only\. One upper-right point/u);
+      } else {
+        expect(prompt).not.toContain('One lower-left point');
+      }
+    }
+    expect(panel).toEqual(saved);
+  });
+
+  it('同じ側の二発言と折り返しがある場合に発言ごとに高さと音源を区別する', async () => {
+    const panels = new FakePanelRepository();
+    const entities = new FakeEntityRepository();
+    entities.entities.push(buildEntity({ id: 'b', name: 'Noa' }));
+    panels.panels[0]!.dialogue = [
+      { entityId: 'b', text: 'Ready?', type: 'speech', position: 'right' },
+      { entityId: 'entity-1', text: 'Yes!', type: 'shout', position: 'right' },
+      { entityId: 'b', text: 'Start!', type: 'speech', position: 'left' },
+    ];
+    const result = await new PromptBuilder(
+      new FakePageRepository(), panels, entities, new FakeCompositionGalleryRepository(),
+    ).buildPagePrompt({ userId: 'user-1', pageId: 'page-1', requestKind: 'initial', generationMode: 'standard' });
+    expect(result.draftPrompt).toMatch(/Balloon TOP RIGHT: line 1 [^.]*"Ready\?"\. Keep the speaker off-panel/u);
+    expect(result.draftPrompt).toMatch(/Balloon RIGHT below line 1: line 2 [^.]*"Yes!"\. Single tail tip at Aki/u);
+    expect(result.draftPrompt).toMatch(/Balloon LEFT below line 2: line 3 [^.]*"Start!"\. Keep the speaker off-panel/u);
+    expect(result.draftPrompt).toMatch(/sound outlet.{0,70}object mentioned/i);
+  });
+
   it('話者と吹き出しの左右が逆でも各発言から本人の位置へ尾を向ける', async () => {
     const panels = new FakePanelRepository();
     const entities = new FakeEntityRepository();
@@ -447,6 +495,7 @@ describe('PromptBuilder', () => {
       expect(prompt).toContain('"Yes!". Single tail tip at Noa (right) only.');
       expect(prompt).toMatch(/"Start!".{0,110}device.{0,45}frame edge/u);
       expect(prompt).not.toContain('to Sora (');
+      expect(prompt).not.toContain('Balloon LEFT below line 2');
     }
   });
 

@@ -86,7 +86,7 @@ describe('OpenAIPageAutofillCompiler', () => {
       },
       compilerProvider: 'openai',
       compilerModel: 'gpt-4o-2024-08-06',
-      compilerPromptVersion: 'page_autofill_v11',
+      compilerPromptVersion: 'page_autofill_v12',
     });
 
     const request = requests[0];
@@ -136,6 +136,10 @@ describe('OpenAIPageAutofillCompiler', () => {
     expect(userPrompt).toMatch(/compare.{0,100}dialogue arrays.{0,100}count.{0,60}speaker/i);
     expect(userPrompt).toMatch(/scripted side in entities and composition_prompt/i);
     expect(userPrompt).toMatch(/balloon side is independent of body position/i);
+    expect(userPrompt).toMatch(/upper right.{0,80}below.{0,60}first balloon/i);
+    expect(userPrompt).toMatch(/check each visible side against the source.{0,100}entities.{0,80}composition_prompt/i);
+    expect(userPrompt).toMatch(/tip.{0,60}speaker.{0,30}listener/i);
+    expect(systemPrompt).toMatch(/question.{0,80}upper right.{0,100}reply.{0,60}below/i);
     expect(userPrompt).toMatch(/before and after.{0,100}count.{0,80}location/i);
     expect(userPrompt).toMatch(/acknowledgement by a returning speaker/i);
     expect(systemPrompt).toMatch(/future state.{0,120}earlier panel/i);
