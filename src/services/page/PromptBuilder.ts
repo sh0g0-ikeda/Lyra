@@ -636,7 +636,10 @@ function buildDialogueLock(
     return `${line} Single tail tip at ${target} only.${rim}`;
   });
 
-  return `Dialogue lock for panel ${panel.order}: ${lines.join(' ')} Required entries: ${lines.length}. Each once, verbatim; no merges, splits or swaps.`;
+  const placement = !staggerSpeech && lines.length > 1
+    ? `Custom placements in reading order: ${panel.dialogue.map(line => line.position).join(', ')}. Skip standard balloon spacing. `
+    : '';
+  return `Dialogue lock for panel ${panel.order}: ${placement}${lines.join(' ')} Required entries: ${lines.length}. Each once, verbatim; no merges, splits or swaps.`;
 }
 
 function buildVisualLock(

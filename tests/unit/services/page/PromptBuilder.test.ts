@@ -496,6 +496,7 @@ describe('PromptBuilder', () => {
       expect(prompt).toMatch(/"Start!".{0,110}device.{0,45}frame edge/u);
       expect(prompt).not.toContain('to Sora (');
       expect(prompt).not.toContain('Balloon LEFT below line 2');
+      expect(prompt).toContain('Custom placements in reading order: right, left, bottom. Skip standard balloon spacing.');
     }
   });
 
