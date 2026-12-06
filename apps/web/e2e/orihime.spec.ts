@@ -60,6 +60,7 @@ test('paused manga batch stops with a staff message and resumes the same batch o
   await generate.click();
   await expect(page.locator('.ori-progress')).toHaveCount(0);
   await expect(page.locator('.ori-error')).toContainText('展示用アカウントのクレジットが不足しています。スタッフにお声がけください。補充後、同じボタンから再試行できます。');
+  await expect(page.getByRole('dialog',{name:'漫画を生成しています'})).toHaveCount(0);
   expect(resumeCalls).toBe(1);expect(quoteCalls).toBe(0);
   await page.waitForTimeout(250);
   expect(resumeCalls).toBe(1);
@@ -71,6 +72,84 @@ test('paused manga batch stops with a staff message and resumes the same batch o
   expect(quoteCalls).toBe(0);
   await expect(page.locator('.ori-page-card')).toHaveCount(4);
 });
+
+test('ページ自動補完から初回4ページの画像が揃うまで生成待機モーダルを閉じない',async({page},info)=>{
+  // Spec §§6/10: batch polling is held by this test, so the modal must remain
+  // modal throughout autofill and must only disappear after the terminal batch.
+  await page.clock.install();
+  const pageIds=Array.from({length:4},(_,index)=>`66666666-6666-4666-8666-6666666666${String(index).padStart(2,'0')}`);
+  let autofillComplete=false;
+  let completedImages=0;
+  let lastReported=-1;
+  let accepted=false;
+  const pages=()=>pageIds.map((id,index)=>({id,episode_id:ids.episode,page_number:index+1,layout_config:{},story_source_scene_ids:[],story_page_purpose:null,story_continuity_note:null,dialogue_mode:'image_baked',page_dialogue_toggle:true,generation_mode:'standard',generated_image:index<completedImages?{generated_at:stamp,generation_mode:'standard'}:null,status:index<completedImages?'generated':'generating',panel_count:2,frame_count:2,balloon_count:0,created_at:stamp,updated_at:stamp}));
+  const autofillJob=()=>({id:'autofill-job',job_type:'episode_story_autofill',status:autofillComplete?'completed':'processing',generation_mode:null,credit_cost:0,params:{episode_id:ids.episode},result:autofillComplete?{}:null,error_message:null,retry_count:0,created_at:stamp,started_at:stamp,completed_at:autofillComplete?stamp:null,expires_at:null});
+  const imageBatch=()=>({batch_id:ids.batch,work_id:ids.work,kind:'pages',episode_id:ids.episode,status:accepted&&completedImages===pageIds.length?'completed':accepted?'running':'quoted',selection:'missing_only',render_style:'color',image_model:'gpt-image-2.5-sunburst',pricing_version:'v1',maximum_credits:4,auto_confirm:accepted,expires_at:'2099-01-01T00:00:00.000Z',accepted_at:accepted?stamp:null,created_at:stamp,updated_at:stamp,progress:{total:pageIds.length,completed:completedImages,skipped:0,failed:0,active:accepted?pageIds.length-completedImages:0,pending:accepted?0:pageIds.length},items:[],blockers:[],active_job_ids:[]});
+  await page.route('**/api/**',async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/work-bootstraps')return route.fulfill({json:{work:{id:ids.work,title:'test'},chapter:{id:ids.chapter},episode:{id:ids.episode},mode:'one_shot'}});
+    if(path===`/api/episodes/${ids.episode}/pages`)return route.fulfill({json:{pages:pages()}});
+    if(path===`/api/works/${ids.work}/entities`)return route.fulfill({json:{entities:[]}});
+    if(path===`/api/episodes/${ids.episode}/autofill-pages-from-story`)return route.fulfill({json:{job_id:'autofill-job'}});
+    if(path==='/api/jobs/autofill-job')return route.fulfill({json:autofillJob()});
+    if(path==='/api/generation-batches')return route.fulfill({json:{batches:autofillComplete?[imageBatch()]:[]}});
+    if(path==='/api/generation-batch-quotes')return route.fulfill({json:imageBatch()});
+    if(path===`/api/generation-batches/${ids.batch}/accept`){accepted=true;return route.fulfill({json:imageBatch()});}
+    if(path===`/api/generation-batches/${ids.batch}`){
+      lastReported=completedImages;
+      return route.fulfill({json:imageBatch()});
+    }
+    if(/^\/api\/pages\/[^/]+\/(?:image|export-image)$/u.test(path))return route.fulfill({contentType:'image/png',body:pixel});
+    return route.fulfill({status:404,json:{error:{code:'NOT_FOUND',message:`not mocked: ${path}`}}});
+  });
+  await page.goto('/');
+  await page.getByRole('button',{name:'新規作成',exact:true}).click();
+  await expect(page.locator('.ori-steps [aria-current=step]')).toContainText('ストーリー');
+  await page.evaluate(()=>{
+    const visitKey=Object.keys(sessionStorage).find(key=>key.startsWith('lyra:orihime:')&&key.endsWith(':visit'));
+    if(!visitKey)throw new Error('Orihime visit key was not created');
+    sessionStorage.setItem(visitKey,JSON.stringify({session:{workId:'11111111-1111-4111-8111-111111111111',chapterId:'22222222-2222-4222-8222-222222222222',episodeId:'33333333-3333-4333-8333-333333333333',title:'test'},story:'4ページの物語',step:5}));
+    sessionStorage.setItem(`${visitKey}:characters-complete`,'true');
+    sessionStorage.setItem('orihime.pages.33333333-3333-4333-8333-333333333333.stage','skeleton');
+  });
+  await page.reload();
+  await page.getByRole('button',{name:'漫画を生成',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'漫画を生成しています'});
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('画像の生成が完了すると自動で閉じます。');
+  await expect(dialog).toContainText('1 / 8');
+  await expect(dialog.getByRole('img')).toHaveCount(1);
+  await expect(dialog.getByRole('img')).toHaveAttribute('src',/.+/u);
+  await expect.poll(()=>dialog.getByRole('img').evaluate(image=>(image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeVisible();
+  await page.screenshot({path:info.outputPath('slideshow.png')});
+  await page.mouse.click(1,1);
+  await expect(dialog).toBeVisible();
+  await page.clock.fastForward(20_000);
+  await expect(dialog).toContainText('2 / 8');
+  await dialog.getByRole('button',{name:'前へ',exact:true}).click();
+  await expect(dialog).toContainText('1 / 8');
+  await dialog.getByRole('button',{name:'前へ',exact:true}).click();
+  await expect(dialog).toContainText('8 / 8');
+  await expect(dialog.getByRole('img')).toHaveAttribute('alt',/QRコード/u);
+  await page.setViewportSize({width:390,height:844});
+  await expect.poll(()=>dialog.getByRole('img').evaluate(image=>(image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  await page.screenshot({path:info.outputPath('slideshow-phone.png')});
+  await dialog.getByRole('button',{name:'次へ',exact:true}).click();
+  await expect(dialog).toContainText('1 / 8');
+  autofillComplete=true;
+  await expect.poll(async()=>{await page.clock.fastForward(1_000);return accepted;}).toBe(true);
+  await expect(dialog).toContainText('ページ画像を生成しています');
+  completedImages=3;
+  await expect.poll(async()=>{await page.clock.fastForward(1_000);return lastReported;}).toBe(3);
+  await expect(dialog).toBeVisible();
+  completedImages=pageIds.length;
+  await expect.poll(async()=>{await page.clock.fastForward(1_000);return lastReported;}).toBe(4);
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('.ori-page-card')).toHaveCount(pageIds.length);
+});
+
 for(const entityType of ['character','nonhuman','object'] as const){
 test(`新規作成からキャラ修正と4ページ生成を完了し終了で履歴を消す（${entityType}）`,async({page},info)=>{
   // Spec §§2/3/10: keep the session-ending action inside the final delivery step,
