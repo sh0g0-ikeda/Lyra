@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { humanAppearanceChoices } from '../../../../packages/api-contract/src/characterAppearanceCatalog.js';
 import type { EntityRecord } from '../types/api.js';
 import { buildCharacterUpdatePayload } from './characterDraft';
+import { appearanceChangeDescriptionId } from './characterEditorNavigation';
 import './characterEditor.css';
 
 export interface EntityStateEditorRecord {
@@ -132,6 +133,6 @@ function CharacterEditorForm(props: CharacterEditorProps): React.JSX.Element {
       <label>追加指示<textarea value={draft.promptSupplement} onChange={(event) => setDraft((current) => ({ ...current, promptSupplement: event.target.value }))} rows={3} /></label>
       <button className="ori-character-save-regenerate" type="button" onClick={() => void saveAndRegenerate()}>キャラを保存して生成しなおす</button>
     </fieldset>
-    {props.states.length > 0 ? <section className="orihime-state-editor" aria-label="状態編集"><h3>状態</h3>{props.states.map((state) => { const stateDraft = stateDrafts[state.id] ?? { name: '', description: '' }; return <fieldset disabled={locked} key={state.id}><label>状態名<input value={stateDraft.name} onChange={(event) => setStateDrafts((current) => ({ ...current, [state.id]: { ...stateDraft, name: event.target.value } }))} /></label><label>状態の説明<textarea value={stateDraft.description} onChange={(event) => setStateDrafts((current) => ({ ...current, [state.id]: { ...stateDraft, description: event.target.value } }))} rows={2} /></label><button type="button" onClick={() => void saveState(state.id)}>保存して再生成</button></fieldset>; })}</section> : null}
+    {props.states.length > 0 ? <section className="orihime-state-editor" aria-label="外見の変化の編集"><h3>外見の変化</h3>{props.states.map((state) => { const stateDraft = stateDrafts[state.id] ?? { name: '', description: '' }; return <fieldset disabled={locked} key={state.id}><label>外見の変化の名前<input value={stateDraft.name} onChange={(event) => setStateDrafts((current) => ({ ...current, [state.id]: { ...stateDraft, name: event.target.value } }))} /></label><label>外見の変化の説明<textarea id={appearanceChangeDescriptionId(state.id)} value={stateDraft.description} onChange={(event) => setStateDrafts((current) => ({ ...current, [state.id]: { ...stateDraft, description: event.target.value } }))} rows={2} /></label><button type="button" onClick={() => void saveState(state.id)}>保存して再生成</button></fieldset>; })}</section> : null}
   </section>;
 }

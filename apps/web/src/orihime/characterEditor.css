@@ -49,3 +49,7 @@
 .orihime-state-editor {
   margin-top: 20px;
 }
+
+.orihime-state-editor > fieldset {
+  scroll-margin-block: 24px;
+}

@@ -184,6 +184,72 @@ test('ページ自動補完から初回4ページの画像が揃うまで生成�
   await expect(page.locator('.ori-page-card')).toHaveCount(pageIds.length);
 });
 
+for(const width of [1280,390]){
+test('派生カードから対応する外見の変化の説明へ移動する（'+width+'px）',async({page},info)=>{
+  // Spec §§2/3/10: state IDs distinguish identically named changes.
+  // Navigation must preserve drafts without saving or regenerating them.
+  await page.setViewportSize({width,height:844});
+  await page.emulateMedia({reducedMotion:width===390?'reduce':'no-preference'});
+  const entity={id:ids.entity,work_id:ids.work,entity_type:'character',name:'春',free_description:'元の外見',structured_fields:{},prompt_supplement:null,speech_profile:{},status:'ready',created_at:stamp,updated_at:stamp};
+  const states=[{id:'state-one',name:'冬服',description:'赤いコート'},{id:'state-two',name:'冬服',description:'青いコート'}];
+  const writes:string[]=[];
+  await page.route('**/api/**',async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(route.request().method()!=='GET')writes.push(path);
+    if(path==='/api/work-bootstraps')return route.fulfill({json:{work:{id:ids.work,title:'test'},chapter:{id:ids.chapter},episode:{id:ids.episode},mode:'one_shot'}});
+    if(path==='/api/works/'+ids.work+'/entities')return route.fulfill({json:{entities:[entity]}});
+    if(path.endsWith('/pages'))return route.fulfill({json:{pages:[]}});
+    if(path.endsWith('/states'))return route.fulfill({json:{entity_states:states}});
+    if(path.endsWith('/reference-set'))return route.fulfill({json:{entity_id:ids.entity,primary_ref_id:null,status:'empty',updated_at:stamp,reference_images:[]}});
+    if(path.endsWith('/reference-image'))return route.fulfill({contentType:'image/png',body:pixel});
+    return route.fulfill({status:404,json:{error:{code:'NOT_FOUND',message:path}}});
+  });
+  await page.goto('/');
+  await page.getByRole('button',{name:'新規作成',exact:true}).click();
+  await expect(page.getByRole('textbox',{name:'漫画4ページ分のストーリー'})).toBeVisible();
+  await page.evaluate(()=>{
+    const key=Object.keys(sessionStorage).find(key=>key.startsWith('lyra:orihime:')&&key.endsWith(':visit'));
+    if(!key)throw new Error('visit missing');
+    const visit=JSON.parse(sessionStorage.getItem(key)!);
+    sessionStorage.setItem(key,JSON.stringify({...visit,step:4}));
+    sessionStorage.setItem(key+':characters-complete','true');
+  });
+  await page.reload();
+  const cards=page.locator('.ori-character-state-card');
+  await expect(cards).toHaveCount(2);
+  await cards.nth(1).scrollIntoViewIfNeeded();
+  await page.screenshot({path:info.outputPath('appearance-change-cards.png')});
+  await expect(page.getByRole('heading',{name:'外見の変化',exact:true})).toBeVisible();
+  const descriptions=page.getByRole('textbox',{name:'外見の変化の説明',exact:true});
+  await descriptions.nth(0).fill('編集中の赤いコート');
+  await cards.nth(1).getByRole('button',{name:'冬服の外見の変化を編集',exact:true}).click();
+  await expect(descriptions.nth(1)).toBeFocused();
+  await expect(descriptions.nth(1)).toBeInViewport();
+  await expect(descriptions.nth(1)).toHaveValue('青いコート');
+  await expect(descriptions.nth(0)).toHaveValue('編集中の赤いコート');
+  await page.screenshot({path:info.outputPath('appearance-change-editor.png')});
+  const first=cards.nth(0).getByRole('button',{name:'冬服の外見の変化を編集',exact:true});
+  await first.scrollIntoViewIfNeeded();
+  await first.focus();
+  await first.press('Enter');
+  await expect(descriptions.nth(0)).toBeFocused();
+  await expect(descriptions.nth(0)).toBeInViewport();
+  await first.scrollIntoViewIfNeeded();
+  await first.focus();
+  await first.press('Space');
+  await expect(descriptions.nth(0)).toBeFocused();
+  await cards.nth(1).getByRole('button',{name:'冬服を拡大',exact:true}).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.getByRole('textbox',{name:'自由な説明',exact:true}).fill('基礎外見も編集中');
+  await cards.nth(1).getByRole('img',{name:'冬服',exact:true}).click();
+  await expect(descriptions.nth(1)).toBeFocused();
+  await expect(page.getByRole('textbox',{name:'自由な説明',exact:true})).toHaveValue('基礎外見も編集中');
+  expect(writes).toEqual(['/api/work-bootstraps']);
+});
+}
+
 for(const entityType of ['character','nonhuman','object'] as const){
 test(`新規作成からキャラ修正と4ページ生成を完了し終了で履歴を消す（${entityType}）`,async({page},info)=>{
   // Spec §§2/3/10: keep the session-ending action inside the final delivery step,
@@ -423,6 +489,7 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   expect(regenerationBounds!.x+regenerationBounds!.width).toBeCloseTo(actionsBounds!.x+actionsBounds!.width,0);
   await expect(page.getByText('コマ枠の配置を調整する',{exact:true})).toHaveCount(0);
   const assignments=page.getByRole('heading',{name:'キャラ割り当て',exact:true});
+  await expect(page.getByRole('combobox',{name:'外見の変化',exact:true}).first()).toBeVisible();
   const dialogue=page.getByRole('heading',{name:'セリフ',exact:true});
   expect((await assignments.boundingBox())!.y).toBeLessThan((await dialogue.boundingBox())!.y);
   failSave=true;await page.getByRole('textbox',{name:'状況',exact:true}).fill('廊下で友人を呼ぶ');
