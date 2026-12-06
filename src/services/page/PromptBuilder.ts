@@ -589,23 +589,37 @@ function buildDialogueLock(
   const lines = panel.dialogue.map((dialogue, index) => {
     const ordinal = index + 1;
     if (dialogue.type === 'narration') {
-      return `line ${ordinal} is narration text and must remain narration, not character speech: "${dialogue.text}". Narration has no speech tail`;
+      return `line ${ordinal} is narration text and must remain narration, not character speech: "${dialogue.text}". Narration has no speech tail.`;
     }
 
-    if (dialogue.entityId === null) return `line ${ordinal} has an unspecified speaker; never assign it to a visible person by guessing: "${dialogue.text}"`;
+    const tailFree = dialogue.type === 'thought' || dialogue.type === 'sfx';
+    if (dialogue.entityId === null) {
+      if (tailFree) return `line ${ordinal} "${dialogue.text}". This ${dialogue.type} has no speech tail. Do not guess its source.`;
+      return `line ${ordinal} has an unspecified speaker; never assign it to a visible person by guessing: "${dialogue.text}".`;
+    }
+    const assignment = panel.entities.find((subject) => subject.entityId === dialogue.entityId);
     const speaker = formatEntityReferenceIdentity(
       dialogue.entityId,
       entityMap,
       referenceLabelByEntityId,
-      findAssignedStateId(panel.entities, dialogue.entityId),
+      assignment?.stateId ?? null,
     );
-    const offPanel = !panel.entities.some(assignment => assignment.entityId === dialogue.entityId);
-    const voiceRule = dialogue.type === 'thought' ? ' This thought has no speech tail.' : '';
-    const visibilityRule = offPanel ? ' This voice is off-panel; do not add the speaker to visible subjects or point a tail at a visible person.' : '';
-    return `line ${ordinal} must stay assigned to ${speaker} exactly as written: "${dialogue.text}". Do not assign this line to any other subject or reference image.${voiceRule}${visibilityRule}`;
+    const line = `line ${ordinal} must stay assigned to ${speaker} exactly as written: "${dialogue.text}".`;
+    if (tailFree) {
+      const visibility = assignment ? '' : ' Keep the source off-panel.';
+      return `${line} This ${dialogue.type} has no speech tail.${visibility}`;
+    }
+    if (!assignment) {
+      return `${line} Keep the speaker off-panel. Tail: ${dialogue.position} balloon to the established device if shown, otherwise the source-side frame edge. Never aim at the listener.`;
+    }
+    const entity = entityMap.get(dialogue.entityId);
+    const target = entity?.entityType === 'object'
+      ? `${entity.name} at its sound outlet`
+      : `${entity?.name ?? speaker} (${assignment.position})`;
+    return `${line} Single tail tip at ${target} only.`;
   });
 
-  return `Dialogue lock for panel ${panel.order}: ${lines.join('; ')}. Required entries: ${lines.length}. Each once, verbatim; no merges, splits or swaps.`;
+  return `Dialogue lock for panel ${panel.order}: ${lines.join(' ')} Required entries: ${lines.length}. Each once, verbatim; no merges, splits or swaps.`;
 }
 
 function buildVisualLock(

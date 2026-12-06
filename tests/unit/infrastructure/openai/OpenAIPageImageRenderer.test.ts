@@ -64,6 +64,11 @@ describe('OpenAIPageImageRenderer', () => {
     expect(prompt).toMatch(/thumbnail.{0,100}first panel/i);
     expect(prompt).toMatch(/late reveal.{0,100}contrast/i);
     expect(prompt).toMatch(/required count per panel.{0,60}short replies/i);
+    expect(prompt).toMatch(/trace each tip.{0,120}empty space/i);
+    expect(prompt).toMatch(/titles.{0,90}inventory/i);
+    expect(prompt).toMatch(/midtone.{0,140}texture/i);
+    expect(prompt).toMatch(/one tail per spoken balloon.{0,100}smooth/i);
+    expect(prompt).toMatch(/broad highlights.{0,90}screentone/i);
     expect(result).toMatchObject({
       providerPromptSha256: buildPersistedPromptDiagnostics(prompt).sha256,
       providerPromptBytes: buildPersistedPromptDiagnostics(prompt).bytes,

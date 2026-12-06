@@ -140,8 +140,9 @@ function buildUserPrompt(compilerBrief: string): string {
     compilerBrief,
     '',
     'Keep the JSON compact. Prioritize complete dialogue and visible cast. Use short phrases for visuals, built-in actions and expressions where accurate, and null for redundant optional notes. Never save space by dropping turns or required actors.',
-    'Lock each visible person to the scripted side in entities and composition_prompt. Balloon side is independent of body position. For drawn speech, use one short cue per line in order (side/height → speaker or device). In a discovery beat, describe the completed result first, including its position and what makes it different. Keep it clear but lower in contrast than the opening.',
-    'Before returning, compare the ordered dialogue arrays with the authored turns for this page. Check count, speaker, exact wording, punctuation and order. Restore missing turns in their own beats. Visual descriptions do not count as dialogue.',
+    'Lock each visible person to the scripted side in entities and composition_prompt. Balloon side is independent of body position. Copy spatial phrases directly from the source first (左に… = left, 右に… = right). Maintain them until someone moves. Give each drawn turn a short target cue by name only. No quoted words in composition_prompt.',
+    'For a before and after reveal, write the exact current count as a numeral and the location in each relevant composition_prompt. With additions, show the total after the addition and where the original remains. Show the completed result. With a hidden view, show only the near side first, then lead from its edge to fine detail in soft midtones.',
+    'Before returning, compare the ordered dialogue arrays with the authored turns for this page. Check count, speaker, exact wording, punctuation and order. Every new utterance after a reply is a separate entry, even a one-word acknowledgement by a returning speaker. A → B → A requires three entries, including the last A. Restore missing turns in their own beats. Visual descriptions do not count as dialogue.',
     'Return the final JSON now.',
   ].join('\n');
 }
