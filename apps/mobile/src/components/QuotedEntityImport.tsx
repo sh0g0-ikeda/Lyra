@@ -1,3 +1,4 @@
+import { refreshMessage } from '@/lib/i18nRefreshMessages';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Text, View } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
@@ -164,7 +165,7 @@ export function QuotedEntityImport(props: Props): React.JSX.Element {
       onConfirm: () => { if (!alive.current || current.current.scope !== scope || current.current.revision !== revision) return; props.onApply(result, revision); setAppliedJobId(id); } });
   };
   return <View>
-    <PrimaryButton label="画像をアップロードしてキャラクターを追加" disabled={!enabled || props.parentBusy || busy || quote.state.phase === 'quoting'} loading={uploading} onPress={requestUpload} variant="secondary" testID="quoted-import-upload" />
+    <PrimaryButton label={refreshMessage(language, 'uploadCharacter')} disabled={!enabled || props.parentBusy || busy || quote.state.phase === 'quoting'} loading={uploading} onPress={requestUpload} variant="secondary" testID="quoted-import-upload" />
     <EntityReferenceUploadStatus language={language} isPending={uploading} error={error instanceof DirectEntityUploadError ? error : null} onCancel={() => abort.current?.abort()} onRetry={() => { void startUpload(true); }} progress={progress} stage={stage} />
     {upload?.scope === scope && upload.token !== null && !uploading && !activeJob ? <PrimaryButton label={copy.title} onPress={() => { void openQuote(upload); }} variant="secondary" testID="quoted-import-review" /> : null}
     {acceptancePending ? <Notice message={copy.unknown} actionLabel={copy.reconcile} onAction={() => { void quote.controller.reconcile(); }} tone="warning" /> : null}

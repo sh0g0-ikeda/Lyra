@@ -8,7 +8,7 @@ describe('制作工程の主要操作と補助操作',()=>{
   expect(action('components/StoryCollaborationPanel','onPress={onRequest}')).toContain('variant="secondary"');
  });
  it('漫画のキャラ工程はshellの次へをprimaryにしimportと状態操作はsecondaryにする',()=>{
-  expect(source('screens/MangaScreen')).toContain('<CharactersScreen secondaryActions');
+  expect(source('screens/MangaScreen')).toMatch(/<CharactersScreen\b[^>]*\bsecondaryActions/);
   expect(action('components/QuotedEntityImport','onPress={requestUpload}')).toContain('variant="secondary"');
   expect(action('components/EntityStateEditor','onPress={confirmPreview}')).toContain('variant="secondary"');
   expect(source('components/EntityStateEditor')).not.toContain("label={stateMessage(language, 'confirm')}");

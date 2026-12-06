@@ -2,6 +2,9 @@ import type { UiLanguage } from '@/domain/types';
 
 const refreshTranslations = {
   ja: {
+    basicInfo: '基本情報', eyes: '目', createCharacter: 'キャラクターを新規作成',
+    inspectCharacter: 'キャラクターの姿を確かめる', extractImagesQuestion: '抽出後の画像生成まで進めますか？',
+    uploadCharacter: '画像をアップロードしてキャラクターを追加',
     artStyle: '画風の指定', autofillManga: '漫画の設定を自動入力', batchGenerate: '未生成の画像を一括生成',
     assetImageMinutes: '生成枚数：1枚。画像の完成には数分かかる場合があります。', assetQuoteColor: 'カラー生成',
     checkAgain: '残高を再確認', color: 'カラー生成', defaultPageGenerate: 'このページのみ生成（推奨）',
@@ -17,6 +20,9 @@ const refreshTranslations = {
     retry: '再確認', series: 'シリーズ', yes: 'はい', manageBilling: '請求を管理', extractCharacters: '脚本からキャラ情報を抽出'
   },
   en: {
+    basicInfo: 'Basic information', eyes: 'Eyes', createCharacter: 'Create a character',
+    inspectCharacter: 'Check the character appearance', extractImagesQuestion: 'Generate and confirm images after extraction?',
+    uploadCharacter: 'Upload an image to add a character',
     artStyle: 'Art style', autofillManga: 'Autofill manga settings', batchGenerate: 'Generate missing images',
     assetImageMinutes: 'Images: 1. Images may take a few minutes to finish.', assetQuoteColor: 'Generate image',
     checkAgain: 'Check balance again', color: 'Generate in color', defaultPageGenerate: 'Generate this page only (recommended)',

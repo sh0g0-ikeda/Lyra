@@ -12,7 +12,7 @@ describe('MOB-ENTITY-002 latest character UI contract', () => {
     const renderSource = source.slice(source.indexOf('  return (\n    <Screen'));
 
     expect(source).toContain("const NEW_ENTITY_PICKER_ID = 'new-entity'");
-    expect(renderSource).toContain('label="キャラクターを新規作成"');
+    expect(renderSource).toContain("refreshMessage(language, 'createCharacter')");
     expect(renderSource).toContain('onPress={beginNewEntityDraft}');
     expect(renderSource).toContain('id: NEW_ENTITY_PICKER_ID');
     expect(renderSource).toContain("label: '-'");
@@ -44,8 +44,8 @@ describe('MOB-ENTITY-002 latest character UI contract', () => {
     const importer = readSource('src/components/QuotedEntityImport.tsx');
 
     expect(screen).toContain('character-autofill-save-all');
-    expect(screen).toContain('continuationPrompt="抽出後の画像生成まで進めますか？"');
-    expect(importer).toContain('label="画像をアップロードしてキャラクターを追加"');
+    expect(screen).toContain("continuationPrompt={refreshMessage(language, 'extractImagesQuestion')}");
+    expect(importer).toContain("refreshMessage(language, 'uploadCharacter')");
   });
 
   it('keeps AI-only and deprecated detail fields out of rendered UI', () => {

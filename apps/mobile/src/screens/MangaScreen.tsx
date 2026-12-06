@@ -29,10 +29,10 @@ interface WorkflowView {
 }
 
 // Design 05 §1 / step 08: compose existing editors without changing their save,
-// generation, export, account, or workspace contracts. Visited page/story instances
-// remain mounted while hidden, but an unsaved page draft still blocks any navigation
-// that could hydrate a different target. Character editors are exclusive to the
-// focused route to avoid duplicate global registrations.
+// generation, export, account, or workspace contracts. Visited editors remain
+// mounted while hidden, so a locally accepted character generation can complete
+// after navigating away. Scope changes reset visited instances; the character key
+// is an additional lifecycle fence against an old job reaching a new workflow.
 export function MangaScreen(): React.JSX.Element {
   const { api, language, selection, sessionKey, updateSelection } = useAppState();
   const { resolveDirtyEditors } = useDirtyState();
@@ -51,6 +51,7 @@ export function MangaScreen(): React.JSX.Element {
   const requestVersion = useRef(0);
   const handledRouteRequest = useRef<string | null>(null);
   const step = workflow.scopeKey === scopeKey ? workflow.step : null;
+  const visited = workflow.scopeKey === scopeKey ? workflow.visited : [];
   const episode = context.episodes.find((item) => item.id === context.selectedEpisodeId);
   const pagesQuery = useInfiniteQuery({
     enabled: context.selectedEpisodeId !== null,
@@ -80,11 +81,14 @@ export function MangaScreen(): React.JSX.Element {
     const request = ++requestVersion.current;
     if (!focused || next === step) return;
     if (!(await resolveDirtyEditors(language)) || request !== requestVersion.current) return;
-    setWorkflow((current) => ({
-      scopeKey,
-      step: next,
-      visited: next === null || current.visited.includes(next) ? current.visited : [...current.visited, next]
-    }));
+    setWorkflow((current) => {
+      const currentVisited = current.scopeKey === scopeKey ? current.visited : [];
+      return {
+        scopeKey,
+        step: next,
+        visited: next === null || currentVisited.includes(next) ? currentVisited : [...currentVisited, next]
+      };
+    });
   }, [focused, language, resolveDirtyEditors, scopeKey, step]);
 
   const requestStateCandidate = useCallback(async (candidate: MangaStateCandidate): Promise<boolean> => {
@@ -95,7 +99,10 @@ export function MangaScreen(): React.JSX.Element {
     if (entity.work_id !== selection.workId) throw new Error('State candidate is not available in this work');
     if (!(await updateSelection({ entityId: candidate.entityId })) || request !== requestVersion.current) return false;
     setStateCandidate({ scopeKey, value: candidate });
-    setWorkflow((current) => ({ scopeKey, step: 'characters', visited: current.visited.includes('characters') ? current.visited : [...current.visited, 'characters'] }));
+    setWorkflow((current) => {
+      const currentVisited = current.scopeKey === scopeKey ? current.visited : [];
+      return { scopeKey, step: 'characters', visited: currentVisited.includes('characters') ? currentVisited : [...currentVisited, 'characters'] };
+    });
     return true;
   }, [api, focused, language, resolveDirtyEditors, scopeKey, selection.organizationId, selection.workId, updateSelection]);
 
@@ -186,13 +193,17 @@ export function MangaScreen(): React.JSX.Element {
         </View>
       )}
       <EmbeddedScreenProvider>
-      {workflow.visited.includes('story') ? (
+      {visited.includes('story') ? (
         <View accessibilityElementsHidden={hidden('story')} importantForAccessibility={hidden('story') ? 'no-hide-descendants' : 'auto'} style={hidden('story') ? styles.hidden : styles.editor} testID="manga-story-editor">
           <StoryScreen onOpenCharacters={() => void openStep('characters')} />
         </View>
       ) : null}
-      {focused && step === 'characters' ? <View style={styles.editor} testID="manga-characters-editor"><CharactersScreen secondaryActions initialStateCandidate={stateCandidate?.scopeKey === scopeKey ? stateCandidate.value : undefined} onReturnToPages={() => void openStep('pages')} /></View> : null}
-      {workflow.visited.includes('pages') ? (
+      {visited.includes('characters') ? (
+        <View accessibilityElementsHidden={hidden('characters')} importantForAccessibility={hidden('characters') ? 'no-hide-descendants' : 'auto'} style={hidden('characters') ? styles.hidden : styles.editor} testID="manga-characters-editor">
+          <CharactersScreen key={scopeKey} secondaryActions initialStateCandidate={stateCandidate?.scopeKey === scopeKey ? stateCandidate.value : undefined} onReturnToPages={() => void openStep('pages')} />
+        </View>
+      ) : null}
+      {visited.includes('pages') ? (
         <View accessibilityElementsHidden={hidden('pages')} importantForAccessibility={hidden('pages') ? 'no-hide-descendants' : 'auto'} style={hidden('pages') ? styles.hidden : styles.editor} testID="manga-pages-editor">
           <PagesScreen />
         </View>

@@ -2249,14 +2249,14 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
           sessionKey={sessionKey}
           triggerRequest={characterGenerationTrigger}
           autoStart
-          continuationPrompt="抽出後の画像生成まで進めますか？"
+          continuationPrompt={refreshMessage(language, 'extractImagesQuestion')}
           hideAction
           workId={activeWorkId}
         />
         <PrimaryButton
           disabled={!canEdit || activeWorkId === null}
           disabledReason={!canEdit ? t(language, "generated.screens.CharactersScreen.editing.permission.is.required.6d3b86ee") : activeWorkId === null ? t(language, "generated.screens.CharactersScreen.select.a.work.first.1219842f") : undefined}
-          label="キャラクターを新規作成"
+          label={refreshMessage(language, 'createCharacter')}
           onPress={beginNewEntityDraft}
           variant="primary"
         />
@@ -2347,7 +2347,7 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
         />
         {entityType === 'character' ? (
           <>
-            <CollapsibleGroup title="基本">
+            <CollapsibleGroup title={refreshMessage(language, 'basicInfo')}>
               <Text style={styles.caption}>{editorMessage(language, 'optionalFields')}</Text>
               <ChoiceField label={t(language, "generated.screens.CharactersScreen.gender.cbf7a6be")} language={language} onChange={(value) => setStructuredValue('gender_expression', value)} options={genderOptions} value={structuredDraft.gender_expression ?? ''} />
               <ChoiceField label={t(language, "generated.screens.CharactersScreen.age.range.3bfd3fb9")} language={language} onChange={(value) => setStructuredValue('age_range', value)} options={ageOptions} value={structuredDraft.age_range ?? ''} />
@@ -2374,7 +2374,7 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
             <CollapsibleGroup
               defaultCollapsed={!hasFaceDetails}
               key={`eyes:${selectedEntity?.id ?? 'new'}:${faceDetailsKey}`}
-              title="目"
+              title={refreshMessage(language, 'eyes')}
             >
               <ChoiceField label={t(language, "generated.screens.CharactersScreen.eye.color.bb37815d")} language={language} onChange={(value) => setStructuredValue('eye_color', value)} options={eyeColorOptions} value={structuredDraft.eye_color ?? ''} />
               <ChoiceField label={t(language, "generated.screens.CharactersScreen.eye.shape.bed1cf59")} language={language} onChange={(value) => setStructuredValue('eye_shape', value)} options={eyeShapeOptions} value={structuredDraft.eye_shape ?? ''} />
@@ -2438,7 +2438,7 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
       </View>
 
 
-      <Section collapsible persistKey="characters:reference-set" subtitle={editorMessage(language, 'characterPreviewHelp')} title="キャラクターの姿を確かめる">
+      <Section collapsible persistKey="characters:reference-set" subtitle={editorMessage(language, 'characterPreviewHelp')} title={refreshMessage(language, 'inspectCharacter')}>
         {activeReferenceCandidate === null && (referenceQuery.data?.reference_images.length ?? 0) === 0 ? null : (
           <>
             <Text style={styles.groupTitle}>{t(language, "generated.screens.CharactersScreen.preview.and.confirmed.images.78120ddc")}</Text>
@@ -2504,7 +2504,7 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
         <PrimaryButton
           disabled={entityStale || generationBlockers.length > 0 || previewBusy}
           disabledReason={paidGenerationBlockedReason ?? (entityStale ? t(language, "generated.screens.CharactersScreen.reload.the.latest.state.8874ff96") : generationBlockers.length === 0 ? undefined : generationBlockerMessage(generationBlockers[0].code, language))}
-          label="キャラクター画像を生成"
+          label={refreshMessage(language, 'generateCharacter')}
           loading={previewBusy}
           onPress={confirmGenerateReference}
           variant={secondaryActions || entityEditorMode === 'create' ? 'secondary' : 'primary'}
