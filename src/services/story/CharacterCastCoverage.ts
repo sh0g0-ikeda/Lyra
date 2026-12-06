@@ -42,6 +42,31 @@ export interface NonvisualCastClaim {
   reason: 'voice_only' | 'mention_only';
 }
 
+// A channel can be the entire attribution. Match the complete label so roles
+// such as a broadcaster or a radio operator still require a cast decision.
+const audioChannel = /^(?:(?:(?:校内|館内|場内|構内|車内|機内|院内|店内|駅構内|会場|防災|緊急|公共|街頭|自動|録音|音声|ラジオ|テレビ|一斉)の?)?(?:放送|アナウンス)|(?:自動|合成|録音|機械|案内|電子)音声|録音|留守番電話|留守電|無線(?:機)?|トランシーバー|ラジオ|スピーカー|拡声器|インターホン|intercom|loudspeaker|radio|broadcast|announcement|pa system|recorded (?:voice|message))(?:の(?:声|音声))?$/iu;
+
+function isChannelOnlyLabel(source: readonly string[], name: string): boolean {
+  const key = castNameKey(name);
+  if (!audioChannel.test(key)) return false;
+  // Leave profiles, stage directions and later appearances to the full audit.
+  // The automatic exemption applies only to occurrences in speaker position.
+  return source.every(part => part.split(/\r\n?|\n/u).every(line => {
+    if (!mentionsLiteralName(line, name)) return true;
+    const speaker = parseSpeakerLabel(line);
+    if (speaker === null) return false;
+    // Ignore spoken text and distinct speaker labels (放送委員 vs 放送),
+    // but retain any action following the closing quote.
+    if (/[「『]$/u.test(speaker.name_quote)) {
+      if (/[はがもをにへとの]$/u.test(speaker.name)) return false;
+      const close = line.indexOf(speaker.name_quote.endsWith('「') ? '」' : '』');
+      return close >= 0 && !mentionsLiteralName(line.slice(close + 1), name);
+    }
+    return castNameKey(speaker.name) === key && line.trimStart().startsWith(speaker.name_quote)
+      && !mentionsLiteralName(line.trimStart().slice(speaker.name_quote.length), name);
+  }));
+}
+
 /** A speaker label proves attribution, not that the episode needs a character image. */
 export function verifiedNonvisualCast(
   source: readonly string[],
@@ -53,9 +78,10 @@ export function verifiedNonvisualCast(
       || castNameKey(quote) === castNameKey(name)) return false;
     if (speakers.has(castNameKey(name))) {
       if (reason !== 'voice_only') return false;
-      // A bare turn cannot waive the required-cast gate. Require the surrounding cue.
+      // A channel label can be the cue itself, but removing an extracted
+      // candidate still requires a grounded voice-only decision from the audit.
       if (quote.trim().startsWith(name) && /^\s*[「『:：]/u.test(quote.trim().slice(name.length))
-        && !/[\r\n]/u.test(quote)) return false;
+        && !/[\r\n]/u.test(quote)) return isChannelOnlyLabel(source, name);
     }
     // An isolated remote turn must not erase an independently staged entrance.
     return !source.some(part => part.replaceAll(quote, '\n').split(/\r\n?|\n/u).some(line => {
@@ -110,7 +136,7 @@ export function namedScreenplaySpeakers(source: readonly string[]): NamedScreenp
       if (result.size > MAX_NAMED_CAST) throw new CharacterAutofillIncompleteError();
     }
   }
-  return [...result.values()];
+  return [...result.values()].filter(speaker => !isChannelOnlyLabel(source, speaker.name));
 }
 
 /** Collect bounded syntactic speaker labels, including generic roles, for semantic audit. */
