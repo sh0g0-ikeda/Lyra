@@ -17,6 +17,12 @@
   gap: 16px;
 }
 
+.orihime-appearance-disclosure > summary {
+  font-size: clamp(1.25rem, 2vw, 1.5rem);
+  font-weight: 700;
+  line-height: 1.45;
+}
+
 .orihime-appearance-disclosure > summary:focus-visible {
   outline: 3px solid #f5dca8;
   outline-offset: 4px;

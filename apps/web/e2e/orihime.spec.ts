@@ -312,7 +312,8 @@ test(`新規作成からキャラ修正と4ページ生成を完了し終了で�
   await expect(page.getByLabel('キャラの種類',{exact:true})).toBeVisible();
   await expect(page.getByRole('textbox',{name:'名前',exact:true})).toBeVisible();
   await expect(page.getByRole('textbox',{name:'自由な説明',exact:true})).toBeVisible();
-  await expect(appearanceSummary).toHaveText('見た目のパーツを選択して指定');
+  await expect(appearanceSummary).toHaveText('外見を詳細に設定（選択式）');
+  expect(await appearanceSummary.evaluate(element=>parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThanOrEqual(20);
   await expect(appearanceDisclosure).toHaveJSProperty('open',false);
   await expect(appearanceField).toBeHidden();
   if(entityType==='character'){
