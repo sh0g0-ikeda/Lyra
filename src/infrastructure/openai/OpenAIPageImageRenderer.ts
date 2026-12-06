@@ -22,6 +22,11 @@ const PAGE_READING_GUIDANCE = [
   'Balloon positions locate text, speaker positions locate tips. For opposing slots keep both profiles close to the center gap and the balloons vertically aligned there, the upper one slightly farther right. Hide the tails mentally: the shapes alone must give the numbered reading order. Trace each tip to its one source. If it points at another face or empty space, shift the balloon within its slot. Never cross or fork tails. Do not print routing instructions.',
 ].join(' ');
 
+const LETTERING_GUIDANCE = [
+  'Only for required speech, thoughts and narration: set Japanese vertically in tall balloons or captions, with upright glyphs top to bottom and columns right to left. Never rotate a horizontal row.',
+  'Keep short replies and Japanese with digits or Latin letters vertical. Allow horizontal type only for a foreign-language utterance that calls for it, in that entry alone. Preserve all wording and punctuation. Leave sound effects independent.',
+].join(' ');
+
 interface OpenAIImageGenerationResponse {
   data?: Array<{
     b64_json?: unknown;
@@ -119,7 +124,9 @@ function assembleStyledPagePrompt(input: RenderPageImageInput, includePlan: bool
   if (countPromptCharacters(prompt) + countPromptCharacters(guidance) > PAGE_IMAGE_PROMPT_MAX_CHARACTERS) {
     return prompt;
   }
-  return prompt.replace(PAGE_VISUAL_INTEGRITY_POLICY, PAGE_VISUAL_INTEGRITY_POLICY + guidance);
+  const lettering = countPromptCharacters(prompt + guidance + ' ' + LETTERING_GUIDANCE) <= PAGE_IMAGE_PROMPT_MAX_CHARACTERS
+    ? ' ' + LETTERING_GUIDANCE : '';
+  return prompt.replace(PAGE_VISUAL_INTEGRITY_POLICY, PAGE_VISUAL_INTEGRITY_POLICY + guidance + lettering);
 }
 
 function appendVisualIntegrityPolicy(prompt: string): string {
