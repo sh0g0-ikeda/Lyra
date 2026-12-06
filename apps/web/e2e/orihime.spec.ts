@@ -112,8 +112,19 @@ test('ページ自動補完から初回4ページの画像が揃うまで生成�
     sessionStorage.setItem(`${visitKey}:characters-complete`,'true');
     sessionStorage.setItem('orihime.pages.33333333-3333-4333-8333-333333333333.stage','skeleton');
   });
+  // Spec §§3/6: prepare the first ad before clicking and open the modal within
+  // the click itself, independent of the initial page lookup and batch polling.
+  const firstSlide=page.waitForResponse(response=>response.url().includes('/scenaro-1') &&
+    response.request().resourceType()==='image' && response.ok());
   await page.reload();
-  await page.getByRole('button',{name:'漫画を生成',exact:true}).click();
+  const generate=page.getByRole('button',{name:'漫画を生成',exact:true});
+  await expect(generate).toBeEnabled();
+  await firstSlide;
+  const openedOnClick=await generate.evaluate(button=>{
+    (button as HTMLButtonElement).click();
+    return document.querySelector('dialog:modal img')?.getAttribute('src');
+  });
+  expect(openedOnClick).toContain('scenaro-1');
   const dialog=page.getByRole('dialog',{name:'漫画を生成しています'});
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText('画像の生成が完了すると自動で閉じます。');

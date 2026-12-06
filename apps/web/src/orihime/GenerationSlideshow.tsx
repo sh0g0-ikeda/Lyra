@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, LoaderCircle } from 'lucide-react';
 import scenarioIntro from './slides/scenaro-1.webp';
 import scenarioChat from './slides/scenaro-2.webp';
@@ -28,7 +28,7 @@ export function GenerationSlideshow({ progress }: { progress: string }): React.J
   const slide = slides[index]!;
   const move = (step: number): void => setIndex(current => (current + step + slides.length) % slides.length);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const modal = dialog.current!;
     modal.showModal();
     return () => modal.close();

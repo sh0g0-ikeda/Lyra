@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync, preload } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { LoaderCircle, ZoomIn, X, Check, BookOpen, Users, PenLine } from 'lucide-react';
 import { LyraApiClient } from '../lib/api';
@@ -10,6 +11,7 @@ import { PageEditor } from './PageEditor';
 import { Delivery } from './Delivery';
 import { Stardust } from './Stardust';
 import { GenerationSlideshow } from './GenerationSlideshow';
+import firstSlide from './slides/scenaro-1.webp';
 import './orihime.css';
 import './orihimeTheme.css';
 import './characterCards.css';
@@ -35,6 +37,7 @@ export function OrihimeStudio(props: { token: string; sessionKey: string }): Rea
   const [session, setSession] = useState<OrihimeSession | null>(initial?.session ?? null);
   const [story, setStory] = useState(initial?.story ?? '');
   const [step, setStep] = useState(initial?.step ?? 1);
+  if (step === 4 || step === 5) preload(firstSlide, { as: 'image', fetchPriority: 'high' });
   const [charactersComplete, setCharactersComplete] = useState(() => sessionStorage.getItem(`${storageKey}:characters-complete`) === 'true');
   const [operation, setOperation] = useState<'pages' | 'other' | null>(null);
   const busy = operation !== null;
@@ -77,7 +80,11 @@ export function OrihimeStudio(props: { token: string; sessionKey: string }): Rea
 
   const run = async (action: (flow: OrihimeWorkflow) => Promise<void>, kind: 'pages' | 'other' = 'other'): Promise<void> => {
     if (busyRef.current) return;
-    busyRef.current = true; setOperation(kind); setError('');
+    busyRef.current = true;
+    setError('');
+    // Open the native modal during the click, before the first page request.
+    if (kind === 'pages') flushSync(() => setOperation('pages'));
+    else setOperation(kind);
     const epoch = visitEpoch.current;
     const abort = new AbortController(); controller.current = abort;
     let lastRefresh = 0;
