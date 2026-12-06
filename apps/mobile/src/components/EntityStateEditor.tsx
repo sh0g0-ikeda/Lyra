@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pressable, StyleSheet, Text } from 'react-native';
 import { AssetGenerationQuoteDialog } from '@/components/AssetGenerationQuoteDialog';
@@ -14,10 +14,11 @@ import { ResilientImage } from '@/components/ResilientImage';
 import { Section } from '@/components/Section';
 import { colors, radius, spacing, textStyles } from '@/constants/theme';
 import { buildEntityReferenceImageSources } from '@/domain/entityImageSources';
-import { buildNamedStatePayload, buildStateImageSources, isStateReferenceJob, stateLabel, stateReferenceCandidates, type EditableEntityState, type InitialStateCandidate } from '@/domain/entityStateEditor';
+import { buildNamedStatePayload, buildStateImageSources, isStateReferenceJob, stateCandidateAutoConfirmationKey, stateLabel, stateReferenceCandidates, type EditableEntityState, type InitialStateCandidate } from '@/domain/entityStateEditor';
 import type { EntityRecord } from '@/domain/types';
 import { config } from '@/lib/config';
 import { stateMessage } from '@/lib/entityStateMessages';
+import { refreshMessage } from '@/lib/i18nRefreshMessages';
 import { entityReferenceSetQueryKey, entityStatesQueryKey, jobQueryKey } from '@/lib/queryKeys';
 import { useAppState } from '@/state/appState';
 import { useDirtyEditorRegistration, useDirtyState } from '@/state/dirtyState';
@@ -70,6 +71,7 @@ function ScopedEntityStateEditor({ entity, parentDirty, parentBusy, initialCandi
   const pendingConfirmationRef = useRef<PendingConfirmation | null>(null);
   const pendingConfirmationsRef = useRef(new Map<string, PendingConfirmation>());
   const aliveRef = useRef(true);
+  const autoConfirmedCandidatesRef = useRef(new Set<string>());
   const referenceKey = entityReferenceSetQueryKey(sessionKey, entity.id, organizationId);
   const statesQuery = useQuery({ queryKey: statesKey, queryFn: () => api.getEntityStates(entity.id, organizationId) });
   const referenceQuery = useQuery({ queryKey: referenceKey, queryFn: () => api.getEntityReferenceSet(entity.id, organizationId) });
@@ -314,6 +316,23 @@ function ScopedEntityStateEditor({ entity, parentDirty, parentBusy, initialCandi
     try { await refresh(); }
     catch { if (isCurrentOperation(operation) && currentRef.current.draft === current.draft) setError({ kind: 'confirmedRefreshFailed', name: current.draft.name }); }
   };
+  const autoConfirmCandidate = useEffectEvent((): void => { void confirmCandidate(); });
+  useEffect(() => {
+    if (selected === null || busy || unknownMutation(error)) return;
+    const key = stateCandidateAutoConfirmationKey({
+      candidateToken,
+      jobId,
+      jobStatus: stateJob?.status,
+      localJobId: localJob?.id ?? null,
+      scope,
+      stateId: selected.id,
+      stateRevision: selected.updated_at
+    });
+    if (key === null) return;
+    if (autoConfirmedCandidatesRef.current.has(key)) return;
+    autoConfirmedCandidatesRef.current.add(key);
+    autoConfirmCandidate();
+  }, [busy, candidateToken, error, jobId, localJob?.id, scope, selected, stateJob?.status]);
   const authorizationHeader = tokens === null ? null : `Bearer ${tokens.idToken}`;
   const baseSources = baseReference === undefined ? [] : buildEntityReferenceImageSources({ apiBaseUrl: config.apiBaseUrl, authorizationHeader, entityId: entity.id, organizationId, reference: baseReference, revision: referenceQuery.data?.updated_at ?? baseReference.created_at, sessionKey });
   const confirmedSources = selected?.reference_status !== 'confirmed' || selected.reference_image == null ? [] : buildStateImageSources({ apiBaseUrl: config.apiBaseUrl, authorizationHeader, entityId: entity.id, organizationId, stateId: selected.id, sessionKey, revision: selected.updated_at ?? selected.created_at, referenceId: selected.reference_image.ref_id, provenance: selected.reference_image });
@@ -332,7 +351,7 @@ function ScopedEntityStateEditor({ entity, parentDirty, parentBusy, initialCandi
       <FormField editable={canEdit && !busy && !parentBusy && draft.loaded} label={stateMessage(language, 'name')} maxLength={100} placeholder={stateMessage(language, 'nameExample')} onChangeText={(name) => changeDraft({ name })} value={draft.name} />
       <FormField editable={canEdit && !busy && !parentBusy && draft.loaded} label={stateMessage(language, 'description')} maxLength={2000} multiline placeholder={stateMessage(language, 'descriptionExample')} onChangeText={(description) => changeDraft({ description })} value={draft.description} />
       <PrimaryButton disabled={!canEdit || busy || parentBusy || payload === null || !dirty || unknownMutation(error)} label={stateMessage(language, 'save')} loading={busy} onPress={() => save().catch(() => undefined)} variant="secondary" />
-      <PrimaryButton disabled={previewBlocker !== null} disabledReason={previewBlocker === null ? undefined : stateMessage(language, previewBlocker)} label={quoteCopy.reviewPreview} onPress={confirmPreview} variant="secondary" />
+      <PrimaryButton disabled={previewBlocker !== null} disabledReason={previewBlocker === null ? undefined : stateMessage(language, previewBlocker)} label={refreshMessage(language, 'generateCharacter')} onPress={confirmPreview} variant="secondary" />
       {!receiptPending ? null : <Notice message={quoteCopy.unknown} actionLabel={quoteCopy.title} onAction={() => { if (stateQuote.state.target !== null) void stateQuote.controller.open(stateQuote.state.target); }} tone="warning" />}
       {error !== null || statesQuery.error != null || referenceQuery.error != null || jobsQuery.error != null ? <Notice announce message={stateMessage(language, error?.kind ?? 'readFailed', { name: error?.name ?? draft.name })} actionLabel={stateMessage(language, 'refresh')} onAction={() => { void recover(); }} tone="warning" /> : null}
       {error?.kind !== 'confirmUnknown' ? null : <PrimaryButton disabled={!canEdit || busy || parentBusy || parentDirty || dirty} label={stateMessage(language, 'reconcileConfirmation')} onPress={() => { void confirmCandidate(true); }} variant="secondary" />}
@@ -346,8 +365,7 @@ function ScopedEntityStateEditor({ entity, parentDirty, parentBusy, initialCandi
           <Text style={styles.caption}>{stateMessage(language, 'selectCandidate')}{candidateToken === candidate.candidate_token ? ' ✓' : ''}</Text>
         </Pressable>
       ))}
-      {candidates.length === 0 ? null : <PrimaryButton disabled={!canEdit || busy || parentBusy || parentDirty || dirty || candidateToken === null || unknownMutation(error)} label={stateMessage(language, 'confirm')} onPress={() => { void confirmCandidate(); }} variant="secondary" />}
-      <AssetGenerationQuoteDialog state={stateQuote.state} language={language} canAccept={stateQuote.controller.canAccept()} onAccept={() => { void stateQuote.controller.accept(); }} onClose={() => stateQuote.controller.close()} onReconcile={() => { void stateQuote.controller.reconcile(); }} onRequote={confirmPreview} />
+      <AssetGenerationQuoteDialog state={stateQuote.state} language={language} canAccept={stateQuote.controller.canAccept()} onAccept={() => { void stateQuote.controller.accept(); }} onClose={() => stateQuote.controller.close()} onReconcile={() => { void stateQuote.controller.reconcile(); }} onRequote={confirmPreview} onSelectRenderStyle={style => { const target = stateQuote.state.target; if (target !== null && target.request.operation !== 'entity_import_analysis') void stateQuote.controller.open({ ...target, request: { ...target.request, render_style: style } }); }} />
       <JobStatusCard api={api} sessionKey={sessionKey} organizationId={organizationId} language={language} jobId={jobId} job={stateJob} onCompleted={recover} onFailed={recover} onCanceled={recover} />
       {onReturnToPages === undefined || (success !== 'confirmedDone' && selected?.reference_status !== 'confirmed') ? null : <PrimaryButton label={stateMessage(language, 'returnPages')} onPress={onReturnToPages} variant="secondary" />}
     </Section>

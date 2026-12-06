@@ -1,10 +1,10 @@
 import type { UiLanguage } from '@/domain/types';
 export const entityStateMessages = {
   ja: {
-    title: 'キャラクターの状態', default: 'default（基本）', newState: '状態を追加', name: '状態名', description: '自由入力',
+    title: 'このキャラクターの外見変化', default: 'default（基本）', newState: '状態を追加', name: '状態名', description: '状態の概要',
     nameExample: '例：外傷', descriptionExample: '例：左頬に傷、右腕に包帯。服装や髪型は基本のまま。',
     base: '参照するdefault画像', baseMissing: '先にキャラクターの基本画像を確定してください。',
-    save: '状態を保存', saved: '状態を保存しました。画像はまだ変更されていません。', invalid: '状態名と自由入力を入力してください。',
+    save: '保存', saved: '状態を保存しました。画像はまだ変更されていません。', invalid: '状態名と状態の概要を入力してください。',
     dirty: 'プレビューの前に状態とキャラクターの変更を保存してください。', permission: 'この操作の権限がありません。',
     unavailable: '状態画像のプレビューは現在利用できません。', checking: '状態・画像・ジョブを確認しています。',
     legacyName: '旧形式の状態',

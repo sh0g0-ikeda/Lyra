@@ -1,5 +1,16 @@
 import type { EntityType } from '@/domain/types';
 
+export function mayAutoConfirmEntityCandidate(input: {
+  localJob: { id: string; resourceId: string; scopeKey: string; revision: string } | null;
+  job: { id: string; status: string } | null | undefined;
+  entityId: string | null;
+  scopeKey: string;
+  revision: string;
+}): boolean {
+  return input.localJob !== null && input.localJob.scopeKey === input.scopeKey && input.localJob.revision === input.revision &&
+    input.localJob.resourceId === input.entityId && input.job?.id === input.localJob.id && input.job.status === 'completed';
+}
+
 export interface EntityReferenceCandidate {
   candidate_token: string;
   cdn_url?: string;
@@ -18,6 +29,20 @@ export type EntityReferenceGenerationBlockerCode =
 
 export interface EntityReferenceGenerationBlocker {
   code: EntityReferenceGenerationBlockerCode;
+}
+
+/**
+ * Only an explicit live primary reference is authoritative.  A deleted or
+ * stale primary must leave the preview empty rather than silently reviving an
+ * older gallery image.
+ */
+export function selectConfirmedPrimaryReference<T extends { ref_id: string }>(input: {
+  primaryRefId: string | null;
+  references: readonly T[];
+}): T | null {
+  if (input.primaryRefId === null || input.primaryRefId.trim().length === 0) return null;
+  const primary = input.references.find((reference) => reference.ref_id === input.primaryRefId);
+  return primary ?? null;
 }
 
 export function selectSingleReferenceCandidate(input: {
@@ -91,8 +116,8 @@ export function buildEntityReferenceGenerationBlockers(input: {
   if (input.hasActiveJob) {
     blockers.push({ code: 'ACTIVE_PREVIEW_JOB' });
   }
-  if (input.availableCredits !== null && input.availableCredits < 1) {
-    blockers.push({ code: 'INSUFFICIENT_CREDITS' });
-  }
+  // Balance is authoritative only in the quote response.  Keeping this action
+  // enabled lets the shared quote flow show its purchase/remediation path
+  // instead of trapping a user behind a disabled paid-action button.
   return blockers;
 }

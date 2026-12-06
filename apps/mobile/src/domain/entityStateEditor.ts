@@ -60,6 +60,28 @@ export function stateReferenceCandidates(job: unknown, state: EditableEntityStat
   });
 }
 
+/** A local accepted job may be confirmed once; historical job polling never is. */
+export function stateCandidateAutoConfirmationKey(input: {
+  candidateToken: string | null;
+  jobId: string | null;
+  jobStatus: string | undefined;
+  localJobId: string | null;
+  scope: string;
+  stateId: string | null;
+  stateRevision: string | undefined;
+}): string | null {
+  if (
+    input.candidateToken === null ||
+    input.candidateToken.trim().length === 0 ||
+    input.jobId === null ||
+    input.localJobId !== input.jobId ||
+    input.jobStatus !== 'completed' ||
+    input.stateId === null ||
+    input.stateRevision === undefined
+  ) return null;
+  return JSON.stringify([input.scope, input.stateId, input.stateRevision, input.jobId, input.candidateToken]);
+}
+
 export function buildStateImageSources(input: {
   apiBaseUrl: string; sessionKey: string; organizationId: string | null; authorizationHeader: string | null;
   entityId: string; stateId: string; revision: string; referenceId?: string; candidate?: StateReferenceCandidate; provenance?: MobileImageProvenance | null;

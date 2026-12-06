@@ -1,4 +1,4 @@
-import { createContext, useContext, type PropsWithChildren, type RefObject } from 'react';
+import { createContext, useContext, type PropsWithChildren, type RefObject, type ReactNode } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -29,6 +29,7 @@ interface ScreenProps extends PropsWithChildren {
   onRefresh?: () => void;
   scrollViewRef?: RefObject<ScrollView | null>;
   testID?: string;
+  footer?: ReactNode;
 }
 
 export function Screen({
@@ -41,6 +42,7 @@ export function Screen({
   onRefresh,
   scrollViewRef,
   testID,
+  footer,
   children
 }: ScreenProps): React.JSX.Element {
   const { language, online, setLanguage } = useNetworkStatus();
@@ -116,6 +118,7 @@ export function Screen({
           )}
           {children}
         </ScrollView>
+        {footer === undefined ? null : <View style={{ padding: spacing.md, borderTopWidth: 1, borderTopColor: colors.border }}>{footer}</View>}
       </KeyboardAvoidingView>
     </SafeAreaView>
   );

@@ -163,6 +163,20 @@ describe('mobile download filenames', () => {
     expect(shareAsyncMock).not.toHaveBeenCalled();
   });
 
+  it('Android画像ライブラリへの書込みが失敗した場合は既存の共有経路へフォールバックする', async () => {
+    platformMock.OS = 'android';
+    downloadAsyncMock.mockResolvedValue({ status: 200, uri: 'file:///cache/page.png' });
+    mediaLibraryCreateAssetMock.mockRejectedValue(new Error('Media store is unavailable'));
+    isAvailableAsyncMock.mockResolvedValue(true);
+    shareAsyncMock.mockResolvedValue(undefined);
+
+    await expect(downloadAuthenticatedFile({
+      path: '/api/pages/page-1/export-image', filename: 'page.png', mimeType: 'image/png', tokens: null
+    })).resolves.toBe('file:///cache/page.png');
+
+    expect(shareAsyncMock).toHaveBeenCalledWith('file:///cache/page.png', { mimeType: 'image/png' });
+  });
+
   // expo-media-library on web cannot grant write access; preserve the established share fallback.
   it('Web画像はMediaLibrary権限を要求せず共有経路へ渡す', async () => {
     platformMock.OS = 'web';

@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { GenerationBatch, GenerationBatchKind, GenerationBatchRenderStyle } from '../../../../packages/api-contract/src/generationBatch.ts';
 import { acceptGenerationBatchWithReconciliation } from '../../../../packages/api-contract/src/generationBatch.ts';
 import type { LyraApiClient } from '../lib/api';
+import { hasSufficientCreditsForMaximumQuote } from '../domain/mobileWebRefresh';
 
 interface Props {
   api: LyraApiClient;
@@ -13,6 +14,7 @@ interface Props {
   kind: GenerationBatchKind;
   language: 'ja' | 'en';
   onCompleted: () => Promise<void> | void;
+  onInsufficientCredits?: () => void;
   organizationId?: string | null;
   renderStyles: readonly GenerationBatchRenderStyle[];
   sessionKey: string;
@@ -67,7 +69,9 @@ export function GenerationBatchControls(props: Props): React.JSX.Element | null 
   const [quoted, setQuoted] = useState<{ batch: GenerationBatch; requestKey: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  const acceptInFlightRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
+  const [insufficientCredits, setInsufficientCredits] = useState(false);
   const scope = `${props.sessionKey}:${props.organizationId ?? 'personal'}:${props.workId ?? 'none'}:${props.episodeId ?? 'none'}:${props.kind}`;
   const scopeRef = useRef(scope);
   const completedProgressRef = useRef(new Map<string, number>());
@@ -100,6 +104,7 @@ export function GenerationBatchControls(props: Props): React.JSX.Element | null 
     setCompletionFailureKey(null);
     setQuoted(null);
     setError(null);
+    setInsufficientCredits(false);
   }, [scope]);
   useEffect(() => {
     if (batch === null || batch.progress.completed === 0) return;
@@ -141,9 +146,12 @@ export function GenerationBatchControls(props: Props): React.JSX.Element | null 
     await queryClient.invalidateQueries({ queryKey: ['generation-batches', scope] });
   };
   const accept = async (target: { batch: GenerationBatch; requestKey: string }, origin: string): Promise<void> => {
+    if (scopeRef.current !== origin || acceptInFlightRef.current) return;
+    acceptInFlightRef.current = true;
     busyRef.current = true;
     setBusy(true);
     setError(null);
+    setInsufficientCredits(false);
     try {
       const accepted = await acceptGenerationBatchWithReconciliation({
         accept: (id, request) => props.api.acceptGenerationBatch(id, request, props.organizationId),
@@ -156,6 +164,7 @@ export function GenerationBatchControls(props: Props): React.JSX.Element | null 
     } catch (cause) {
       if (scopeRef.current === origin) setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
+      acceptInFlightRef.current = false;
       busyRef.current = false;
       if (scopeRef.current === origin) setBusy(false);
     }
@@ -176,14 +185,23 @@ export function GenerationBatchControls(props: Props): React.JSX.Element | null 
         selection: 'missing_only', render_style: renderStyle,
       }, props.organizationId);
       if (scopeRef.current !== origin) return;
+      const balance = props.organizationId === null || props.organizationId === undefined
+        ? await props.api.getBalance()
+        : await props.api.getOrganizationBalance(props.organizationId);
+      if (scopeRef.current !== origin) return;
+      if (!hasSufficientCreditsForMaximumQuote(balance.total_credits, result.maximum_credits)) {
+        setInsufficientCredits(true);
+        setError(props.language === 'ja'
+          ? `必要な最大${result.maximum_credits}クレジットに対し、現在の残高は${balance.total_credits}です。クレジット購入またはプランを確認してください。`
+          : `This may require ${result.maximum_credits} credits, but the current balance is ${balance.total_credits}. Review credit packs or plans.`);
+        return;
+      }
       const target = { batch: result, requestKey: crypto.randomUUID() };
       window.localStorage.setItem(requestKeyStorageKey(result.batch_id), target.requestKey);
       setQuoted(target);
-      const autoConfirm = props.kind === 'character_references'
-        ? (props.language === 'ja' ? 'キャラクター本体と状態変化の画像は生成後に自動確定されます。' : 'Character base and state images will be confirmed automatically.')
-        : (props.language === 'ja' ? '未生成ページのみを生成します。' : 'Only pages without generated images will be generated.');
-      const labels = result.items.map((item) => `• ${item.label}`).join('\n');
-      const confirmed = window.confirm(`${result.items.length}${props.language === 'ja' ? '件' : ' items'} / ${props.language === 'ja' ? '最大' : 'up to'} ${result.maximum_credits} credits\n${autoConfirm}\n\n${labels}`);
+      const confirmed = props.kind === 'character_references'
+        ? window.confirm(`${result.items.length}${props.language === 'ja' ? '件' : ' items'} / ${props.language === 'ja' ? '最大' : 'up to'} ${result.maximum_credits} credits\n${props.language === 'ja' ? 'キャラクター本体と状態変化の画像は生成後に自動確定されます。' : 'Character base and state images will be confirmed automatically.'}`)
+        : window.confirm(`${props.language === 'ja' ? 'ページ数' : 'Pages'} ${result.items.length} / ${props.language === 'ja' ? '最大' : 'up to'} ${result.maximum_credits} credits\n${props.language === 'ja' ? '生成には数分かかることがあります。' : 'Generation may take a few minutes.'}`);
       if (!confirmed) { setQuoted(null); window.localStorage.removeItem(requestKeyStorageKey(result.batch_id)); return; }
       await accept(target, origin);
     } catch (cause) {
@@ -221,8 +239,8 @@ export function GenerationBatchControls(props: Props): React.JSX.Element | null 
         {props.kind === 'character_references'
           ? (props.language === 'ja' ? '未確定キャラ・状態変化を一括生成して確定' : 'Generate and confirm missing character images')
           : style === 'color'
-            ? (props.language === 'ja' ? '未生成の画像を一括生成（カラー）' : 'Generate missing pages (color)')
-            : (props.language === 'ja' ? '未生成の画像を一括生成（モノクロ）' : 'Generate missing pages (monochrome)')}
+            ? (props.language === 'ja' ? '未生成の画像を一括生成（カラー）' : 'Generate all missing images (color)')
+            : (props.language === 'ja' ? '未生成の画像を一括生成（モノクロ）' : 'Generate all missing images (monochrome)')}
       </button>)}
     </div>
     {batch === null ? null : <div className="notice info batch-generation-status">
@@ -235,6 +253,7 @@ export function GenerationBatchControls(props: Props): React.JSX.Element | null 
     </div>}
     {error === null ? null : <div className="notice error batch-generation-error" role="alert">
       <p>{error}</p>
+      {insufficientCredits && props.onInsufficientCredits !== undefined ? <button className="secondary-button" type="button" onClick={props.onInsufficientCredits}>{props.language === 'ja' ? 'クレジット購入・プランを見る' : 'View credits and plans'}</button> : null}
       {quoted === null ? null : <button className="secondary-button" type="button" disabled={busy} onClick={() => { void accept(quoted, scope); }}>
         {props.language === 'ja' ? '開始結果を再確認' : 'Check start result again'}
       </button>}

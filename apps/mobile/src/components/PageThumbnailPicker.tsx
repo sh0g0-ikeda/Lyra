@@ -62,6 +62,7 @@ export function PageThumbnailPicker({
           offset: pageThumbnailItemWidth * index
         })}
         horizontal
+        inverted
         initialNumToRender={6}
         keyExtractor={(page) => page.id}
         onEndReached={() => {

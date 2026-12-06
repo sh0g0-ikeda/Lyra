@@ -1,0 +1,27 @@
+# Mobile/Web editor refresh — 2026-12-07
+
+## Design and compatibility
+
+Implement the user's library, story, character, page, reader, billing and guide UI requests on both frontends. Keep hidden scene/workspace capabilities intact. Use existing authenticated, scoped APIs and quote admission; do not deploy backend, publish OTA updates, or submit stores. Deliver an internal production-connected Android APK and reviewable PR.
+
+Basis: Unified Spec §§2–8 (work creation, explicit latest confirmed references, generation jobs, credits, input safety) and §10 verification; StoryAI §§3–6 for script/autofill persistence. Affected layers are Mobile/Web, with a minimal compatible reference-selection fix only if owning-source evidence requires it. No schema or billing contract change is intended.
+
+Library selection must retain dirty guards and only flatten a verified one-shot entry. Estimate saves the exact submitted story revision. Character/page automation must preserve scope, cancellation, duplicate-admission protection and stop on failure. Paid operations require sufficient current quotes; insufficient quotes offer credits/plans. Preview completion confirms only the newly generated image, and latest confirmed reference wins. Hidden inputs keep persisted values unless the user expressly requires default character state for page generation.
+
+Tests: write meaningful regression tests before workflow changes, observe expected failure, then run targeted tests, mobile typecheck/lint/test/contract/mojibake/Android export, web lint/build and authenticated Playwright smoke, backend Vitest/Bun/build and DB migration/invariants when available. Presentational removals and labels use existing component/flow tests and rendered checks rather than tests mirroring wording.
+
+Delegation: Sol owns the disjoint Web frontend implementation and independent review of consequential workflow decisions; Terra owns Mobile character editing and image-modal fixes. Parent owns Mobile navigation/story/pages/account/shared quotes, integration, final checks, Git and EAS. No worker owns locks or secrets, and workers must preserve other edits.
+
+Baseline: root checkout has unrelated tracked modifications/deletions and untracked artifacts. It remains untouched. Current remote main diverges from the deployed product work; this clean worktree starts at mobile 1.0.13 `ed68a0a6` and merges Web `601c30e5`. PR comparison is mobile-oneshot. No existing dirty paths are included.
+
+## Implemented decisions and verification
+
+- Free extraction/planning completes before pricing its actual missing image targets. Only a fresh affordable quote offers image continuation; declining retains the free result. No text operation is repeated or charged.
+- Single image previews confirm only the just-accepted local job in the same scope/revision. Historic completed jobs are display-only. Batch generation keeps server auto-confirm and existing request-key reconciliation.
+- Page autofill explicitly resets saved starting states to defaults, with the existing episode revision check, only after the user starts the action. Merely hiding/viewing fields never writes data.
+- The only backend behavior change prevents deleting the latest primary from reviving a historical image. Gallery history and API/DB shapes remain intact; a new confirmation is required. Repository and service regression tests passed (38); PostgreSQL18 image-retention integration passed (9).
+- Mobile: all 1,402 tests passed; after final guard refinement the 52 affected tests passed again. TypeScript, ESLint, generated API contract, mojibake and production-config Android export passed. Scenarii icon is included in the bundle.
+- Backend: 4,132 unit tests and TypeScript build passed. Existing migrations 001–058 and 71 deployment invariants passed on isolated PostgreSQL16 and 18 databases.
+- Web: single/batch paid admission uses explicit quote review and fresh scoped balance. Targeted 9 unit and 5 browser tests, lint and production build passed. Full CI remains the final combined gate.
+
+The APK uses `production-apk` with the isolated `ui-refresh-apk-20261207` channel. This work does not deploy Web/backend, publish production OTA, or submit stores. Physical Android safe-area/save/share verification remains a device check.

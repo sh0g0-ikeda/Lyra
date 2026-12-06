@@ -2,16 +2,15 @@ import { useEffect, useRef, type RefObject } from 'react';
 import { AccessibilityInfo, findNodeHandle, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { PageImageViewer } from '@/components/PageImageViewer';
-import { SegmentedControl } from '@/components/SegmentedControl';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { colors, spacing, textStyles } from '@/constants/theme';
 import type { RemoteImageSource } from '@/domain/imageSourceCandidates';
 import type { UiLanguage } from '@/domain/types';
 import { pageWorkflowMessage as message } from '@/lib/pageWorkflowMessages';
 
-export function PageGenerationResultModal({ visible, language, pageNumber, sources, hasNextPage, canGenerate, canRegenerate = canGenerate, renderStyle, onRenderStyleChange, onClose, onRegenerate, onNextPage, onReviewPages, onExpand, restoreFocusRef }: {
+export function PageGenerationResultModal({ visible, language, pageNumber, sources, hasNextPage, canGenerate, canRegenerate = canGenerate, onClose, onRegenerate, onNextPage, onReviewPages, onExpand, restoreFocusRef }: {
   visible: boolean; language: UiLanguage; pageNumber: number; sources: readonly RemoteImageSource[];
-  hasNextPage: boolean; canGenerate: boolean; canRegenerate?: boolean; renderStyle: 'color' | 'monochrome'; onRenderStyleChange: (value: 'color' | 'monochrome') => void; onClose: () => void; onRegenerate: () => void; onNextPage: () => void;
+  hasNextPage: boolean; canGenerate: boolean; canRegenerate?: boolean; onClose: () => void; onRegenerate: () => void; onNextPage: () => void;
   onReviewPages: () => void; onExpand: (source: RemoteImageSource) => void; restoreFocusRef?: RefObject<View | null>;
 }): React.JSX.Element {
   const wasVisible = useRef(visible);
@@ -29,7 +28,6 @@ export function PageGenerationResultModal({ visible, language, pageNumber, sourc
         <ScrollView contentContainerStyle={styles.body}>
           {sources.length === 0 ? <Text style={styles.help}>{message(language, 'imageMissing')}</Text> : <PageImageViewer sources={sources} expandLabel={message(language, 'viewResult')} onExpand={onExpand} imageStyle={styles.image} />}
           <Text style={styles.help}>{message(language, 'noAutomaticCharge')}</Text>
-          <SegmentedControl value={renderStyle} onChange={onRenderStyleChange} options={[{ value: 'color', label: message(language, 'quoteColor') }, { value: 'monochrome', label: message(language, 'quoteMonochrome') }]} />
           {!hasNextPage ? <Text style={styles.help}>{message(language, 'lastPage')}</Text> : null}
         </ScrollView>
         <View style={styles.actions}>

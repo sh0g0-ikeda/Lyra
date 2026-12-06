@@ -54,15 +54,14 @@ describe('entity reference policy', () => {
       'ENTITY_SAVE_REQUIRED',
       'NAME_REQUIRED',
       'IMPORT_IN_PROGRESS',
-      'ACTIVE_PREVIEW_JOB',
-      'INSUFFICIENT_CREDITS'
+      'ACTIVE_PREVIEW_JOB'
     ]);
   });
 
-  it('残高が未取得の場合は不足と断定しない', () => {
+  it('不足残高でもquoteの購入導線へ進めるよう生成を事前blockedしない', () => {
     expect(
       buildEntityReferenceGenerationBlockers({
-        availableCredits: null,
+        availableCredits: 0,
         canGenerate: true,
         entityType: 'character',
         featureEnabled: true,

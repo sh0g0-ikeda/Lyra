@@ -195,10 +195,11 @@ test('キャラ画面を開くと写真と空枠が並び、拡大と人物選�
 
 // Unified Spec §2/§6/§7/§8/§10: Web only changes this editor UI. Keep the
 // authenticated standard preview/confirm API flow intact and reachable.
-test('キャラ編集は通常プレビューを生成・確定でき、画像を虫眼鏡から拡大できる', async ({ page }, testInfo) => {
+test('キャラ編集は生成した新規画像だけを自動確定できる', async ({ page }, testInfo) => {
   const previewJobId = 'entity-preview-job';
   let confirmed = false;
-  let previewRequests = 0;
+  let quoteRequests = 0;
+  let acceptRequests = 0;
   let confirmRequests = 0;
   await seedEnglishUi(page);
   await seedAuthenticatedSession(page);
@@ -219,9 +220,27 @@ test('キャラ編集は通常プレビューを生成・確定でき、画像�
       } : { entity_id: entity.id, primary_ref_id: null, status: 'empty', updated_at: entity.updated_at, reference_images: [] } });
       return;
     }
-    if (pathname === `/api/entities/${entity.id}/generate-reference` && request.method() === 'POST') {
-      previewRequests += 1;
-      await route.fulfill({ json: { job_id: previewJobId } });
+    if (pathname === '/api/generation-quote-capabilities') {
+      await route.fulfill({ json: { image_model: 'gpt-image-2.5-sunburst' } });
+      return;
+    }
+    if (pathname === '/api/generation-quotes' && request.method() === 'POST') {
+      quoteRequests += 1;
+      await route.fulfill({ json: {
+        quote_id: 'preview-quote', quote_token: 'preview-token-secret', operation: 'entity_preview', target_id: entity.id,
+        billing_scope: { kind: 'personal', organization_id: null }, image_model: 'gpt-image-2.5-sunburst', quality: 'medium',
+        render_style: 'color', reference_count: 0, amount_credits: 1, pricing_version: 'v1', input_revision: 'a'.repeat(64),
+        expires_at: '2099-01-01T00:00:00.000Z', blockers: [],
+      } });
+      return;
+    }
+    if (pathname === '/api/generation-quotes/preview-quote/accept' && request.method() === 'POST') {
+      acceptRequests += 1;
+      const payload = request.postDataJSON() as Record<string, unknown>;
+      expect(payload.quote_token).toBe('preview-token-secret');
+      expect(typeof payload.request_key).toBe('string');
+      await route.fulfill({ json: { quote_id: 'preview-quote', job_id: previewJobId, status: 'queued', amount_credits: 1,
+        charged_credits: 1, refunded_credits: 0, accepted_at: '2026-12-07T00:00:00.000Z', expires_at: '2099-01-01T00:00:00.000Z' } });
       return;
     }
     if (pathname === `/api/jobs/${previewJobId}`) {
@@ -260,37 +279,72 @@ test('キャラ編集は通常プレビューを生成・確定でき、画像�
   await expect(type).toBeVisible();
   expect((await name.boundingBox())!.x).toBeLessThan((await type.boundingBox())!.x);
 
-  await page.getByRole('button', { name: 'Generate full-body preview', exact: true }).click();
-  await expect.poll(() => previewRequests).toBe(1);
-  const preview = page.locator('.reference-card-portrait').filter({ hasText: 'generated' });
-  await expect(preview).toBeVisible();
-  await page.locator('.preview-confirm-grid').screenshot({ path: testInfo.outputPath('character-preview-candidate-desktop.png') });
-  await preview.locator('.image-zoom-button').click();
-  const lightbox = page.getByRole('dialog').filter({ hasText: 'Generated preview' });
-  await expect(lightbox).toBeVisible();
-  await expect(lightbox.locator('img')).toHaveJSProperty('naturalWidth', 10);
-  await lightbox.getByRole('button').click();
-  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await page.getByRole('button', { name: 'Generate character image', exact: true }).click();
+  await expect.poll(() => quoteRequests).toBe(1);
+  await expect(page.getByRole('dialog', { name: 'Confirm image generation', exact: true })).toBeVisible();
+  expect(acceptRequests).toBe(0);
+  await page.getByRole('button', { name: 'Generate in color', exact: true }).click();
+  await expect.poll(() => acceptRequests).toBe(1);
   await expect.poll(() => confirmRequests).toBe(1);
   await expect(page.getByText('Confirmed references', { exact: true })).toBeVisible();
+  await page.locator('.preview-confirm-grid').screenshot({ path: testInfo.outputPath('character-preview-auto-confirm-desktop.png') });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: testInfo.outputPath('character-preview-confirm-mobile.png') });
 });
 
-test('新規キャラ下書きでもプレビューと確定の操作を案内し、日本語の画像取り込み名を表示する', async ({ page }) => {
+test('単一画像の残高不足ではacceptせず購入・プラン導線を表示する', async ({ page }) => {
+  let acceptRequests = 0;
+  await seedEnglishUi(page);
+  await seedAuthenticatedSession(page);
+  await page.route('**/api/**', async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === '/api/generation-quote-capabilities') {
+      await route.fulfill({ json: { image_model: 'gpt-image-2.5-sunburst' } });
+      return;
+    }
+    if (pathname === '/api/generation-quotes' && request.method() === 'POST') {
+      await route.fulfill({ json: {
+        quote_id: 'insufficient-quote', quote_token: 'opaque', operation: 'entity_preview', target_id: entity.id,
+        billing_scope: { kind: 'personal', organization_id: null }, image_model: 'gpt-image-2.5-sunburst', quality: 'medium',
+        render_style: 'color', reference_count: 0, amount_credits: 5, pricing_version: 'v1', input_revision: 'a'.repeat(64),
+        expires_at: '2099-01-01T00:00:00.000Z', blockers: [],
+      } });
+      return;
+    }
+    if (pathname === '/api/billing/balance') {
+      await route.fulfill({ json: { monthly_credits: 2, purchased_credits: 0, total_credits: 2, monthly_expires_at: null, plan_code: 'free', subscription_plans: [] } });
+      return;
+    }
+    if (pathname.includes('/generation-quotes/insufficient-quote/accept')) {
+      acceptRequests += 1;
+    }
+    await mockApi(route);
+  });
+
+  await page.goto('/');
+  await openMangaStep(page, '2. Characters');
+  await page.getByRole('button', { name: 'Generate character image', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Confirm image generation', exact: true });
+  await expect(dialog.getByRole('alert')).toContainText('You need 5 credits, but the current balance is 2.');
+  expect(acceptRequests).toBe(0);
+  await dialog.getByRole('button', { name: 'View credits and plans', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Account', exact: true })).toBeVisible();
+  expect(acceptRequests).toBe(0);
+});
+
+test('新規キャラ下書きは生成を無効化し、画像追加を一つのラベルで案内する', async ({ page }) => {
   await seedEnglishUi(page);
   await seedAuthenticatedSession(page);
   await page.route('**/api/**', (route) => mockApi(route));
   await page.goto('/');
   await openMangaStep(page, '2. Characters');
-  await page.getByRole('button', { name: 'Character editor', exact: true }).first().click();
-  await expect(page.getByRole('button', { name: 'Generate full-body preview', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Confirm', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Generate full-body preview', exact: true })).toBeDisabled();
-  await expect(page.getByRole('button', { name: 'Confirm', exact: true })).toBeDisabled();
+  await page.getByRole('button', { name: 'New character', exact: true }).first().click();
+  await expect(page.getByRole('button', { name: 'Generate character image', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Confirm', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Account menu', exact: true }).click();
   await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('ja');
-  await expect(page.getByText('既存の画像からキャラを作る', { exact: true })).toBeVisible();
+  await expect(page.getByText('画像をアップロードしてキャラクターを追加', { exact: true })).toBeVisible();
 });
 
 test('話の名前付きキャラを一括保存し、保存済み選択肢を通常の編集画面で再読込できる', async ({ page }, testInfo) => {
@@ -694,6 +748,31 @@ async function mockApi(
 
   if (pathname === '/api/story/page-skeleton-capabilities') {
     return json({ preserve_generated_images: true });
+  }
+
+  if (pathname === '/api/generation-quote-capabilities') {
+    return json({ image_model: 'gpt-image-2' });
+  }
+
+  if (pathname === '/api/generation-quotes' && route.request().method() === 'POST') {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    return json({
+      quote_id: 'generic-quote', quote_token: 'generic-token', operation: body.operation, target_id: body.target_id,
+      billing_scope: { kind: 'personal', organization_id: null }, image_model: body.image_model, quality: 'medium',
+      render_style: body.render_style ?? 'color', reference_count: 0,
+      amount_credits: body.operation === 'entity_preview' ? 1 : 3, pricing_version: 'v1', input_revision: 'a'.repeat(64),
+      expires_at: '2099-01-01T00:00:00.000Z', blockers: [],
+    });
+  }
+
+  if (pathname === '/api/generation-quotes/generic-quote/accept' && route.request().method() === 'POST') {
+    return json({ quote_id: 'generic-quote', job_id: 'job-1', status: 'queued', amount_credits: 3,
+      charged_credits: 3, refunded_credits: 0, accepted_at: '2026-12-07T00:00:00.000Z', expires_at: '2099-01-01T00:00:00.000Z' });
+  }
+
+  if (pathname === '/api/generation-quotes/generic-quote' && route.request().method() === 'GET') {
+    return json({ quote_id: 'generic-quote', job_id: null, status: null, amount_credits: 3,
+      charged_credits: 0, refunded_credits: 0, accepted_at: null, expires_at: '2099-01-01T00:00:00.000Z' });
   }
 
   if (pathname === '/api/works') {
@@ -1335,15 +1414,18 @@ test('未保存の想定ページ数は章と作品の変更をCancelしても�
   expect(episodePutCount).toBe(0);
 });
 
-test('未保存本文からページ数を推定し、古い推定結果では編集中のページ数を上書きしない', async ({ page }, testInfo) => {
+test('見積前に同じ本文を保存し、古い推定結果では編集中のページ数を上書きしない', async ({ page }, testInfo) => {
   const fixtures = storyNavigationFixtures();
   const requests: Record<string, unknown>[] = [];
+  const savedDrafts: string[] = [];
+  const requestOrder: string[] = [];
   let releaseStaleEstimate: (() => void) | null = null;
   await seedEnglishUi(page);
   await seedAuthenticatedSession(page);
   await page.route('**/api/**', async (route) => {
     const request = route.request();
     if (new URL(request.url()).pathname === '/api/story/estimate-pages' && request.method() === 'POST') {
+      requestOrder.push('estimate');
       requests.push(request.postDataJSON() as Record<string, unknown>);
       if (requests.length === 2) {
         await new Promise<void>((resolve) => { releaseStaleEstimate = resolve; });
@@ -1353,7 +1435,12 @@ test('未保存本文からページ数を推定し、古い推定結果では�
       await route.fulfill({ json: { panel_count: 6, calculated_pages: 2, estimated_pages: 6, explicit_page_count: 6 } });
       return;
     }
-    await mockStoryNavigationApi(route, fixtures);
+    await mockStoryNavigationApi(route, fixtures, async (pendingRoute) => {
+      const payload = pendingRoute.request().postDataJSON() as Record<string, unknown>;
+      requestOrder.push('save');
+      savedDrafts.push(String(payload.story_full_draft ?? ''));
+      await pendingRoute.fulfill({ json: { ...episode, ...payload } });
+    });
   });
   await page.goto('/');
 
@@ -1364,6 +1451,8 @@ test('未保存本文からページ数を推定し、古い推定結果では�
   await draft.fill(manualDraft);
   await estimate.click();
   await expect.poll(() => requests.length).toBe(1);
+  expect(savedDrafts).toEqual([manualDraft]);
+  expect(requestOrder.slice(0, 2)).toEqual(['save', 'estimate']);
   expect((requests[0].base_draft as Record<string, unknown>).story_full_draft).toBe(manualDraft);
   await expect(pages).toHaveValue('6');
   await expect(page.getByRole('status').filter({ hasText: '6 pages from manual page boundaries' })).toBeVisible();
@@ -1389,6 +1478,8 @@ test('未保存本文からページ数を推定し、古い推定結果では�
   await draft.fill('Changed while the next estimate is waiting.');
   await estimate.click();
   await expect.poll(() => requests.length).toBe(2);
+  expect(savedDrafts.at(-1)).toBe('Changed while the next estimate is waiting.');
+  expect((requests[1].base_draft as Record<string, unknown>).story_full_draft).toBe('Changed while the next estimate is waiting.');
   await draft.fill('Newest unsaved story must keep the current page count.');
   releaseStaleEstimate?.();
   await expect(estimate).toBeEnabled();
@@ -3255,8 +3346,8 @@ for (const width of [1440, 390]) {
     await seedAuthenticatedSession(page);
     let generationRequests = 0;
     await page.route('**/api/**', async (route) => {
-      if (new URL(route.request().url()).pathname === `/api/pages/${pageRecord.id}/generate`) {
-        expect(route.request().postDataJSON()).toBeNull();
+      if (new URL(route.request().url()).pathname === '/api/generation-quotes/generic-quote/accept') {
+        expect((route.request().postDataJSON() as Record<string, unknown>).quote_token).toBe('generic-token');
         generationRequests += 1;
         await route.fulfill({ status: 429, contentType: 'application/json',
           body: JSON.stringify({ error: { code: 'RATE_LIMITED', message: 'Rate limit exceeded for generation. Retry after 30 seconds' } }) });
@@ -3266,9 +3357,10 @@ for (const width of [1440, 390]) {
     });
     await page.goto('/');
     await openMangaStep(page, '3. Pages');
-    const generate = page.getByRole('button', { name: 'Generate in color', exact: true });
+    const generate = page.getByRole('button', { name: 'Generate this page only (recommended, color)', exact: true });
     await generate.scrollIntoViewIfNeeded();
     await generate.click();
+    await page.getByRole('button', { name: 'Generate in color', exact: true }).click();
     const errorNotice = page.locator('.notice.error');
     await expect(errorNotice).toBeVisible();
     await expect.poll(() => errorNotice.evaluate((element) => {
@@ -3277,7 +3369,7 @@ for (const width of [1440, 390]) {
     })).toBe(true);
     await expect(errorNotice).toHaveAttribute('role', 'alert');
     await expect(generate).toBeEnabled();
-    await expect(page.getByRole('button', { name: 'Generate monochrome page', exact: true })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Generate this page only (monochrome)', exact: true })).toBeEnabled();
     expect(generationRequests).toBe(1);
   });
 }

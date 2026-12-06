@@ -1,14 +1,13 @@
 import { useRef } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
-import { BookOpenText, CircleHelp, PenLine, Settings, type LucideIcon } from 'lucide-react-native';
+import { BookOpenText, PenLine, Settings, type LucideIcon } from 'lucide-react-native';
 
 import { colors } from '@/constants/theme';
 import { t } from '@/lib/i18n';
 import { AccountScreen } from '@/screens/AccountScreen';
 import { AssetsScreen } from '@/screens/AssetsScreen';
 import type { MangaCreationStep } from '@/domain/mangaWorkflow';
-import { GuideScreen } from '@/screens/GuideScreen';
 import { MangaScreen } from '@/screens/MangaScreen';
 import { useAppState } from '@/state/appState';
 import { useDirtyState } from '@/state/dirtyState';
@@ -16,7 +15,7 @@ import { useDirtyState } from '@/state/dirtyState';
 export type MobileTabParamList = {
   Story: { step: MangaCreationStep; requestId: number } | undefined;
   Characters: undefined;
-  Account: undefined;
+  Account: { billingSection?: 'credits' | 'plans' } | undefined;
   Guide: undefined;
 };
 
@@ -82,7 +81,6 @@ export function MainTabs(): React.JSX.Element {
         </>
       ) : null}
       <Tab.Screen component={AccountScreen} name="Account" options={{ title: t(language, 'navigation.myPage'), tabBarButtonTestID: 'tab-account', tabBarIcon: ({ color }) => tabIcon(Settings, color) }} />
-      <Tab.Screen component={GuideScreen} name="Guide" options={{ title: t(language, 'shared.navigation.guide'), tabBarButtonTestID: 'tab-guide', tabBarIcon: ({ color }) => tabIcon(CircleHelp, color) }} />
     </Tab.Navigator>
   );
 }

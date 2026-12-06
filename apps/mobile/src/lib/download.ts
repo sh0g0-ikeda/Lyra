@@ -86,13 +86,19 @@ const downloadedMimeType = (
 
 const isImageMimeType = (mimeType: string): boolean => mimeType.startsWith('image/');
 
-const saveImageToLibrary = async (sourceUri: string): Promise<string> => {
+const saveImageToLibrary = async (sourceUri: string, mimeType: string): Promise<string> => {
   const permission = await requestPermissionsAsync(true, ['photo']);
   if (permission.status !== 'granted') {
     throw new MobileFileTransferError('DOWNLOAD_CANCELED');
   }
-  await Asset.create(sourceUri);
-  return sourceUri;
+  try {
+    await Asset.create(sourceUri);
+    return sourceUri;
+  } catch (error) {
+    const classified = classifyFileTransferFailure(error);
+    if (classified.code === 'DOWNLOAD_CANCELED') throw classified;
+    return shareDownloadedFile(sourceUri, mimeType);
+  }
 };
 
 const saveDownloadedFile = async (
@@ -101,7 +107,7 @@ const saveDownloadedFile = async (
   mimeType: string
 ): Promise<string> => {
   if (Platform.OS !== 'web' && isImageMimeType(mimeType)) {
-    return saveImageToLibrary(sourceUri);
+    return saveImageToLibrary(sourceUri, mimeType);
   }
   if (Platform.OS === 'android') {
     let permission: FileSystem.FileSystemRequestDirectoryPermissionsResult;

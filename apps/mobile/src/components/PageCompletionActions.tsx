@@ -5,6 +5,7 @@ import { PrimaryButton } from '@/components/PrimaryButton';
 import { spacing } from '@/constants/theme';
 import type { UiLanguage } from '@/domain/types';
 import { t } from '@/lib/i18n';
+import { refreshMessage } from '@/lib/i18nRefreshMessages';
 
 interface PageCompletionActionsProps {
   exportSection: ReactNode;
@@ -23,13 +24,12 @@ export function PageCompletionActions({
   );
 }
 
-interface PageGenerationStartActionsProps { buttonRef?: RefObject<View | null>; canGenerate: boolean; disabledReason?: string; generateLoading?: boolean; generateMonochromeLoading?: boolean; language: UiLanguage; onGenerate: () => void; onGenerateMonochrome: () => void; }
+interface PageGenerationStartActionsProps { buttonRef?: RefObject<View | null>; canGenerate: boolean; disabledReason?: string; generateLoading?: boolean; language: UiLanguage; onGenerate: () => void; }
 
 // Keep page-generation wording local to this flow; generic generation labels are shared by character workflows.
-export function PageGenerationStartActions({ buttonRef, canGenerate, disabledReason, generateLoading = false, generateMonochromeLoading = false, language, onGenerate, onGenerateMonochrome }: PageGenerationStartActionsProps): React.JSX.Element {
+export function PageGenerationStartActions({ buttonRef, canGenerate, disabledReason, generateLoading = false, language, onGenerate }: PageGenerationStartActionsProps): React.JSX.Element {
   return <View style={styles.actions}>
-    <PrimaryButton buttonRef={buttonRef} disabled={!canGenerate} disabledReason={disabledReason} label={t(language, 'screen.pages.generate.colorRecommended')} loading={generateLoading} onPress={onGenerate} testID="page-generation-action" />
-    <PrimaryButton disabled={!canGenerate} disabledReason={disabledReason} label={t(language, 'screen.pages.generate.monochromeRecommended')} loading={generateMonochromeLoading} onPress={onGenerateMonochrome} testID="page-monochrome-generation-action" variant="secondary" />
+    <PrimaryButton buttonRef={buttonRef} disabled={!canGenerate} disabledReason={disabledReason} label={refreshMessage(language, 'defaultPageGenerate')} loading={generateLoading} onPress={onGenerate} testID="page-generation-action" />
   </View>;
 }
 

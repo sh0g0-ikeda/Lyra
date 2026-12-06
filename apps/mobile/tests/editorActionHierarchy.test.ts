@@ -11,7 +11,7 @@ describe('制作工程の主要操作と補助操作',()=>{
   expect(source('screens/MangaScreen')).toContain('<CharactersScreen secondaryActions');
   expect(action('components/QuotedEntityImport','onPress={requestUpload}')).toContain('variant="secondary"');
   expect(action('components/EntityStateEditor','onPress={confirmPreview}')).toContain('variant="secondary"');
-  expect(action('components/EntityStateEditor','void confirmCandidate();')).toContain('variant="secondary"');
+  expect(source('components/EntityStateEditor')).not.toContain("label={stateMessage(language, 'confirm')}");
  });
  it('ページの保存はsecondaryで画像生成と既存設定の次へをprimaryとして維持する',()=>{
   const text=source('screens/PagesScreen');const buttons=text.match(/<PrimaryButton\b[\s\S]*?\/>/g)??[];

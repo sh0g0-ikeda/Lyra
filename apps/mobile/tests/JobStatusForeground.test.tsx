@@ -322,7 +322,7 @@ describe('JobStatusCard completion notification', () => {
     expect(onCanceled).toHaveBeenCalledOnce();
   });
 
-  it('ページ表示後も続くストーリー反映段階を明示する', async () => {
+  it('ストーリー反映中は生成中の状態を維持する', async () => {
     const job: GenerationJobRecord = {
       ...buildProcessingJob({ available: false, reason_key: null }),
       job_type: 'episode_page_skeleton',
@@ -342,12 +342,13 @@ describe('JobStatusCard completion notification', () => {
       );
     });
 
-    expect(renderer!.root.findAllByType('text').map((node) => node.children.join(' '))).toContain(
-      'ページへストーリー内容を反映中です。ページが表示されても、完了になるまで処理は続きます。'
-    );
+    expect(renderer!.root.findAllByType('activity-indicator')).toHaveLength(1);
+    const visible = renderer!.root.findAllByType('text').map(node => node.children.join(' ')).join(' ');
+    expect(visible).not.toContain('完了まで');
+    expect(visible).not.toContain('#' + job.id.slice(0, 8));
   });
 
-  it('画像生成中は5分程度かかる可能性を表示する', async () => {
+  it('画像生成中は待ち時間や識別子を出さず状態を表示する', async () => {
     const job = buildProcessingJob({ available: false, reason_key: null });
     let renderer: ReturnType<typeof create>;
 
@@ -363,12 +364,13 @@ describe('JobStatusCard completion notification', () => {
       );
     });
 
-    expect(renderer!.root.findAllByType('text').map((node) => node.children.join(' '))).toContain(
-      '完了まで5分程度かかる可能性があります。別の画面へ移動しても処理は続きます。'
-    );
+    expect(renderer!.root.findAllByType('activity-indicator')).toHaveLength(1);
+    const visible = renderer!.root.findAllByType('text').map(node => node.children.join(' ')).join(' ');
+    expect(visible).not.toContain('完了まで');
+    expect(visible).not.toContain('#' + job.id.slice(0, 8));
   });
 
-  it('ストーリー自動入力中は20分程度かかる可能性を表示する', async () => {
+  it('ストーリー自動入力中は固定の所要時間を表示しない', async () => {
     const job: GenerationJobRecord = {
       ...buildProcessingJob({ available: false, reason_key: null }),
       job_type: 'episode_story_autofill'
@@ -387,9 +389,10 @@ describe('JobStatusCard completion notification', () => {
       );
     });
 
-    expect(renderer!.root.findAllByType('text').map((node) => node.children.join(' '))).toContain(
-      '完了まで20分程度かかる可能性があります。別の画面へ移動しても処理は続きます。'
-    );
+    expect(renderer!.root.findAllByType('activity-indicator')).toHaveLength(1);
+    const visible = renderer!.root.findAllByType('text').map(node => node.children.join(' ')).join(' ');
+    expect(visible).not.toContain('完了まで');
+    expect(visible).not.toContain('#' + job.id.slice(0, 8));
   });
 });
 

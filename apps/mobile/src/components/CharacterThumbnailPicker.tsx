@@ -7,6 +7,7 @@ import { ResilientImage } from '@/components/ResilientImage';
 import { colors, radius, spacing, textStyles } from '@/constants/theme';
 import { buildEntityReferenceImageSources } from '@/domain/entityImageSources';
 import { canDisplayMobileImage } from '@/domain/imageAccess';
+import { selectConfirmedPrimaryReference } from '@/domain/entityReferencePolicy';
 import type { EntityRecord, UiLanguage } from '@/domain/types';
 import { config } from '@/lib/config';
 import { entityReferenceSetQueryKey } from '@/lib/queryKeys';
@@ -85,8 +86,11 @@ function CharacterThumbnail({ cardWidth, character, language, onPreview, onSelec
   const sources = useMemo(() => {
     const referenceSet = referencesQuery.data;
     const eligible = referenceSet?.reference_images.filter(canDisplayMobileImage) ?? [];
-    const reference = eligible.find((candidate) => candidate.ref_id === referenceSet?.primary_ref_id) ?? eligible[0];
-    if (reference === undefined || referenceSet === undefined) return [];
+    const reference = selectConfirmedPrimaryReference({
+      primaryRefId: referenceSet?.primary_ref_id ?? null,
+      references: eligible
+    });
+    if (reference === null || referenceSet === undefined) return [];
     return buildEntityReferenceImageSources({ apiBaseUrl: config.apiBaseUrl, authorizationHeader: tokens === null ? null : `Bearer ${tokens.idToken}`, entityId: character.id, organizationId, reference, revision: referenceSet.updated_at, sessionKey });
   }, [character.id, organizationId, referencesQuery.data, sessionKey, tokens]);
   const selectLabel = t(language, 'component.characterThumbnailPicker.select', { name: character.name });

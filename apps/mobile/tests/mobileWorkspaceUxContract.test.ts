@@ -133,16 +133,15 @@ describe('mobile workspace navigation and editor UX contract', () => {
     expect(pageScreen).toContain('await saveAllPageDrafts();');
   });
 
-  it('画像生成の確認時点でも5分程度の目安を表示する', () => {
+  it('画像生成の確認時点で完了まで数分かかる案内を表示し、生成欄にはETAを置かない', () => {
     const pages = readSource('src/screens/PagesScreen.tsx');
-    const characters = readSource('src/screens/CharactersScreen.tsx');
 
-    expect(pages.slice(pages.indexOf('const confirmGeneratePage'))).toContain(
-      "component.jobStatusCard.imageDurationEstimate"
+    expect(pages).not.toContain("component.jobStatusCard.imageDurationEstimate");
+    expect(readSource('src/components/PageGenerationQuoteDialog.tsx')).toContain(
+      "refreshMessage(language, 'imagesMinutes')"
     );
-    expect(characters).toContain('<AssetGenerationQuoteDialog');
     expect(readSource('src/components/AssetGenerationQuoteDialog.tsx')).toContain(
-      "component.jobStatusCard.imageDurationEstimate"
+      "refreshMessage(language, 'assetImageMinutes')"
     );
   });
 

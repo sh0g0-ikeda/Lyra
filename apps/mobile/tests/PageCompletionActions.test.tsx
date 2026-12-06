@@ -33,13 +33,12 @@ describe('PageCompletionActions', () => {
     let renderer: ReturnType<typeof create>;
     act(() => {
       renderer = create(<>
-        <PageGenerationStartActions canGenerate language="ja" onGenerate={() => undefined} onGenerateMonochrome={() => undefined} />
+        <PageGenerationStartActions canGenerate language="ja" onGenerate={() => undefined} />
         <PageConfirmationAction canConfirm confirmed={false} language="ja" onConfirm={() => undefined} onReopen={() => undefined} />
       </>);
     });
     expect(renderer!.root.findAllByType('button').map((node) => node.props.testID)).toEqual([
       'page-generation-action',
-      'page-monochrome-generation-action',
       'page-confirm-action'
     ]);
   });

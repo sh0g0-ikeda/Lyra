@@ -218,18 +218,21 @@ const styles = StyleSheet.create({
   header: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
   legalLink: { ...textStyles.caption, color: colors.accent, textDecorationLine: 'underline' },
   legalLinks: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md },
-  price: { ...textStyles.body, color: colors.primary, fontWeight: '700' },
+  price: { ...textStyles.body, textAlign: 'center', color: colors.primary, fontWeight: '700' },
   product: {
     alignItems: 'center',
     borderColor: colors.border,
     borderRadius: radius.sm,
     borderWidth: 1,
-    flexDirection: 'row',
+    flexDirection: 'column',
     gap: spacing.sm,
     justifyContent: 'space-between',
-    padding: spacing.sm
+    alignSelf: 'center',
+    width: '100%',
+    maxWidth: 380,
+    padding: spacing.md
   },
-  productText: { flex: 1, gap: spacing.xs, minWidth: 0 },
-  productTitle: { ...textStyles.body, color: colors.inkStrong, fontWeight: '700' },
+  productText: { alignItems: 'center', gap: spacing.xs, minWidth: 0 },
+  productTitle: { ...textStyles.body, textAlign: 'center', color: colors.inkStrong, fontWeight: '700' },
   title: { ...textStyles.sectionTitle }
 });

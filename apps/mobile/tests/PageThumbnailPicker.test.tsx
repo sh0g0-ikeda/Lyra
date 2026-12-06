@@ -67,6 +67,27 @@ const page = (id: string, pageNumber: number, generated: boolean): PageRecord =>
 });
 
 describe('PageThumbnailPicker', () => {
+  // Design: Pages follows manga reading order right-to-left while the screen
+  // selection policy remains responsible for choosing the lowest page number.
+  it('漫画の読順に合わせてサムネイルを右から左へ表示する', () => {
+    let renderer: ReturnType<typeof create>;
+    act(() => {
+      renderer = create(
+        <PageThumbnailPicker
+          emptyLabel="ページなし"
+          imageSourcesFor={() => []}
+          language="ja"
+          onSelect={vi.fn()}
+          pages={[page('page-1', 1, false), page('page-2', 2, false)]}
+          selectedId="page-1"
+          statusLabelFor={(status) => status}
+        />
+      );
+    });
+
+    expect(renderer!.root.findByType('flat-list').props.inverted).toBe(true);
+  });
+
   it('FlatListで固定寸法のページサムネイルと状態を表示する', () => {
     let renderer: ReturnType<typeof create>;
     act(() => {
