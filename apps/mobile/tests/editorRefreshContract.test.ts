@@ -10,7 +10,7 @@ describe('U20–23 明示された編集UI整理', () => {
       expect(header).toContain(`title={editorMessage(language, '${key}')}`); expect(header).not.toContain('subtitle=');
     }
     expect(read('components/Section.tsx')).toContain('color: colors.primary');
-    expect(read('constants/theme.ts')).toContain("border: 'rgba(229, 199, 107, 0.34)'");
+    expect(read('constants/theme.ts')).toContain("border: 'rgba(230, 194, 124, 0.34)'");
   });
   it('Storyのscene人物chipsを隠してもhydrateと保存対象のIDを保持する', () => {
     const source = read('screens/StoryScreen.tsx'); expect(render('StoryScreen')).not.toContain('<EntityChips'); expect(render('StoryScreen')).not.toContain('use.one.full.story.draft');

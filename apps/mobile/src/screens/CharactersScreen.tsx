@@ -19,7 +19,7 @@ import { CharacterThumbnailPicker } from '@/components/CharacterThumbnailPicker'
 import { editorMessage } from '@/lib/editorUiMessages';
 import { CharacterOutfitField } from '@/components/CharacterOutfitField';
 import { AssetGenerationQuoteDialog } from '@/components/AssetGenerationQuoteDialog';
-import { QuotedEntityImport } from '@/components/QuotedEntityImport';
+import { QuotedEntityImport, type ImportedEntityApplyMode, type ImportedEntityApplyOutcome, type ImportedEntityDetails } from '@/components/QuotedEntityImport';
 import { FormField } from '@/components/FormField';
 import { ImagePreviewModal } from '@/components/ImagePreviewModal';
 import { JobStatusCard } from '@/components/JobStatusCard';
@@ -85,8 +85,7 @@ import {
   buildEntityReferenceGenerationBlockers,
   buildSingleCandidateConfirmation,
   selectSingleReferenceCandidate,
-  type EntityReferenceCandidate,
-  type EntityReferenceGenerationBlockerCode
+  type EntityReferenceCandidate
 } from '@/domain/entityReferencePolicy';
 import type { CompatibleGenerationJobRecord } from '@/domain/generationJobCompatibility';
 import type { AssetQuoteTarget } from '@/domain/assetGenerationQuote';
@@ -115,6 +114,7 @@ import { refreshMessage } from '@/lib/i18nRefreshMessages';
 import type { ScreenTranslationKey } from '@/lib/i18nScreenMessages';
 import { appendOrganizationQuery, downloadAuthenticatedFile } from '@/lib/download';
 import { ApiError, type CharacterSuggestion } from '@/lib/api';
+import { isRetryableRequestError } from '@/lib/requestPolicy';
 import type { CharacterAppearanceSuggestion, CharacterAutofillResult } from '@/domain/characterAutofillContract';
 import {
   flattenUniqueRecords,
@@ -477,23 +477,6 @@ function ConfirmedReferencePreview({
     </Pressable>
   );
 }
-
-const generationBlockerMessage = (
-  code: EntityReferenceGenerationBlockerCode,
-  language: 'ja' | 'en'
-): string => {
-  const messages: Record<EntityReferenceGenerationBlockerCode, ScreenTranslationKey> = {
-    ACTIVE_PREVIEW_JOB: 'screen.characters.referenceBlocker.activePreviewJob',
-    ENTITY_SAVE_REQUIRED: 'screen.characters.referenceBlocker.entitySaveRequired',
-    IMPORT_IN_PROGRESS: 'screen.characters.referenceBlocker.importInProgress',
-    INSUFFICIENT_CREDITS: 'screen.characters.referenceBlocker.insufficientCredits',
-    NAME_REQUIRED: 'screen.characters.referenceBlocker.nameRequired',
-    PERMISSION_REQUIRED: 'screen.characters.referenceBlocker.permissionRequired',
-    FEATURE_DISABLED: 'screen.characters.referenceBlocker.featureDisabled',
-    UNSUPPORTED_TYPE: 'screen.characters.referenceBlocker.unsupportedType'
-  };
-  return t(language, messages[code]);
-};
 
 const characterFieldKeys = [
   'aliases',
@@ -1040,6 +1023,7 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
     workspaceScope: string;
   } | null>(null);
   const imageImportPreparation = useRef<Promise<void> | null>(null);
+  const unknownImageImportCreateIntent = useRef<string | null>(null);
   const [localJob, setLocalJob] = useState<{
     id: string;
     resourceId: string;
@@ -1216,6 +1200,8 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
     queryFn: () => api.getEntity(selection.entityId ?? '', organizationId),
   });
   const selectedEntity = selectedEntityFromList ?? selectedEntityQuery.data ?? null;
+  const selectedEntityIdRef = useRef(selectedEntity?.id ?? null);
+  useLayoutEffect(() => { selectedEntityIdRef.current = selectedEntity?.id ?? null; }, [selectedEntity?.id]);
   const activeServerJobId = useActiveResourceJobId({
     api,
     jobTypes: ['entity_generate'],
@@ -1229,19 +1215,20 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
       ? localJob.id
       : activeServerJobId;
 
-  const visibleEntityDraft: EntityVisibleDraft = {
+  const visibleEntityDraft = useMemo<EntityVisibleDraft>(() => ({
     entityType,
     freeDescription: nullable(description),
     name,
     promptSupplement: nullable(promptSupplement),
     structuredFields: toStructuredFieldsPayload(entityType, structuredDraft, structuredExtras),
-  };
+  }), [description, entityType, name, promptSupplement, structuredDraft, structuredExtras]);
   const quoteCopy = assetQuoteMessages(language);
   const entityDraftRevision = JSON.stringify([
     draftScope, draftResetVersion, visibleEntityDraft, lastImportedCandidateToken,
   ]);
   const entityDraftRevisionRef = useRef(entityDraftRevision);
   const autoConfirmedCandidateTokens = useRef(new Set<string>());
+  const savedImportedCandidateTokens = useRef(new Set<string>());
   useLayoutEffect(() => { entityDraftRevisionRef.current = entityDraftRevision; }, [entityDraftRevision]);
 
   const structuredFieldsChanged =
@@ -1458,13 +1445,13 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
     setStructuredDraft((current) => ({ ...current, [key]: value }));
   };
 
-  const invalidateEntities = async (): Promise<void> => {
+  const invalidateEntities = useCallback(async (): Promise<void> => {
     await queryClient.invalidateQueries({ queryKey: entitiesQueryKey(sessionKey, activeWorkId, organizationId) });
-  };
+  }, [activeWorkId, organizationId, queryClient, sessionKey]);
 
-  const invalidateReference = async (): Promise<void> => {
+  const invalidateReference = useCallback(async (): Promise<void> => {
     await queryClient.invalidateQueries({ queryKey: entityReferenceSetQueryKey(sessionKey, selectedEntity?.id ?? null, organizationId) });
-  };
+  }, [organizationId, queryClient, selectedEntity?.id, sessionKey]);
 
   const invalidateEntityStates = async (): Promise<void> => {
     await queryClient.invalidateQueries({
@@ -1534,7 +1521,7 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
     extra_note: nullable(entityStateDraft.extraNote),
   });
 
-  const toEntityPayload = () => buildCreateEntityPayload(visibleEntityDraft);
+  const toEntityPayload = useCallback(() => buildCreateEntityPayload(visibleEntityDraft), [visibleEntityDraft]);
 
   const toEntityUpdatePayload = () =>
     selectedEntity === null
@@ -1544,8 +1531,8 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
         });
 
   const createEntityMutation = useMutation({
-    mutationFn: (_input?: { expectedImageImportWorkspaceScope?: string }) =>
-      api.createEntity(activeWorkId ?? '', toEntityPayload(), organizationId),
+    mutationFn: (input?: { expectedImageImportWorkspaceScope?: string; importPayload?: ReturnType<typeof toEntityPayload> }) =>
+      api.createEntity(activeWorkId ?? '', input?.importPayload ?? toEntityPayload(), organizationId),
     onSuccess: async (entity, input) => {
       if (
         input?.expectedImageImportWorkspaceScope !== undefined &&
@@ -1595,13 +1582,32 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
       return;
     }
     const originWorkspaceScope = imageImportWorkspaceScope;
+    const createIntent = JSON.stringify([originWorkspaceScope, draftResetVersion]);
     const preparation = (async (): Promise<void> => {
-      if (!canEdit || activeWorkId === null || name.trim().length === 0) {
-        throw new Error('A saved character with a name is required before image import.');
+      if (!canEdit || activeWorkId === null) {
+        throw new Error('A saved character is required before image import.');
       }
-      const created = await createEntityMutation.mutateAsync({
-        expectedImageImportWorkspaceScope: originWorkspaceScope,
-      });
+      if (unknownImageImportCreateIntent.current === createIntent) {
+        await invalidateEntities();
+        throw new Error('Character creation may already have completed. The character list was refreshed; select the saved character or start a new character before importing again.');
+      }
+      const importedName = name.trim().length === 0 ? quoteCopy.importFallbackName : null;
+      if (importedName !== null) setName(importedName);
+      let created: EntityRecord;
+      try {
+        created = await createEntityMutation.mutateAsync({
+          expectedImageImportWorkspaceScope: originWorkspaceScope,
+          ...(importedName === null ? {} : { importPayload: { ...toEntityPayload(), name: importedName } }),
+        });
+      } catch (error) {
+        if (isRetryableRequestError(error)) {
+          unknownImageImportCreateIntent.current = createIntent;
+          await invalidateEntities();
+          throw new Error('Character creation may already have completed. The character list was refreshed; select the saved character or start a new character before importing again.');
+        }
+        throw error;
+      }
+      unknownImageImportCreateIntent.current = null;
       if (imageImportWorkspaceScopeRef.current !== originWorkspaceScope) return;
       setPendingImageImportTarget({
         entityId: created.id,
@@ -1614,7 +1620,7 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
     } finally {
       if (imageImportPreparation.current === preparation) imageImportPreparation.current = null;
     }
-  }, [activeWorkId, canEdit, createEntityMutation, imageImportWorkspaceScope, name, selectedEntity, setPendingImageImportTarget]);
+  }, [activeWorkId, canEdit, createEntityMutation, draftResetVersion, imageImportWorkspaceScope, invalidateEntities, name, quoteCopy.importFallbackName, selectedEntity, setName, setPendingImageImportTarget, toEntityPayload]);
 
   const discardEntityDraft = useCallback((): void => {
     setDraftResetVersion((version) => version + 1);
@@ -1785,6 +1791,7 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
       setLastImportedCandidateToken(null);
       setLastImportedCandidateEntityId(null);
       setPendingImageImportTarget(null);
+      unknownImageImportCreateIntent.current = null;
       setLocalJob(null);
       await Promise.all([invalidateEntities(), invalidateReference()]);
     }
@@ -2017,6 +2024,74 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
     void scenesQuery.refetch();
     void generationAvailabilityQuery.refetch();
     void jobQuery.refetch();
+  };
+
+  // Import analysis may finish after the editor changes. Only the unchanged
+  // draft receives analyzed metadata; the exact uploaded token can still be
+  // confirmed explicitly without replacing newer edits.
+  const applyImportedEntity = async (
+    result: ImportedEntityDetails,
+    expectedRevision: string,
+    mode: ImportedEntityApplyMode,
+  ): Promise<ImportedEntityApplyOutcome> => {
+    const entity = selectedEntity;
+    const originWorkspaceScope = imageImportWorkspaceScope;
+    if (entity === null || imageImportWorkspaceScopeRef.current !== originWorkspaceScope) {
+      throw new Error('The imported image no longer belongs to the selected character.');
+    }
+    if (mode === 'apply-details' && entityDraftRevisionRef.current !== expectedRevision) {
+      throw new Error('The character draft changed while the image was analyzed.');
+    }
+
+    const nextKeys = entityType === 'character' ? characterFieldKeys : genericFieldKeys;
+    const importedStructuredDraft = structuredDraftFromRecord(result.suggested_fields, entityType);
+    const importedStructuredExtras = extrasFromRecord(result.suggested_fields, nextKeys);
+    const importKey = `${entity.id}:${result.tmp_image_token}`;
+    if (mode === 'apply-details' && !savedImportedCandidateTokens.current.has(importKey)) {
+      const importedDraft: EntityVisibleDraft = {
+        ...visibleEntityDraft,
+        promptSupplement: nullable(result.prompt_supplement),
+        structuredFields: toStructuredFieldsPayload(entityType, importedStructuredDraft, importedStructuredExtras),
+      };
+      const updatePayload = buildUpdateEntityPayload(entity, importedDraft, { structuredFieldsChanged: true });
+      if (hasEntityUpdateChanges(updatePayload)) await api.updateEntity(entity.id, updatePayload, organizationId);
+      savedImportedCandidateTokens.current.add(importKey);
+    }
+
+    if (imageImportWorkspaceScopeRef.current !== originWorkspaceScope || selectedEntityIdRef.current !== entity.id) {
+      throw new Error('The selected character changed before image confirmation.');
+    }
+    const confirmation = buildSingleCandidateConfirmation(result.tmp_image_token);
+    if (confirmation === null) throw new Error('Imported image candidate is missing.');
+    try {
+      await api.confirmEntityReference(entity.id, {
+        ...confirmation,
+        prompt_supplement: nullable(result.prompt_supplement),
+      }, organizationId);
+    } catch {
+      // The endpoint has no idempotency key. A transport/5xx failure may have
+      // committed, so the same accepted import must never be submitted again.
+      return 'confirmation-unknown';
+    }
+
+    if (imageImportWorkspaceScopeRef.current === originWorkspaceScope && selectedEntityIdRef.current === entity.id) {
+      if (mode === 'apply-details' && entityDraftRevisionRef.current === expectedRevision) {
+        setStructuredDraft(importedStructuredDraft);
+        setStructuredExtras(importedStructuredExtras);
+        setPromptSupplement(result.prompt_supplement);
+        setImportResult(JSON.stringify(result.suggested_fields, null, 2));
+      }
+      setCandidateToken('');
+      setLastImportedCandidateToken(null);
+      setLastImportedCandidateEntityId(null);
+      setLocalJob(null);
+      await Promise.all([invalidateEntities(), invalidateReference()]);
+    }
+    return 'confirmed';
+  };
+
+  const refreshImportedConfirmation = async (): Promise<void> => {
+    await Promise.all([invalidateEntities(), invalidateReference()]);
   };
 
   return (
@@ -2252,13 +2327,15 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
           hideAction
           workId={activeWorkId}
         />
-        <PrimaryButton
-          disabled={!canEdit || activeWorkId === null}
-          disabledReason={!canEdit ? t(language, "generated.screens.CharactersScreen.editing.permission.is.required.6d3b86ee") : activeWorkId === null ? t(language, "generated.screens.CharactersScreen.select.a.work.first.1219842f") : undefined}
-          label={refreshMessage(language, 'createCharacter')}
-          onPress={beginNewEntityDraft}
-          variant="primary"
-        />
+        <View style={styles.rightAlignedAction}>
+          <PrimaryButton
+            disabled={!canEdit || activeWorkId === null}
+            disabledReason={!canEdit ? t(language, "generated.screens.CharactersScreen.editing.permission.is.required.6d3b86ee") : activeWorkId === null ? t(language, "generated.screens.CharactersScreen.select.a.work.first.1219842f") : undefined}
+            label={refreshMessage(language, 'createCharacter')}
+            onPress={beginNewEntityDraft}
+            variant="primary"
+          />
+        </View>
         <CharacterThumbnailPicker
           characters={entities}
           hasNextPage={entitiesQuery.hasNextPage}
@@ -2323,15 +2400,8 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
             draftRevision={entityDraftRevision} onBusyChange={setImportBusy} parentBusy={previewBusy || hasActivePreviewJob}
             onAutoStartConsumed={() => setPendingImageImportTarget(null)}
             onRequireSavedEntity={requireSavedEntityForImageImport}
-            onApply={(result, expectedRevision) => {
-              if (entityDraftRevisionRef.current !== expectedRevision) return;
-              const nextKeys = entityType === 'character' ? characterFieldKeys : genericFieldKeys;
-              setStructuredDraft(structuredDraftFromRecord(result.suggested_fields, entityType));
-              setStructuredExtras(extrasFromRecord(result.suggested_fields, nextKeys));
-              setPromptSupplement(result.prompt_supplement); setCandidateToken(result.tmp_image_token);
-              setLastImportedCandidateToken(result.tmp_image_token); setLastImportedCandidateEntityId(selectedEntity?.id ?? null);
-              setLocalJob(null); setImportResult(JSON.stringify(result.suggested_fields, null, 2));
-            }} />
+            onApply={applyImportedEntity}
+            onRefreshConfirmation={refreshImportedConfirmation} />
           {importResult === null ? null : (
             <Notice message={t(language, "generated.screens.CharactersScreen.suggested.fields.were.applied.to.the.for.1570bad8")} tone="info" />
           )}
@@ -2423,10 +2493,14 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
         )}
         <View style={styles.buttonRow}>
           {entityEditorMode === 'create' ? (
-            <PrimaryButton disabled={!canEdit || activeWorkId === null || name.trim().length === 0} disabledReason={!canEdit ? t(language, "generated.screens.CharactersScreen.editing.permission.is.required.6d3b86ee") : activeWorkId === null ? t(language, "generated.screens.CharactersScreen.select.a.work.first.1219842f") : name.trim().length === 0 ? t(language, "generated.screens.CharactersScreen.name.is.required.a58dfb87") : undefined} label={t(language, 'create')} loading={createEntityMutation.isPending} onPress={() => createEntityMutation.mutate(undefined)} variant={secondaryActions ? 'secondary' : 'primary'} />
+            <View style={styles.rightAlignedAction}>
+              <PrimaryButton disabled={!canEdit || activeWorkId === null || name.trim().length === 0} disabledReason={!canEdit ? t(language, "generated.screens.CharactersScreen.editing.permission.is.required.6d3b86ee") : activeWorkId === null ? t(language, "generated.screens.CharactersScreen.select.a.work.first.1219842f") : name.trim().length === 0 ? t(language, "generated.screens.CharactersScreen.name.is.required.a58dfb87") : undefined} label={t(language, 'create')} loading={createEntityMutation.isPending} onPress={() => createEntityMutation.mutate(undefined)} variant={secondaryActions ? 'secondary' : 'primary'} />
+            </View>
           ) : (
             <>
-              <PrimaryButton disabled={!canEdit || entityStale || selectedEntity === null || name.trim().length === 0 || !entityDirty} disabledReason={!canEdit ? t(language, "generated.screens.CharactersScreen.editing.permission.is.required.6d3b86ee") : entityStale ? t(language, "generated.screens.CharactersScreen.reload.the.latest.state.8874ff96") : selectedEntity === null ? t(language, "generated.screens.CharactersScreen.select.a.character.first.7075de9f") : name.trim().length === 0 ? t(language, "generated.screens.CharactersScreen.name.is.required.a58dfb87") : undefined} label={t(language, 'save')} loading={updateEntityMutation.isPending} onPress={() => updateEntityMutation.mutate()} variant="secondary" />
+              <View style={styles.rightAlignedAction}>
+                <PrimaryButton disabled={!canEdit || entityStale || selectedEntity === null || name.trim().length === 0 || !entityDirty} disabledReason={!canEdit ? t(language, "generated.screens.CharactersScreen.editing.permission.is.required.6d3b86ee") : entityStale ? t(language, "generated.screens.CharactersScreen.reload.the.latest.state.8874ff96") : selectedEntity === null ? t(language, "generated.screens.CharactersScreen.select.a.character.first.7075de9f") : name.trim().length === 0 ? t(language, "generated.screens.CharactersScreen.name.is.required.a58dfb87") : undefined} label={t(language, 'save')} loading={updateEntityMutation.isPending} onPress={() => updateEntityMutation.mutate()} variant="secondary" />
+              </View>
               <PrimaryButton disabled={!canEdit || selectedEntity === null} disabledReason={!canEdit ? t(language, "generated.screens.CharactersScreen.editing.permission.is.required.6d3b86ee") : selectedEntity === null ? t(language, "generated.screens.CharactersScreen.select.a.character.first.7075de9f") : undefined} label={t(language, "generated.screens.CharactersScreen.delete.8deafb71")} loading={deleteEntityMutation.isPending} onPress={confirmDeleteEntity} variant="danger" />
             </>
           )}
@@ -2437,10 +2511,17 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
       </View>
 
 
-      <Section collapsible persistKey="characters:reference-set" subtitle={editorMessage(language, 'characterPreviewHelp')} title={refreshMessage(language, 'inspectCharacter')}>
+      <>
+        <PrimaryButton
+          disabled={entityStale || generationBlockers.length > 0 || previewBusy}
+          disabledReason={paidGenerationBlockedReason ?? (entityStale ? t(language, "generated.screens.CharactersScreen.reload.the.latest.state.8874ff96") : undefined)}
+          label={refreshMessage(language, 'inspectCharacter')}
+          loading={previewBusy}
+          onPress={confirmGenerateReference}
+          variant="primary"
+        />
         {activeReferenceCandidate === null && (referenceQuery.data?.reference_images.length ?? 0) === 0 ? null : (
           <>
-            <Text style={styles.groupTitle}>{t(language, "generated.screens.CharactersScreen.preview.and.confirmed.images.78120ddc")}</Text>
             <ScrollView
               contentContainerStyle={styles.referenceHorizontal}
               horizontal
@@ -2500,14 +2581,6 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
           </>
         )}
         {blockedPreviewCandidates ? <Notice message={imageAccessNotice(language)} tone="warning" /> : null}
-        <PrimaryButton
-          disabled={entityStale || generationBlockers.length > 0 || previewBusy}
-          disabledReason={paidGenerationBlockedReason ?? (entityStale ? t(language, "generated.screens.CharactersScreen.reload.the.latest.state.8874ff96") : generationBlockers.length === 0 ? undefined : generationBlockerMessage(generationBlockers[0].code, language))}
-          label={refreshMessage(language, 'generateCharacter')}
-          loading={previewBusy}
-          onPress={confirmGenerateReference}
-          variant={secondaryActions || entityEditorMode === 'create' ? 'secondary' : 'primary'}
-        />
         {assetQuote.state.phase === 'unknown' ? <Notice message={quoteCopy.unknown} actionLabel={quoteCopy.title} onAction={() => { if (assetQuote.state.target !== null) void assetQuote.controller.open(assetQuote.state.target); }} tone="warning" /> : null}
         <JobStatusCard
           api={api}
@@ -2528,7 +2601,7 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
             tone="warning"
           />
         ) : null}
-      </Section>
+      </>
       {selectedEntity === null ? null : (
         <EntityStateEditor
           key={`${sessionKey}:${organizationId ?? 'personal'}:${selectedEntity.id}:${JSON.stringify(initialStateCandidate ?? null)}:${stateEditorResetVersion}`}
@@ -2763,6 +2836,10 @@ const styles = StyleSheet.create({
     aspectRatio: 0.72,
     backgroundColor: colors.field,
     borderRadius: 6,
+    width: '100%'
+  },
+  rightAlignedAction: {
+    alignItems: 'flex-end',
     width: '100%'
   },
   result: {

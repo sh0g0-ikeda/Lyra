@@ -16,7 +16,7 @@ let characterAutofillEnabled = false;
 const refetchEntity = vi.fn();
 let pages: { entities: EntityRecord[] }[];
 let registration: {dirty:boolean;save:()=>Promise<void>;discard:()=>void};
-const updateEntity=vi.fn(); const createEntity=vi.fn(); const getEntity=vi.fn(); const getEpisodes=vi.fn(); const suggestEpisodeCharacters=vi.fn(); const getCharacterSuggestionCapabilities=vi.fn(); const getCharacterAutofillCapabilities=vi.fn(); const autofillEpisodeCharacters=vi.fn(); const approveCharacterAppearance=vi.fn(); const navigate=vi.fn(); const trackJob=vi.fn();
+const updateEntity=vi.fn(); const createEntity=vi.fn(); const confirmEntityReference=vi.fn(); const getEntity=vi.fn(); const getEpisodes=vi.fn(); const suggestEpisodeCharacters=vi.fn(); const getCharacterSuggestionCapabilities=vi.fn(); const getCharacterAutofillCapabilities=vi.fn(); const autofillEpisodeCharacters=vi.fn(); const approveCharacterAppearance=vi.fn(); const navigate=vi.fn(); const trackJob=vi.fn();
 const resolveDirtyEditors = vi.fn();
 const saveDirtyEditors = vi.fn();
 const assetQuoteCapture = vi.hoisted(() => ({ options: null as Record<string, unknown> | null }));
@@ -38,7 +38,7 @@ vi.mock('@tanstack/react-query',()=>({useQueryClient:()=>queryClient,
  const run=async(variables?:unknown):Promise<unknown>=>{try{const value=await options.mutationFn(variables);await options.onSuccess?.(value,variables);return value;}catch(error){options.onError?.(error);throw error;}};
  return {mutateAsync:run,mutate:(variables?:unknown)=>{void run(variables);},isPending:false,error:null,reset:vi.fn()};}
 }));
-vi.mock('@/state/appState',()=>({useAppState:()=>({api:{updateEntity,createEntity,getEntity,getEpisodes,suggestEpisodeCharacters,getCharacterSuggestionCapabilities,getCharacterAutofillCapabilities,autofillEpisodeCharacters,approveCharacterAppearance},hasCapability:()=>true,language,logout:vi.fn(),selection,session:{organizations:[],capabilities:{}},sessionKey,tokens:null,trackJob,updateSelection})}));
+vi.mock('@/state/appState',()=>({useAppState:()=>({api:{updateEntity,createEntity,confirmEntityReference,getEntity,getEpisodes,suggestEpisodeCharacters,getCharacterSuggestionCapabilities,getCharacterAutofillCapabilities,autofillEpisodeCharacters,approveCharacterAppearance},hasCapability:()=>true,language,logout:vi.fn(),selection,session:{organizations:[],capabilities:{}},sessionKey,tokens:null,trackJob,updateSelection})}));
 vi.mock('@/state/dirtyState',()=>({useDirtyState:()=>({resolveDirtyEditors, saveDirtyEditors}),useDirtyEditorRegistration:(input:typeof registration)=>{registration=input;}}));
 vi.mock('@/hooks/useActiveResourceJobId',()=>({useActiveResourceJobId:()=>null}));
 vi.mock('@/hooks/useAssetGenerationQuote',()=>({useAssetGenerationQuote:(options: Record<string, unknown>)=>{assetQuoteCapture.options=options;return {state:{phase:'closed',visible:false},controller:{open:vi.fn(),close:vi.fn(),accept:vi.fn(),reconcile:vi.fn(),canAccept:()=>false}};}}));
@@ -100,6 +100,7 @@ beforeEach(() => {
       character_identity: { aliases: ['Ace, Jr.'] } }, updated_at: 'revision' } as unknown as EntityRecord;
   pages = [{ entities: [entity] }];
   updateEntity.mockReset().mockResolvedValue(entity);
+  confirmEntityReference.mockReset().mockResolvedValue({});
   createEntity.mockReset().mockResolvedValue({ ...entity, id: 'created' });
   getEpisodes.mockReset().mockResolvedValue({ episodes: [{ id: 'episode', version: 3 }] });
   suggestEpisodeCharacters.mockReset().mockResolvedValue({ version: 3, characters: [] });
@@ -340,20 +341,77 @@ describe('新規人物だけの編集可能な初期値', () => {
   });
 
   it('画像import結果の空欄は新規presetで補完されず明示保存でその値を使う', async () => {
+    selection.entityId = entity.id;
+    entityDetail = entity;
     await render();
     const importControl = root!.root.findByType('QuotedEntityImport');
     await act(async () => importControl.props.onApply({
       suggested_fields: { gender_expression: 'female', character_identity: { aliases: ['Import, Hero'] } },
       prompt_supplement: 'Imported prompt', tmp_image_token: 'candidate',
-    }, importControl.props.draftRevision));
+    }, importControl.props.draftRevision, 'apply-details'));
     expect(choice('性別表現').props.value).toBe('female');
     expect(choice('年齢帯').props.value).toBe('');
     await rerender();
     await act(async () => field('名前').props.onChangeText('Imported hero'));
     await act(async () => registration.save());
-    expect(createEntity.mock.lastCall?.[1].structured_fields).toEqual({
+    expect(updateEntity.mock.lastCall?.[1].structured_fields).toEqual({
       gender_expression: 'female', character_identity: { aliases: ['Import, Hero'] },
     });
+  });
+
+  it('保存済みentityのimportは詳細保存後にexact tokenを一度だけ確定し、自身のdraft更新でもcleanupする', async () => {
+    selection.entityId = entity.id;
+    entityDetail = entity;
+    await render();
+    const importControl = root!.root.findByType('QuotedEntityImport');
+    let outcome: unknown;
+    await act(async () => { outcome = await importControl.props.onApply({
+      suggested_fields: { gender_expression: 'female' },
+      prompt_supplement: 'Imported prompt', tmp_image_token: 'candidate-once',
+    }, importControl.props.draftRevision, 'apply-details'); });
+    expect(outcome).toBe('confirmed');
+    expect(updateEntity).toHaveBeenCalledOnce();
+    expect(confirmEntityReference).toHaveBeenCalledWith(entity.id, {
+      selected_candidate_tokens: ['candidate-once'],
+      primary_candidate_token: 'candidate-once',
+      prompt_supplement: 'Imported prompt',
+    }, null);
+    expect(confirmEntityReference).toHaveBeenCalledOnce();
+    expect(choice('性別表現').props.value).toBe('female');
+  });
+
+  it('解析中の編集後は古いmetadataを保存せずconfirmation-onlyでexact tokenだけを確定する', async () => {
+    selection.entityId = entity.id;
+    entityDetail = entity;
+    await render();
+    const initialImport = root!.root.findByType('QuotedEntityImport');
+    await act(async () => choice('性別表現').props.onChange('male'));
+    const currentImport = root!.root.findByType('QuotedEntityImport');
+    let outcome: unknown;
+    await act(async () => { outcome = await initialImport.props.onApply({
+      suggested_fields: { gender_expression: 'female' },
+      prompt_supplement: 'Old analysis', tmp_image_token: 'candidate-stale',
+    }, currentImport.props.draftRevision, 'confirm-only'); });
+    expect(outcome).toBe('confirmed');
+    expect(updateEntity).not.toHaveBeenCalled();
+    expect(confirmEntityReference).toHaveBeenCalledOnce();
+    expect(choice('性別表現').props.value).toBe('male');
+  });
+
+  it('確定応答が不明なら再確定せず参照状態の再読込だけを提供する', async () => {
+    selection.entityId = entity.id;
+    entityDetail = entity;
+    confirmEntityReference.mockRejectedValueOnce(new TypeError('network lost'));
+    await render();
+    const importControl = root!.root.findByType('QuotedEntityImport');
+    let outcome: unknown;
+    await act(async () => { outcome = await importControl.props.onApply({
+      suggested_fields: {}, prompt_supplement: 'Prompt', tmp_image_token: 'candidate-unknown',
+    }, importControl.props.draftRevision, 'apply-details'); });
+    expect(outcome).toBe('confirmation-unknown');
+    await act(async () => importControl.props.onRefreshConfirmation());
+    expect(confirmEntityReference).toHaveBeenCalledOnce();
+    expect(queryClient.invalidateQueries).toHaveBeenCalled();
   });
 
   it('新規draftの画像importは既存の保存経路を一度だけ完了して保存済みentityで再開する', async () => {
@@ -386,6 +444,17 @@ describe('新規人物だけの編集可能な初期値', () => {
     await act(async () => resumedImport.props.onAutoStartConsumed());
     await rerender();
     expect(root!.root.findByType('QuotedEntityImport').props.autoStart).toBe(false);
+  });
+
+  it('画像import前のCreate応答が不明なら同じdraftでCreateを再送せず一覧だけを再読込する', async () => {
+    createEntity.mockRejectedValueOnce(new TypeError('network lost'));
+    await render();
+    await act(async () => field('名前').props.onChangeText('Maybe created'));
+    const importControl = root!.root.findByType('QuotedEntityImport');
+    await expect(importControl.props.onRequireSavedEntity()).rejects.toThrow('may already have completed');
+    await expect(importControl.props.onRequireSavedEntity()).rejects.toThrow('may already have completed');
+    expect(createEntity).toHaveBeenCalledOnce();
+    expect(queryClient.invalidateQueries).toHaveBeenCalled();
   });
 
   it.each(['work', 'organization', 'session'] as const)('%s変更中に画像import用の保存が完了しても現在の選択を汚染せず再開しない', async (scope) => {
@@ -436,8 +505,8 @@ describe('新規人物だけの編集可能な初期値', () => {
     const staleImport = root!.root.findByType('QuotedEntityImport').props;
     selection.workId = 'other-work';
     await rerender();
-    await act(async () => staleImport.onApply({ suggested_fields: { gender_expression: 'female' },
-      prompt_supplement: 'Old scope', tmp_image_token: 'old-candidate' }, staleImport.draftRevision));
+    await expect(staleImport.onApply({ suggested_fields: { gender_expression: 'female' },
+      prompt_supplement: 'Old scope', tmp_image_token: 'old-candidate' }, staleImport.draftRevision, 'apply-details')).rejects.toThrow();
     expect(choice('性別表現').props.value).toBe('male');
     expect(registration.dirty).toBe(false);
   });
@@ -447,8 +516,8 @@ describe('新規人物だけの編集可能な初期値', () => {
     await render();
     const staleImport = root!.root.findByType('QuotedEntityImport').props;
     await openNew();
-    await act(async () => staleImport.onApply({ suggested_fields: { gender_expression: 'female' },
-      prompt_supplement: 'Previous draft', tmp_image_token: 'old-candidate' }, staleImport.draftRevision));
+    await expect(staleImport.onApply({ suggested_fields: { gender_expression: 'female' },
+      prompt_supplement: 'Previous draft', tmp_image_token: 'old-candidate' }, staleImport.draftRevision, 'apply-details')).rejects.toThrow();
     expect(choice('性別表現').props.value).toBe('male');
     expect(registration.dirty).toBe(false);
   });

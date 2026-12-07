@@ -12,6 +12,7 @@ import {
   type ViewToken,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { SpaceBackground } from '@/components/SpaceBackground';
 import { useInfiniteQuery, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { resolveOneShotEntry } from '@/domain/workCreation';
@@ -111,8 +112,8 @@ function ReaderPageImage({ height, language, organizationId, page, sessionKey, w
   );
 }
 
-function ReaderButton({ label, onPress, disabled = false, large = false, fill = false, primary = false }: { label: string; onPress: () => void; disabled?: boolean; large?: boolean; fill?: boolean; primary?: boolean }): React.JSX.Element {
-  return <Pressable accessibilityLabel={label} accessibilityRole="button" disabled={disabled} onPress={onPress} style={[styles.button, large ? styles.largeButton : null, fill ? styles.fillButton : null, primary ? styles.primaryButton : null, disabled ? styles.disabledButton : null]}><Text style={[styles.buttonText, large ? styles.largeButtonText : null, primary ? styles.primaryButtonText : null]}>{label}</Text></Pressable>;
+function ReaderButton({ label, onPress, disabled = false, large = false, navigation = false, fill = false, primary = false }: { label: string; onPress: () => void; disabled?: boolean; large?: boolean; navigation?: boolean; fill?: boolean; primary?: boolean }): React.JSX.Element {
+  return <Pressable accessibilityLabel={label} accessibilityRole="button" disabled={disabled} onPress={onPress} style={[styles.button, large ? styles.largeButton : null, navigation ? styles.navigationButton : null, fill ? styles.fillButton : null, primary ? styles.primaryButton : null, disabled ? styles.disabledButton : null]}><Text style={[styles.buttonText, large ? styles.largeButtonText : null, navigation ? styles.navigationButtonText : null, primary ? styles.primaryButtonText : null]}>{label}</Text></Pressable>;
 }
 
 function chapterHeading(language: UiLanguage, number: number, title: string | null): string {
@@ -213,7 +214,8 @@ function MangaEpisodeReader({ episode, onClose, onOpenEpisode, readingOrder, wor
   ), [language, organizationId, sessionKey, viewport.height, viewport.width]);
 
   return (
-    <SafeAreaView edges={['top', 'bottom']} style={styles.readerSafeArea} testID="manga-episode-reader-shell">
+    <SafeAreaView edges={['top']} style={styles.readerSafeArea} testID="manga-episode-reader-shell">
+      <SpaceBackground />
       <StatusBar backgroundColor={colors.canvas} barStyle="light-content" />
       <View style={styles.readerShell}>
       <View style={styles.readerHeader}>
@@ -266,7 +268,7 @@ function MangaEpisodeReader({ episode, onClose, onOpenEpisode, readingOrder, wor
           <ReaderButton label={readerMessage(language, 'retryMorePages')} onPress={() => { void fetchNextPage(); }} />
         </View>
       ) : null}
-      <View style={styles.pageActions}><ReaderButton fill disabled={adjacentPrevious === null} label={readerMessage(language, 'previousEpisode')} onPress={() => { if (adjacentPrevious !== null) onOpenEpisode(adjacentPrevious.episodeId); }} /><ReaderButton label={mode === 'rtl' ? readerMessage(language, 'vertical') : readerMessage(language, 'horizontalRtl')} onPress={() => setMode((current) => current === 'rtl' ? 'vertical' : 'rtl')} /><ReaderButton fill disabled={adjacentNext === null} label={readerMessage(language, 'nextEpisode')} onPress={() => { if (adjacentNext !== null) onOpenEpisode(adjacentNext.episodeId); }} /></View>
+      <View style={styles.pageActions}><ReaderButton navigation fill disabled={adjacentPrevious === null} label={readerMessage(language, 'previousEpisode')} onPress={() => { if (adjacentPrevious !== null) onOpenEpisode(adjacentPrevious.episodeId); }} /><ReaderButton navigation label={mode === 'rtl' ? readerMessage(language, 'vertical') : readerMessage(language, 'horizontalRtl')} onPress={() => setMode((current) => current === 'rtl' ? 'vertical' : 'rtl')} /><ReaderButton navigation fill disabled={adjacentNext === null} label={readerMessage(language, 'nextEpisode')} onPress={() => { if (adjacentNext !== null) onOpenEpisode(adjacentNext.episodeId); }} /></View>
       </View>
     </SafeAreaView>
   );
@@ -355,11 +357,13 @@ const styles = StyleSheet.create({
   buttonText: { ...textStyles.caption, color: colors.inkStrong, fontWeight: '700' },
   largeButton: { minHeight: 44, minWidth: 90, maxWidth: '100%', alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
   largeButtonText: { ...textStyles.body, fontSize: 16, lineHeight: 22, fontWeight: '700', textAlign: 'center' },
+  navigationButton: { minHeight: 44, alignItems: 'center', justifyContent: 'center', paddingVertical: spacing.sm },
+  navigationButtonText: { fontSize: 18, lineHeight: 26, textAlign: 'center' },
   fillButton: { flex: 1, minWidth: 0 },
   primaryButton: { backgroundColor: colors.primary, borderColor: colors.primary },
   primaryButtonText: { color: colors.primaryText },
   swipeHint: { ...textStyles.caption, color: colors.muted, textAlign: 'center' },
   chapter: { gap: spacing.xs, marginBottom: spacing.lg }, chapterTitle: { ...textStyles.sectionTitle, color: colors.inkStrong },
   disabledButton: { opacity: 0.4 }, empty: { ...textStyles.body, color: colors.muted }, episodeCard: { backgroundColor: colors.surface, borderColor: colors.controlBorder, borderRadius: radius.md, borderWidth: 1, gap: spacing.xs, padding: spacing.md },
-  episodeName: { ...textStyles.body, color: colors.inkStrong, fontWeight: '700' }, episodeOrdinal: { ...textStyles.caption, color: colors.primary }, episodeTitle: { ...textStyles.sectionTitle, color: colors.inkStrong }, horizontalPages: { flex: 1 }, inlineError: { alignItems: 'center', gap: spacing.xs }, loadingText: { ...textStyles.caption, color: colors.muted, textAlign: 'center' }, pageActions: { flexDirection: 'row', gap: spacing.sm, justifyContent: 'space-between' }, pageImage: { backgroundColor: colors.canvas }, pageImageFrame: { alignItems: 'center', justifyContent: 'center' }, placeholder: { alignItems: 'center', borderColor: colors.controlBorder, borderRadius: radius.md, borderWidth: 1, flex: 1, gap: spacing.sm, justifyContent: 'center', padding: spacing.md }, placeholderText: { ...textStyles.body, color: colors.muted, textAlign: 'center' }, read: { ...textStyles.caption, color: colors.primary, fontWeight: '700' }, readerHeader: { gap: spacing.xs }, readerControls: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, justifyContent: 'space-between' }, readerSafeArea: { backgroundColor: colors.canvas, flex: 1 }, readerShell: { flex: 1, gap: spacing.xs, paddingHorizontal: 0, paddingVertical: spacing.xs }, readerTitle: { ...textStyles.caption, flexShrink: 1, color: colors.primary, fontWeight: '700' }, readerViewport: { flex: 1, minHeight: 1, minWidth: 1, overflow: 'hidden' }, refreshing: { position: 'absolute', right: spacing.sm, top: spacing.sm }, verticalPages: { flex: 1 }, workCard: { backgroundColor: colors.surface, borderColor: colors.controlBorder, borderRadius: radius.md, borderWidth: 1, marginBottom: spacing.sm, padding: spacing.md }, workTitle: { ...textStyles.sectionTitle, color: colors.inkStrong },
+  episodeName: { ...textStyles.body, color: colors.inkStrong, fontWeight: '700' }, episodeOrdinal: { ...textStyles.caption, color: colors.primary }, episodeTitle: { ...textStyles.sectionTitle, color: colors.inkStrong }, horizontalPages: { flex: 1 }, inlineError: { alignItems: 'center', gap: spacing.xs }, loadingText: { ...textStyles.caption, color: colors.muted, textAlign: 'center' }, pageActions: { flexDirection: 'row', gap: spacing.sm, justifyContent: 'space-between' }, pageImage: { backgroundColor: colors.canvas }, pageImageFrame: { alignItems: 'center', justifyContent: 'center' }, placeholder: { alignItems: 'center', borderColor: colors.controlBorder, borderRadius: radius.md, borderWidth: 1, flex: 1, gap: spacing.sm, justifyContent: 'center', padding: spacing.md }, placeholderText: { ...textStyles.body, color: colors.muted, textAlign: 'center' }, read: { ...textStyles.caption, color: colors.primary, fontWeight: '700' }, readerHeader: { gap: spacing.xs }, readerControls: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, justifyContent: 'space-between' }, readerSafeArea: { backgroundColor: colors.canvas, flex: 1 }, readerShell: { flex: 1, gap: spacing.xs, paddingHorizontal: 0, paddingTop: spacing.xs, paddingBottom: spacing.md }, readerTitle: { ...textStyles.caption, flexShrink: 1, color: colors.primary, fontWeight: '700' }, readerViewport: { flex: 1, minHeight: 1, minWidth: 1, overflow: 'hidden' }, refreshing: { position: 'absolute', right: spacing.sm, top: spacing.sm }, verticalPages: { flex: 1 }, workCard: { backgroundColor: colors.surface, borderColor: colors.controlBorder, borderRadius: radius.md, borderWidth: 1, marginBottom: spacing.sm, padding: spacing.md }, workTitle: { ...textStyles.sectionTitle, color: colors.inkStrong },
 });

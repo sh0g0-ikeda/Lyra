@@ -1,3 +1,4 @@
+import { randomUUID } from 'expo-crypto';
 import * as FileSystem from 'expo-file-system/legacy';
 import { Asset, requestPermissionsAsync } from 'expo-media-library';
 import * as Sharing from 'expo-sharing';
@@ -86,6 +87,17 @@ const downloadedMimeType = (
 
 const isImageMimeType = (mimeType: string): boolean => mimeType.startsWith('image/');
 
+const usesAndroidDownloads = (mimeType: string): boolean =>
+  Platform.OS === 'android' && Number(Platform.Version) >= 29 && mimeType === 'application/pdf';
+
+const removeTemporaryPdf = async (uri: string): Promise<void> => {
+  try {
+    await FileSystem.deleteAsync(uri, { idempotent: true });
+  } catch {
+    // Cache cleanup must not turn a published Downloads file into a reported failure.
+  }
+};
+
 const saveImageToLibrary = async (sourceUri: string, mimeType: string): Promise<string> => {
   const permission = await requestPermissionsAsync(true, ['photo']);
   if (permission.status !== 'granted') {
@@ -108,6 +120,12 @@ const saveDownloadedFile = async (
 ): Promise<string> => {
   if (Platform.OS !== 'web' && isImageMimeType(mimeType)) {
     return saveImageToLibrary(sourceUri, mimeType);
+  }
+  if (usesAndroidDownloads(mimeType)) {
+    // Android 10+ publishes PDFs directly in public Downloads. Keep old Android SAF,
+    // iOS sharing, and image-library contracts; export authorization remains upstream.
+    const { savePdfToDownloads } = await import('../../modules/lyra-downloads');
+    return savePdfToDownloads(sourceUri, filename);
   }
   if (Platform.OS === 'android') {
     let permission: FileSystem.FileSystemRequestDirectoryPermissionsResult;
@@ -151,6 +169,11 @@ export const classifyFileTransferFailure = (error: unknown): MobileFileTransferE
   if (error instanceof MobileFileTransferError) {
     return error;
   }
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    if (error.code === 'STORAGE_FULL' || error.code === 'DOWNLOAD_INTERRUPTED') {
+      return new MobileFileTransferError(error.code);
+    }
+  }
   const name = error instanceof Error ? error.name.toLowerCase() : '';
   const message = error instanceof Error ? error.message.toLowerCase() : '';
   const detail = `${name} ${message}`;
@@ -181,7 +204,8 @@ export async function downloadAuthenticatedFile({
   }
 
   const cacheFilename = normalizeDownloadFilename(filename, extensionFromMimeType(mimeType), 'lyra-download');
-  const fileUri = `${directory}${cacheFilename}`;
+  const temporaryPdf = usesAndroidDownloads(mimeType);
+  const fileUri = `${directory}${temporaryPdf ? `lyra-pdf-${randomUUID()}.pdf` : cacheFilename}`;
   const baseUrl = config.apiBaseUrl.replace(/\/+$/, '');
   const headers = tokens === null ? undefined : { Authorization: `Bearer ${tokens.idToken}` };
   try {
@@ -196,6 +220,8 @@ export async function downloadAuthenticatedFile({
     return await saveDownloadedFile(result.uri, savedFilename, effectiveMimeType);
   } catch (error) {
     throw classifyFileTransferFailure(error);
+  } finally {
+    if (temporaryPdf) await removeTemporaryPdf(fileUri);
   }
 }
 
@@ -214,19 +240,16 @@ export async function downloadExternalFile({
   }
 
   const safeFilename = normalizeDownloadFilename(filename, extensionFromMimeType(mimeType), 'lyra-export');
-  const fileUri = `${directory}${safeFilename}`;
-  let result: FileSystem.FileSystemDownloadResult;
+  const temporaryPdf = usesAndroidDownloads(mimeType);
+  const fileUri = `${directory}${temporaryPdf ? `lyra-pdf-${randomUUID()}.pdf` : safeFilename}`;
   try {
-    result = await FileSystem.downloadAsync(url, fileUri, { headers });
+    const result = await FileSystem.downloadAsync(url, fileUri, { headers });
     assertSuccessfulDownload(result.status);
-  } catch (error) {
-    throw classifyFileTransferFailure(error);
-  }
-
-  try {
     return await saveDownloadedFile(result.uri, safeFilename, mimeType);
   } catch (error) {
     throw classifyFileTransferFailure(error);
+  } finally {
+    if (temporaryPdf) await removeTemporaryPdf(fileUri);
   }
 }
 

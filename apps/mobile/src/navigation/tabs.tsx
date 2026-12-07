@@ -62,8 +62,8 @@ export function MainTabs(): React.JSX.Element {
           lineHeight: 14
         },
         tabBarStyle: {
-          backgroundColor: 'rgba(8, 8, 8, 0.96)',
-          borderTopColor: 'rgba(229, 199, 107, 0.18)',
+          backgroundColor: 'rgba(11, 8, 20, 0.96)',
+          borderTopColor: 'rgba(217, 199, 255, 0.24)',
           height: 72 + bottom,
           paddingBottom: 9 + bottom,
           paddingTop: 7

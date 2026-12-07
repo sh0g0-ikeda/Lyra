@@ -3,6 +3,7 @@ import { KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, 
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Notice } from '@/components/Notice';
+import { SpaceBackground } from '@/components/SpaceBackground';
 import { colors, radius, spacing, textStyles } from '@/constants/theme';
 import { t } from '@/lib/i18n';
 import { useOptionalAppState } from '@/state/appState';
@@ -51,7 +52,8 @@ export function Screen({
   const showLanguageSwitcher = chrome === 'language' || (chrome === 'auto' && session === null);
   const showChrome = !embedded && chrome !== 'none' && showLanguageSwitcher;
   return (
-    <SafeAreaView edges={embedded ? [] : ['top', 'bottom', 'left', 'right']} style={styles.safeArea} testID={testID}>
+    <SafeAreaView edges={embedded ? [] : ['top', 'bottom', 'left', 'right']} style={[styles.safeArea, embedded ? styles.embeddedSafeArea : null]} testID={testID}>
+      {embedded ? null : <SpaceBackground />}
       <StatusBar backgroundColor={colors.canvas} barStyle="light-content" />
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.keyboardAvoider}>
         {!showChrome ? null : <View style={styles.chrome}>
@@ -132,6 +134,7 @@ const styles = StyleSheet.create({
     paddingBottom: 112
   },
   embeddedContent: { paddingBottom: spacing.md },
+  embeddedSafeArea: { backgroundColor: 'transparent' },
   eyebrow: {
     color: colors.accent,
     fontSize: 11,
@@ -140,7 +143,7 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase'
   },
   header: {
-    backgroundColor: 'rgba(10, 10, 10, 0.86)',
+    backgroundColor: 'rgba(11, 8, 20, 0.86)',
     borderBottomColor: colors.border,
     borderBottomWidth: 1,
     gap: 3,

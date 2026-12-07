@@ -1047,7 +1047,7 @@ export function StoryScreen({ onOpenCharacters }: { onOpenCharacters?: () => voi
             {estimatedPagesInvalid ? <Notice message={t(language, 'screen.story.estimatedPagesOutOfRange', { maximum: maxEstimatedPages })} tone="warning" /> : null}
             {pageEstimateError === null ? null : <Notice message={pageEstimateError} tone="warning" />}
             {pageEstimateSummary === null ? null : <Notice message={pageEstimateSummary} tone="info" />}
-            <View style={styles.buttonRow}>
+            <View style={[styles.buttonRow, styles.saveActions]}>
               <PrimaryButton disabled={!canEdit || activeStaleResource === 'episode' || estimatedPagesInvalid || episodeTitle.trim().length === 0} label={t(language, 'save')} loading={updateEpisodeMutation.isPending} onPress={() => updateEpisodeMutation.mutate()} />
             </View>
           </>
@@ -1193,6 +1193,7 @@ const styles = StyleSheet.create({
     fontWeight: '700'
   },
   pageEstimateButton: { flex: 1, minWidth: 0 },
+  saveActions: { justifyContent: 'flex-end' },
   pageEstimateInput: { flex: 0.55, minWidth: 72, maxWidth: 120 },
   pageEstimateRow: { alignItems: 'flex-end', flexDirection: 'row', gap: spacing.sm },
   productionNotes: {

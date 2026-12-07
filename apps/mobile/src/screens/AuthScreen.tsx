@@ -25,7 +25,7 @@ import { googleAuthMessages } from '@/lib/googleAuthMessages';
 import { googleAllowedOnPlatform } from '@/lib/googleIdentityLink';
 import { useAppState } from '@/state/appState';
 
-const heroImage = require('../../assets/start_lyra.jpg') as ImageSourcePropType;
+const heroImage = require('../../assets/orihime-logo.png') as ImageSourcePropType;
 const heroImageSize = Image.resolveAssetSource(heroImage);
 const heroImageAspectRatio = heroImageSize.width / heroImageSize.height;
 const legalLinks = {
