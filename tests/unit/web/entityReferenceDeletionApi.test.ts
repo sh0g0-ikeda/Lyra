@@ -21,13 +21,14 @@ const referenceSet = {
 };
 
 describe('Web参照画像削除の後方互換契約', () => {
-  afterEach(() => vi.unstubAllGlobals());
+  const originalFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = originalFetch; });
 
   // Spec §6: legacy callers keep their original behavior; this client explicitly opts into latest-only deletion.
   for (const organizationId of [null, '22222222-2222-4222-8222-222222222222']) {
     it(`${organizationId === null ? '個人' : '法人'}で削除する場合に最新確定ルールを明示してscopeを保持する`, async () => {
       const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(referenceSet), { status: 200 }));
-      vi.stubGlobal('fetch', fetchMock);
+      globalThis.fetch = fetchMock as typeof fetch;
       const client = await makeClient();
       await expect(client.deleteEntityReference(referenceSet.entity_id, 'reference-1', organizationId)).resolves.toEqual(referenceSet);
       const [requestUrl, init] = fetchMock.mock.calls[0];
@@ -36,13 +37,13 @@ describe('Web参照画像削除の後方互換契約', () => {
       expect(url.searchParams.getAll('latest_confirmed_only')).toEqual(['true']);
       expect(url.searchParams.get('organization_id')).toBe(organizationId);
       expect(init).toMatchObject({ method: 'DELETE' });
-      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     });
   }
 
   it('参照IDにURL区切りがある場合に削除対象とqueryを混同しない', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(referenceSet), { status: 200 }));
-    vi.stubGlobal('fetch', fetchMock);
+    globalThis.fetch = fetchMock as typeof fetch;
     const client = await makeClient();
     await client.deleteEntityReference(referenceSet.entity_id, 'reference /?latest_confirmed_only=false');
     const url = new URL(String(fetchMock.mock.calls[0][0]), 'https://example.test');
@@ -52,15 +53,15 @@ describe('Web参照画像削除の後方互換契約', () => {
 
   it('通信結果が不明な場合に削除を自動再試行しない', async () => {
     const fetchMock = vi.fn().mockRejectedValue(new TypeError('network'));
-    vi.stubGlobal('fetch', fetchMock);
+    globalThis.fetch = fetchMock as typeof fetch;
     const client = await makeClient();
     await expect(client.deleteEntityReference(referenceSet.entity_id, 'reference-1')).rejects.toBeDefined();
-    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
   for (const organizationId of [null, '22222222-2222-4222-8222-222222222222']) {
     it(`${organizationId === null ? '個人' : '法人'}の参照取得で新しい履歴表示を明示しscopeを保持する`, async () => {
       const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(referenceSet), { status: 200 }));
-      vi.stubGlobal('fetch', fetchMock);
+      globalThis.fetch = fetchMock as typeof fetch;
       const client = await makeClient();
       await expect(client.getEntityReferenceSet(referenceSet.entity_id, organizationId)).resolves.toEqual(referenceSet);
       const url = new URL(String(fetchMock.mock.calls[0][0]), 'https://example.test');
