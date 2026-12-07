@@ -1,0 +1,292 @@
+{
+  "source": "212e61c326cc5ec8253da6bd3f30e30509b6760c",
+  "baseImage": "452284481392.dkr.ecr.ap-northeast-1.amazonaws.com/lyra-prod-api@sha256:e226c887ebbedb373ddda5fc5fcc9d44907046af34a745ee32f228aa7571de97",
+  "ci": {
+    "runId": 47734504697,
+    "url": "https://github.com/sh0g0-ikeda/Lyra/actions/runs/47734504697",
+    "result": "success"
+  },
+  "deployment": "https://app.lyra-editor.com",
+  "baseline": {
+    "definition": "arn:aws:ecs:ap-northeast-1:452284481392:task-definition/lyra-prod-api:182",
+    "checks": [
+      {
+        "profile": "backend-only",
+        "exitCode": 1,
+        "ok": false,
+        "checkedCount": 81,
+        "journalPresent": true,
+        "remoteStoragePolicyVerified": false,
+        "violations": [
+          {
+            "category": "web_delivery",
+            "code": "WEB_IMAGE_CLIENT_SHARED_WITH_MOBILE",
+            "count": 1
+          }
+        ]
+      },
+      {
+        "profile": "new-mobile",
+        "exitCode": 1,
+        "ok": false,
+        "checkedCount": 94,
+        "journalPresent": true,
+        "remoteStoragePolicyVerified": false,
+        "violations": [
+          {
+            "category": "web_delivery",
+            "code": "WEB_IMAGE_CLIENT_SHARED_WITH_MOBILE",
+            "count": 1
+          }
+        ]
+      },
+      {
+        "profile": "invariants",
+        "exitCode": 0,
+        "ok": true,
+        "checkedCount": 71,
+        "violations": []
+      }
+    ]
+  },
+  "phases": {
+    "backend": {
+      "definition": "arn:aws:ecs:ap-northeast-1:452284481392:task-definition/lyra-prod-api:183",
+      "image": "452284481392.dkr.ecr.ap-northeast-1.amazonaws.com/lyra-prod-api@sha256:441c77eca3484ff34ec80b62056686da2f43bf36a35e09c8a7e10559ed5c76e3",
+      "canary": {
+        "probeDefinition": "arn:aws:ecs:ap-northeast-1:452284481392:task-definition/lyra-prod-api-refresh-probe:8",
+        "taskArn": "arn:aws:ecs:ap-northeast-1:452284481392:task/lyra-prod/b850a63c264d424793e6859c5192d580",
+        "stoppedAt": "2026-12-07T03:38:02.365Z",
+        "checks": [
+          {
+            "profile": "backend-only",
+            "exitCode": 1,
+            "ok": false,
+            "checkedCount": 81,
+            "journalPresent": true,
+            "remoteStoragePolicyVerified": false,
+            "violations": [
+              {
+                "category": "web_delivery",
+                "code": "WEB_IMAGE_CLIENT_SHARED_WITH_MOBILE",
+                "count": 1
+              }
+            ]
+          },
+          {
+            "profile": "new-mobile",
+            "exitCode": 1,
+            "ok": false,
+            "checkedCount": 94,
+            "journalPresent": true,
+            "remoteStoragePolicyVerified": false,
+            "violations": [
+              {
+                "category": "web_delivery",
+                "code": "WEB_IMAGE_CLIENT_SHARED_WITH_MOBILE",
+                "count": 1
+              }
+            ]
+          },
+          {
+            "profile": "invariants",
+            "exitCode": 0,
+            "ok": true,
+            "checkedCount": 71,
+            "violations": []
+          }
+        ]
+      },
+      "verification": {
+        "ok": true,
+        "source": "212e61c326cc5ec8253da6bd3f30e30509b6760c",
+        "phase": "backend",
+        "definition": "arn:aws:ecs:ap-northeast-1:452284481392:task-definition/lyra-prod-api:183",
+        "image": "452284481392.dkr.ecr.ap-northeast-1.amazonaws.com/lyra-prod-api@sha256:441c77eca3484ff34ec80b62056686da2f43bf36a35e09c8a7e10559ed5c76e3",
+        "apiRunning": 2,
+        "httpAssetCount": 8,
+        "oldTasksStopped": true,
+        "workerDefinition": "arn:aws:ecs:ap-northeast-1:452284481392:task-definition/lyra-prod-worker:116",
+        "workerDesired": 0,
+        "scalingUnchanged": true,
+        "health": {
+          "/healthz": 200,
+          "/readyz": 200,
+          "/api/works": 401
+        },
+        "queue": {
+          "ApproximateNumberOfMessages": "0",
+          "ApproximateNumberOfMessagesNotVisible": "0",
+          "ApproximateNumberOfMessagesDelayed": "0"
+        },
+        "apiErrorCount": 0,
+        "at": "2026-12-07T03:45:39.810Z"
+      }
+    },
+    "web": {
+      "definition": "arn:aws:ecs:ap-northeast-1:452284481392:task-definition/lyra-prod-api:184",
+      "image": "452284481392.dkr.ecr.ap-northeast-1.amazonaws.com/lyra-prod-api@sha256:8fb3f987a75f32289d1b05dc771965ccd8aa2eaa95858c89d2db517289f48877",
+      "canary": {
+        "probeDefinition": "arn:aws:ecs:ap-northeast-1:452284481392:task-definition/lyra-prod-api-refresh-probe:9",
+        "taskArn": "arn:aws:ecs:ap-northeast-1:452284481392:task/lyra-prod/69fe20a129444e02a745ea294404a3c6",
+        "stoppedAt": "2026-12-07T03:38:25.684Z",
+        "checks": [
+          {
+            "profile": "backend-only",
+            "exitCode": 1,
+            "ok": false,
+            "checkedCount": 81,
+            "journalPresent": true,
+            "remoteStoragePolicyVerified": false,
+            "violations": [
+              {
+                "category": "web_delivery",
+                "code": "WEB_IMAGE_CLIENT_SHARED_WITH_MOBILE",
+                "count": 1
+              }
+            ]
+          },
+          {
+            "profile": "new-mobile",
+            "exitCode": 1,
+            "ok": false,
+            "checkedCount": 94,
+            "journalPresent": true,
+            "remoteStoragePolicyVerified": false,
+            "violations": [
+              {
+                "category": "web_delivery",
+                "code": "WEB_IMAGE_CLIENT_SHARED_WITH_MOBILE",
+                "count": 1
+              }
+            ]
+          },
+          {
+            "profile": "invariants",
+            "exitCode": 0,
+            "ok": true,
+            "checkedCount": 71,
+            "violations": []
+          }
+        ]
+      },
+      "verification": {
+        "ok": true,
+        "source": "212e61c326cc5ec8253da6bd3f30e30509b6760c",
+        "phase": "web",
+        "definition": "arn:aws:ecs:ap-northeast-1:452284481392:task-definition/lyra-prod-api:184",
+        "image": "452284481392.dkr.ecr.ap-northeast-1.amazonaws.com/lyra-prod-api@sha256:8fb3f987a75f32289d1b05dc771965ccd8aa2eaa95858c89d2db517289f48877",
+        "apiRunning": 2,
+        "httpAssetCount": 8,
+        "oldTasksStopped": true,
+        "workerDefinition": "arn:aws:ecs:ap-northeast-1:452284481392:task-definition/lyra-prod-worker:116",
+        "workerDesired": 1,
+        "workerRunning": 1,
+        "scalingPolicyAndMaxCapacityUnchanged": true,
+        "concurrentRuntimeWarmActivity": {
+          "baselineMinCapacity": 0,
+          "currentMinCapacity": 1,
+          "baselineDesiredCount": 0,
+          "currentDesiredCount": 1,
+          "auditTime": "2026-12-07T03:50:59Z",
+          "activityStart": "2026-12-07T12:51:00.188000+09:00",
+          "activityEnd": "2026-12-07T12:51:34.255000+09:00",
+          "principal": "arn:aws:sts::452284481392:assumed-role/lyra-prod-api-task-role/459a6c1bf73a4b78a34337a462d01ef7",
+          "issuer": "arn:aws:iam::452284481392:role/lyra-prod-api-task-role",
+          "eventSource": "autoscaling.amazonaws.com",
+          "activityId": "6dffbfc8-0729-42ba-b081-4722199bd603",
+          "maxCapacity": 8,
+          "onlyMinCapacityChanged": true
+        },
+        "health": {
+          "/healthz": 200,
+          "/readyz": 200,
+          "/api/works": 401
+        },
+        "queue": {
+          "ApproximateNumberOfMessages": "0",
+          "ApproximateNumberOfMessagesNotVisible": "1",
+          "ApproximateNumberOfMessagesDelayed": "0"
+        },
+        "apiErrorCount": 0,
+        "at": "2026-12-07T04:02:19.385Z"
+      }
+    }
+  },
+  "protectedModuleHashes": {
+    "dist/src/routes/webImageDelivery.js": "7f6616aedf936e8178db3e59754d7ef5238f9c73c3eac5bc7103d8bd5331400c",
+    "dist/src/domain/generation/ImageAccessPolicy.js": "7ddabfd621f17c7f20b87c86aab9102eee3bf1c75802ed95dd31005142a58e24",
+    "dist/src/middleware/auth.js": "49162000e3f646f70941e8ce62ccf1ae49365d88f78d80f39cd181e1ceebe30b",
+    "dist/src/domain/release/ReleaseCompatibilityPolicy.js": "e9341f884939fcf08e94f3786ffef3c0acf0bc88f83d90628bbe70f3d2db7ce9",
+    "dist/scripts/checkReleaseCompatibility.js": "4140ab14f0e82a05777fcd269e785a3c6656fcfb9aac043122beee7c17f743d6",
+    "dist/scripts/checkDeploymentDataInvariants.js": "ee3e118e4ba47ee957c2b7a18e6e67fc1b17274afb70636586a3d3e2c077e62b"
+  },
+  "existingFinding": {
+    "code": "WEB_IMAGE_CLIENT_SHARED_WITH_MOBILE",
+    "releaseCheckerPassed": false,
+    "acceptance": "Exact baseline equivalence for source 212e61c3/base e226 only; no auth/config/image-delivery change",
+    "scope": "Existing Mobile tokens can reach Web-only endpoints within ownership; no new normal-flow or cross-tenant behavior introduced"
+  },
+  "preserved": {
+    "workerDefinition": "lyra-prod-worker:116",
+    "workerDesiredManuallyChanged": false,
+    "accountDeletionDefinition": "lyra-prod-account-deletion:8",
+    "accountDeletionDesired": 0,
+    "databaseMigrations": false,
+    "productionMobileOta": false,
+    "stagingRestarted": false
+  },
+  "limitations": [
+    "Physical Android/iOS verification and paid image generation were not performed"
+  ],
+  "recordedAt": "2026-12-07T04:02:55.470Z",
+  "queues": {
+    "generation": {
+      "ApproximateNumberOfMessages": "0",
+      "ApproximateNumberOfMessagesNotVisible": "1",
+      "ApproximateNumberOfMessagesDelayed": "0"
+    },
+    "deadLetter": {
+      "name": "lyra-prod-generation-dlq",
+      "ApproximateNumberOfMessages": "0",
+      "ApproximateNumberOfMessagesNotVisible": "0",
+      "ApproximateNumberOfMessagesDelayed": "0"
+    },
+    "at": "2026-12-07T04:02:55.254Z"
+  },
+  "runtimeWarmActivity": {
+    "baselineMinCapacity": 0,
+    "currentMinCapacity": 1,
+    "baselineDesiredCount": 0,
+    "currentDesiredCount": 1,
+    "auditTime": "2026-12-07T03:50:59Z",
+    "activityStart": "2026-12-07T12:51:00.188000+09:00",
+    "activityEnd": "2026-12-07T12:51:34.255000+09:00",
+    "principal": "arn:aws:sts::452284481392:assumed-role/lyra-prod-api-task-role/459a6c1bf73a4b78a34337a462d01ef7",
+    "issuer": "arn:aws:iam::452284481392:role/lyra-prod-api-task-role",
+    "eventSource": "autoscaling.amazonaws.com",
+    "activityId": "6dffbfc8-0729-42ba-b081-4722199bd603",
+    "maxCapacity": 8,
+    "onlyMinCapacityChanged": true
+  },
+  "browserSmoke": {
+    "readOnly": true,
+    "legacy": {
+      "existingWorkAndCharacterData": true,
+      "existingImagesVisuallyDisplayed": true,
+      "balanceUnchanged": true
+    },
+    "current": {
+      "sessionRetained": true,
+      "existingWorkAndCharacterData": true,
+      "referenceControlsDisplayed": true,
+      "balanceUnchanged": true,
+      "extractButton": true,
+      "guideHidden": true,
+      "workspaceHidden": true,
+      "billingLabel": "請求を管理"
+    },
+    "contentWrites": false,
+    "paidGeneration": false
+  }
+}
