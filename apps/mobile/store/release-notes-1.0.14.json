@@ -1,0 +1,11 @@
+{
+  "version": "1.0.14",
+  "appStore": {
+    "ja": "作品選択と漫画制作フローを見直しました。ページ設計後も画風指定を保持し、キャラクター画像の取込み形式と漫画ビューアからのPDF保存を改善しました。星空を基調にした画面デザインと、画像保存・生成操作の安定性も整えました。",
+    "en-US": "Refreshed work selection and the manga creation workflow. Improved art-style retention after page planning, expanded character image import support, PDF saving from the manga reader, the starry interface, and the reliability of image saving and generation."
+  },
+  "googlePlay": {
+    "ja-JP": "作品選択と漫画制作フローを見直しました。ページ設計後も画風指定を保持し、キャラクター画像の取込み形式と漫画ビューアからのPDF保存を改善しました。星空を基調にした画面デザインと、画像保存・生成操作の安定性も整えました。",
+    "en-US": "Refreshed work selection and the manga creation workflow. Improved art-style retention after page planning, expanded character image import support, PDF saving from the manga reader, the starry interface, and the reliability of image saving and generation."
+  }
+}

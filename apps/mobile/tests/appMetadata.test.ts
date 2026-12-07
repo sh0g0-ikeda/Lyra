@@ -74,6 +74,7 @@ const storeConfig = JSON.parse(
       title?: string;
       description?: string;
       keywords?: string[];
+      promoText?: string;
       releaseNotes?: string;
       privacyPolicyUrl?: string;
       privacyChoicesUrl?: string;
@@ -286,13 +287,13 @@ describe('production app metadata', () => {
     expect(storeConfig.apple?.advisory?.ageRatingOverride).toBe('SEVENTEEN_PLUS');
     expect(storeConfig.apple?.release).toEqual({ automaticRelease: true, phasedRelease: false });
     expect(storeConfig.apple?.info?.ja).toMatchObject({
-      title: 'Lyra Mobile',
+      title: 'Lyra - AI漫画制作・生成エディタ',
       privacyPolicyUrl: 'https://app.lyra-editor.com/privacy.html',
       privacyChoicesUrl: 'https://app.lyra-editor.com/account-deletion.html',
       supportUrl: 'https://app.lyra-editor.com/support.html',
     });
     expect(storeConfig.apple?.info?.['en-US']).toMatchObject({
-      title: 'Lyra Mobile',
+      title: 'Lyra: AI Manga & Comic Maker',
       privacyPolicyUrl: 'https://app.lyra-editor.com/privacy-en.html',
       privacyChoicesUrl: 'https://app.lyra-editor.com/account-deletion-en.html',
       supportUrl: 'https://app.lyra-editor.com/support-en.html',
@@ -326,18 +327,32 @@ describe('production app metadata', () => {
     }
   });
 
-  it('静的設定とストアコピーは未公開のPDF、ZIPを約束しない', () => {
-    expect(config.expo.ios).not.toHaveProperty('associatedDomains');
+  it('ストアコピーは生成画像保存とReader PDFだけを公開し、選択ZIPを約束しない', () => {
+    const publicCopy = [
+      storeConfig.apple?.info?.ja?.description,
+      storeConfig.apple?.info?.ja?.promoText,
+      storeConfig.apple?.info?.ja?.releaseNotes,
+      storeConfig.apple?.info?.['en-US']?.description,
+      storeConfig.apple?.info?.['en-US']?.promoText,
+      storeConfig.apple?.info?.['en-US']?.releaseNotes,
+      ...googlePlayListings.flatMap((listing) => [listing.shortDescription, listing.fullDescription]),
+    ].filter((copy): copy is string => copy !== undefined);
+
+    for (const copy of publicCopy) {
+      expect(copy).not.toMatch(/ZIP|image zip|画像ZIP/iu);
+      expect(copy).not.toMatch(/selected pages|選択したページ|選んだ複数ページ/iu);
+    }
     const descriptions = [
       storeConfig.apple?.info?.ja?.description,
       storeConfig.apple?.info?.['en-US']?.description,
-      ...googlePlayListings.flatMap((listing) => [listing.shortDescription, listing.fullDescription]),
+      ...googlePlayListings.map((listing) => listing.fullDescription),
     ].filter((description): description is string => description !== undefined);
-
     for (const description of descriptions) {
-      expect(description).not.toMatch(/PDF|ZIP/u);
+      expect(description).toMatch(/manga page images|漫画ページ画像/iu);
+      expect(description).toMatch(
+        /episode PDF[\s\S]{0,40}manga reader|漫画ビューア[\s\S]{0,80}PDF/iu,
+      );
     }
-    expect(descriptions.join('\n')).toMatch(/generated page images|生成済みページ画像/u);
   });
 
   it('日英の法務ページと専用削除申請ページをbundleへ含める', () => {

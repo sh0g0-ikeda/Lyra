@@ -1,0 +1,187 @@
+{
+  "version": "1.0.14",
+  "uniqueUserImages": 8,
+  "iphoneUserOrder": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "androidUserOrder": [
+    5,
+    6,
+    7,
+    8
+  ],
+  "screenshots": [
+    {
+      "store": "iphone",
+      "order": 1,
+      "file": "iphone-01.png",
+      "width": 1290,
+      "height": 2796,
+      "sha256": "aa6e8c9b8176ae7bfacd6fe2cdc9da24ce04f0700735c3b9e3cbf3d50cc039de",
+      "sourceSHA256": "4ff7629d6dba2cabdbddc65c1db31254e44ab4da083255e9878fab0cf858b81a",
+      "technique": "resize contain to 1290x2796; centered #0B0814 padding; flattened PNG"
+    },
+    {
+      "store": "iphone",
+      "order": 2,
+      "file": "iphone-02.png",
+      "width": 1290,
+      "height": 2796,
+      "sha256": "56c929e6e0ca220ea1d7dda64f04d9bfb9e7e3799d317a07fd7cd26d4ac5f061",
+      "sourceSHA256": "ba005be05a2fd0276de62cd90e2af1afac2438a3ed488e5a6e74b954fd9977ae",
+      "technique": "resize contain to 1290x2796; centered #0B0814 padding; flattened PNG"
+    },
+    {
+      "store": "iphone",
+      "order": 3,
+      "file": "iphone-03.png",
+      "width": 1290,
+      "height": 2796,
+      "sha256": "7fe27531064d14cd68aa4cbb5c5da237f1d61c7206c05eadf0ed5505d824f926",
+      "sourceSHA256": "5b201a31427857fdc011cf4e462e191814324502601163276a40d3c574b6e097",
+      "technique": "resize contain to 1290x2796; centered #0B0814 padding; flattened PNG"
+    },
+    {
+      "store": "iphone",
+      "order": 4,
+      "file": "iphone-04.png",
+      "width": 1290,
+      "height": 2796,
+      "sha256": "9a2daacf3a2a95b21e7af0d44e585bfd40f3ba7b2dab7360d32e1855b4a7bc1e",
+      "sourceSHA256": "b3e08e4d7615c30d71142f699b1554ffebc93bf72f5b91b6fdc7990c0a1e5175",
+      "technique": "resize contain to 1290x2796; centered #0B0814 padding; flattened PNG"
+    },
+    {
+      "store": "android",
+      "order": 5,
+      "file": "android-05.png",
+      "width": 535,
+      "height": 1200,
+      "sha256": "8ecb167fcfc7f5ec769aca82de677e781e20b33831547cc425831725c40249e8",
+      "sourceSHA256": "8ecb167fcfc7f5ec769aca82de677e781e20b33831547cc425831725c40249e8",
+      "technique": "byte-for-byte copy; source dimensions meet Google Play phone limits"
+    },
+    {
+      "store": "android",
+      "order": 6,
+      "file": "android-06.png",
+      "width": 535,
+      "height": 1200,
+      "sha256": "799745357374af52697c00107724c5dafe5944e3583f4eea0e1e8fff234a4fd6",
+      "sourceSHA256": "799745357374af52697c00107724c5dafe5944e3583f4eea0e1e8fff234a4fd6",
+      "technique": "byte-for-byte copy; source dimensions meet Google Play phone limits"
+    },
+    {
+      "store": "android",
+      "order": 7,
+      "file": "android-07.png",
+      "width": 535,
+      "height": 1200,
+      "sha256": "78bd9ace2ef4e2d9414892f407fe19857dcf62b8b88656b6e746142755548a6f",
+      "sourceSHA256": "78bd9ace2ef4e2d9414892f407fe19857dcf62b8b88656b6e746142755548a6f",
+      "technique": "byte-for-byte copy; source dimensions meet Google Play phone limits"
+    },
+    {
+      "store": "android",
+      "order": 8,
+      "file": "android-08.png",
+      "width": 535,
+      "height": 1200,
+      "sha256": "4afddb7b5119d84eada33dfc34086a170da2db7498535af1f78ca2a464e72340",
+      "sourceSHA256": "4afddb7b5119d84eada33dfc34086a170da2db7498535af1f78ca2a464e72340",
+      "technique": "byte-for-byte copy; source dimensions meet Google Play phone limits"
+    },
+    {
+      "store": "iphone",
+      "order": 1,
+      "file": "iphone-medium-01.png",
+      "width": 1206,
+      "height": 2622,
+      "sha256": "3f3345aed31babbd51f120af65a78b77989c9266145da2e4bd60262bf8ba0ea5",
+      "sourceSHA256": "4ff7629d6dba2cabdbddc65c1db31254e44ab4da083255e9878fab0cf858b81a",
+      "technique": "resize contain to 1206x2622; centered #0B0814 padding; flattened PNG"
+    },
+    {
+      "store": "iphone",
+      "order": 2,
+      "file": "iphone-medium-02.png",
+      "width": 1206,
+      "height": 2622,
+      "sha256": "777f30936bd3323c4f23828c6f4388a51e0d3a6d6f8c392e106fbec79e10e758",
+      "sourceSHA256": "ba005be05a2fd0276de62cd90e2af1afac2438a3ed488e5a6e74b954fd9977ae",
+      "technique": "resize contain to 1206x2622; centered #0B0814 padding; flattened PNG"
+    },
+    {
+      "store": "iphone",
+      "order": 3,
+      "file": "iphone-medium-03.png",
+      "width": 1206,
+      "height": 2622,
+      "sha256": "7706787b6da2bbcf3041543247932766d222b15d07a30eed4f99c84f3268473a",
+      "sourceSHA256": "5b201a31427857fdc011cf4e462e191814324502601163276a40d3c574b6e097",
+      "technique": "resize contain to 1206x2622; centered #0B0814 padding; flattened PNG"
+    },
+    {
+      "store": "iphone",
+      "order": 4,
+      "file": "iphone-medium-04.png",
+      "width": 1206,
+      "height": 2622,
+      "sha256": "e9ccd93c46f5808cc1d91c3de5a50d8b7e7c98865e5ead44905201348c872f1e",
+      "sourceSHA256": "b3e08e4d7615c30d71142f699b1554ffebc93bf72f5b91b6fdc7990c0a1e5175",
+      "technique": "resize contain to 1206x2622; centered #0B0814 padding; flattened PNG"
+    },
+    {
+      "store": "iphone",
+      "order": 1,
+      "file": "iphone-faceid-01.png",
+      "width": 1242,
+      "height": 2688,
+      "sha256": "21e0d1c0bbf84b19a3418a1f01787b1ac6c224ee5fecc89ab03a16cf7cbb06ad",
+      "sourceSHA256": "4ff7629d6dba2cabdbddc65c1db31254e44ab4da083255e9878fab0cf858b81a",
+      "technique": "resize contain to 1242x2688; centered #0B0814 padding; flattened PNG"
+    },
+    {
+      "store": "iphone",
+      "order": 2,
+      "file": "iphone-faceid-02.png",
+      "width": 1242,
+      "height": 2688,
+      "sha256": "72a43bc0119ebcfb7baaf585884040eba27f546cf03b433e3328ad60a45a6014",
+      "sourceSHA256": "ba005be05a2fd0276de62cd90e2af1afac2438a3ed488e5a6e74b954fd9977ae",
+      "technique": "resize contain to 1242x2688; centered #0B0814 padding; flattened PNG"
+    },
+    {
+      "store": "iphone",
+      "order": 3,
+      "file": "iphone-faceid-03.png",
+      "width": 1242,
+      "height": 2688,
+      "sha256": "a02f2fff5e09b61e323740dfaa9c02be6f9d9d741446dfd20c500c6cd4cb8285",
+      "sourceSHA256": "5b201a31427857fdc011cf4e462e191814324502601163276a40d3c574b6e097",
+      "technique": "resize contain to 1242x2688; centered #0B0814 padding; flattened PNG"
+    },
+    {
+      "store": "iphone",
+      "order": 4,
+      "file": "iphone-faceid-04.png",
+      "width": 1242,
+      "height": 2688,
+      "sha256": "fe4a34335f45205b65fd6edef66bd9d219645a61ae0da0a433aca78706be1ac0",
+      "sourceSHA256": "b3e08e4d7615c30d71142f699b1554ffebc93bf72f5b91b6fdc7990c0a1e5175",
+      "technique": "resize contain to 1242x2688; centered #0B0814 padding; flattened PNG"
+    }
+  ],
+  "playIcon": {
+    "file": "lyra-orihime-play-icon-512.png",
+    "source": "apps/mobile/assets/icon.png",
+    "sourceSHA256": "4a3717823bbc4c09cb3850c18fb98439d991c0b4fa9b2062ce4cbaf948d5054d",
+    "sha256": "1dc737d8bb41e5532c45c01aa8669eca047ac7b1ff2905e2c4306be95a437b74",
+    "width": 512,
+    "height": 512,
+    "technique": "resize existing opaque build icon to 512x512; flatten opaque black; PNG compression level 9"
+  }
+}
