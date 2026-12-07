@@ -484,10 +484,29 @@ test('Storyでは非推奨のscene入力を隠し、初期表示でscene書込�
 
 test('ページ設計開始に失敗した場合は未保存のpage入力を消さない', async ({ page }) => {
   const state = createState();
+  let pageSaves = 0;
+  let skeletonRequests = 0;
   state.handleWrite = async (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (path === `/api/pages/${pageRecord.id}` && route.request().method() === 'PUT') {
+      pageSaves += 1;
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      expect(body.style_reference).toEqual({ title: 'Keep after failure', notes: null });
+      const saved = {
+        ...pageRecord,
+        layout_config: { ...pageRecord.layout_config, style_reference: body.style_reference },
+        updated_at: '2026-10-05T00:00:01.000Z',
+      };
+      state.pages = [saved];
+      await route.fulfill({ json: saved });
+      return;
+    }
     if (path === `/api/episodes/${episode.id}` && route.request().method() === 'PUT') { await route.fulfill({ json: episode }); return; }
-    if (path === `/api/episodes/${episode.id}/generate-page-skeleton`) { await route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: 'skeleton failed' } } }); return; }
+    if (path === `/api/episodes/${episode.id}/generate-page-skeleton`) {
+      skeletonRequests += 1;
+      await route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: 'skeleton failed' } } });
+      return;
+    }
     throw new Error(`Unexpected write ${path}`);
   };
   await open(page, state, 'Pages');
@@ -495,6 +514,7 @@ test('ページ設計開始に失敗した場合は未保存のpage入力を消�
   page.on('dialog', (dialog) => dialog.accept());
   await page.getByRole('button', { name: 'Autofill manga settings', exact: true }).click();
   await expect(page.locator('.notice.error')).toBeVisible(); await expect(style).toHaveValue('Keep after failure');
+  expect({ pageSaves, skeletonRequests }).toEqual({ pageSaves: 1, skeletonRequests: 1 });
 });
 
 test('panel削除はdirty framesを一度の確認で守りnonselected削除後も選択を維持する', async ({ page }) => {

@@ -40,10 +40,18 @@ describe('EpisodeExportDispatchService', () => {
       { requestWarm });
     const service = new EpisodeExportDispatchService(repository as unknown as EpisodeExportJobRepository, queue);
     const completed = vi.fn();
-    void service.dispatchJob(jobId).then(completed);
+    const pending = service.dispatchJob(jobId).then(completed);
     try {
-      await vi.runAllTimersAsync();
-      await Promise.resolve();
+      // Flush the repository/SQS awaits before advancing Bun/Vitest's shared
+      // synchronous fake-clock API; async timer helpers are Vitest-only.
+      await flushMicrotasks();
+      expect(requestWarm).toHaveBeenCalledOnce();
+      vi.advanceTimersByTime(4_999);
+      await flushMicrotasks();
+      expect(completed).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      await pending;
+      await service.dispatchJob(jobId);
       expect(completed).toHaveBeenCalledOnce();
       expect(send).toHaveBeenCalledOnce();
       expect(requestWarm).toHaveBeenCalledOnce();
@@ -51,6 +59,7 @@ describe('EpisodeExportDispatchService', () => {
       expect(repository.failures).toEqual([]);
     } finally {
       warning.mockRestore();
+      vi.clearAllTimers();
       vi.useRealTimers();
     }
   });
@@ -106,6 +115,10 @@ describe('EpisodeExportDispatchService', () => {
     expect(queue.calls).toEqual([jobId, secondJobId]);
   });
 });
+
+async function flushMicrotasks(): Promise<void> {
+  for (let count = 0; count < 12; count++) await Promise.resolve();
+}
 
 class FakeRepository {
   public record: EpisodeExportJobOutboxRecord | null = outbox(jobId);
