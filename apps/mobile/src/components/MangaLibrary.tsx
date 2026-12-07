@@ -28,6 +28,14 @@ interface MangaLibraryProps {
   onRetryProgress: () => void;
 }
 
+interface PendingResumeTarget {
+  scope: string;
+  workId: string;
+  chapterId: string | null;
+  episodeId: string | null;
+  title: string;
+}
+
 // Reuse the established hierarchy CRUD and its authorization/dirty selection path.
 // The library only chooses context; opening a work never generates or saves it.
 export function MangaLibrary({
@@ -52,47 +60,91 @@ export function MangaLibrary({
   const chapter = context.chapters.find((item) => item.id === context.selectedChapterId);
   const workIds = context.works.map(item => item.id);
   const metadataQuery = useQuery({ queryKey: workCreationMetadataQueryKey(sessionKey, selection.organizationId, workIds), enabled: workIds.length > 0, queryFn: () => api.getWorkCreationMetadata(workIds, selection.organizationId) });
-  const [opening, setOpening] = useState(false);
-  const openingRef = useRef(false);
+  const [pendingResumeTarget, setPendingResumeTarget] = useState<PendingResumeTarget | null>(null);
+  const [pendingScope, setPendingScope] = useState(deletionScope);
+  const selectionRequest = useRef(0);
+  const selectionUpdateInFlight = useRef<Promise<boolean> | null>(null);
   const mounted = useRef(true);
   useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useLayoutEffect(() => { selectionRequest.current += 1; }, [deletionScope]);
+  if (pendingScope !== deletionScope) {
+    setPendingScope(deletionScope);
+    setPendingResumeTarget(null);
+  }
   const [openError, setOpenError] = useState<unknown>(null);
+  const scopedPendingResumeTarget = pendingResumeTarget?.scope === deletionScope ? pendingResumeTarget : null;
+  const pendingEpisode = scopedPendingResumeTarget?.episodeId === null ? undefined : context.episodes.find((item) => item.id === scopedPendingResumeTarget?.episodeId);
+  const pendingWork = scopedPendingResumeTarget === null ? undefined : context.works.find((item) => item.id === scopedPendingResumeTarget.workId);
+  const pendingChapter = scopedPendingResumeTarget === null ? undefined : context.chapters.find((item) => item.id === scopedPendingResumeTarget.chapterId);
+  const resumeEpisode = scopedPendingResumeTarget === null ? episode : pendingEpisode;
+  const resumeWork = scopedPendingResumeTarget === null ? work : pendingWork;
+  const resumeChapter = scopedPendingResumeTarget === null ? chapter : pendingChapter;
+  const resumePending = scopedPendingResumeTarget !== null && (
+    scopedPendingResumeTarget.episodeId === null ||
+    pendingEpisode === undefined ||
+    context.selectedWorkId !== scopedPendingResumeTarget.workId ||
+    context.selectedChapterId !== scopedPendingResumeTarget.chapterId ||
+    context.selectedEpisodeId !== scopedPendingResumeTarget.episodeId
+  );
+  const activePendingResumeTarget = resumePending ? scopedPendingResumeTarget : null;
+  const commitLatestSelection = async (
+    request: number,
+    origin: string,
+    nextSelection: Parameters<typeof updateSelection>[0]
+  ): Promise<boolean | null> => {
+    const preceding = selectionUpdateInFlight.current;
+    if (preceding !== null && !(await preceding)) return false;
+    if (!mounted.current || liveDeletionContext.current.scope !== origin || request !== selectionRequest.current) return null;
+    const pending = updateSelection(nextSelection);
+    selectionUpdateInFlight.current = pending;
+    try {
+      return await pending;
+    } finally {
+      if (selectionUpdateInFlight.current === pending) selectionUpdateInFlight.current = null;
+    }
+  };
   const selectWork = async (workId: string): Promise<void> => {
-    if (openingRef.current) return;
-    openingRef.current = true; setOpening(true); setOpenError(null);
+    const request = ++selectionRequest.current;
     const origin = deletionScope;
+    const requestedWork = context.works.find((item) => item.id === workId);
+    setPendingResumeTarget({ scope: origin, workId, chapterId: null, episodeId: null, title: requestedWork?.title ?? t(language, 'navigation.library') });
+    setOpenError(null);
     try {
       const metadata = (metadataQuery.data ?? await api.getWorkCreationMetadata([workId], selection.organizationId)).metadata.find(item => item.work_id === workId);
-      if (!mounted.current || liveDeletionContext.current.scope !== origin) return;
+      if (!mounted.current || liveDeletionContext.current.scope !== origin || request !== selectionRequest.current) return;
       if (metadata?.mode === 'one_shot' && metadata.entry_chapter_id !== null) {
         const chapters = await api.getChapters(workId, selection.organizationId);
         const episodes = chapters.chapters.length === 1 ? await api.getEpisodes(metadata.entry_chapter_id, selection.organizationId) : { episodes: [] };
-        if (!mounted.current || liveDeletionContext.current.scope !== origin) return;
+        if (!mounted.current || liveDeletionContext.current.scope !== origin || request !== selectionRequest.current) return;
         const entry = resolveOneShotEntry(metadata, chapters.chapters, episodes.episodes);
         if (entry !== null) {
-          await updateSelection({ workId, chapterId: entry.chapterId, episodeId: entry.episodeId, pageId: null, entityId: null });
+          setPendingResumeTarget({ scope: origin, workId, chapterId: entry.chapterId, episodeId: entry.episodeId, title: requestedWork?.title ?? t(language, 'navigation.library') });
+          const allowed = await commitLatestSelection(request, origin, { workId, chapterId: entry.chapterId, episodeId: entry.episodeId, pageId: null, entityId: null });
+          if (request === selectionRequest.current && allowed !== null) setPendingResumeTarget(null);
           return;
         }
       }
 
-    if (workId === selection.workId || await updateSelection({ workId, chapterId: null, episodeId: null, pageId: null, entityId: null })) {
-      setHierarchyEntry('browse');
-    }
-    } catch (error) { if (liveDeletionContext.current.scope === origin) setOpenError(error); }
-    finally { openingRef.current = false; if (liveDeletionContext.current.scope === origin) setOpening(false); }
+      const allowed = workId === selection.workId
+        ? true
+        : await commitLatestSelection(request, origin, { workId, chapterId: null, episodeId: null, pageId: null, entityId: null });
+      if (allowed) setHierarchyEntry('browse');
+      if (request === selectionRequest.current && allowed !== null) setPendingResumeTarget(null);
+    } catch (error) { if (liveDeletionContext.current.scope === origin && request === selectionRequest.current) { setOpenError(error); setPendingResumeTarget(null); } }
+    finally { /* the pending target itself controls the disabled footer */ }
   };
 
   return (
-    <Screen chrome="language" showHeader={false} title={t(language, 'navigation.library')} testID="manga-library" footer={episode === undefined ? null : (
+    <Screen chrome="language" showHeader={false} title={t(language, 'navigation.library')} testID="manga-library" footer={resumeEpisode === undefined && activePendingResumeTarget === null ? null : (
         <View style={styles.resume}>
-          <Text numberOfLines={1} style={styles.title}>{metadataQuery.data?.metadata.find(item => item.work_id === work?.id)?.mode === 'one_shot' ? work?.title : `${work?.title} / ${chapter?.title ?? t(language, 'chapter')} / ${episode.title ?? t(language, 'episode')}`}</Text>
+          <Text numberOfLines={1} style={styles.title}>{activePendingResumeTarget?.title ?? (metadataQuery.data?.metadata.find(item => item.work_id === resumeWork?.id)?.mode === 'one_shot' ? resumeWork?.title : `${resumeWork?.title} / ${resumeChapter?.title ?? t(language, 'chapter')} / ${resumeEpisode?.title ?? t(language, 'episode')}`)}</Text>
           {progressError === null ? null : (
             <ActionableErrorNotice context={{ operation: 'loadProgress' }} retryMode="refresh" error={progressError} language={language} actions={{ retry: onRetryProgress, login: () => void logout() }} />
           )}
           <PrimaryButton
             label={t(language, 'navigation.resume')}
-            disabled={loadingProgress}
-            disabledReason={loadingProgress ? t(language, 'navigation.loadingResume') : undefined}
+            disabled={loadingProgress || resumePending}
+            disabledReason={loadingProgress || resumePending ? t(language, 'navigation.loadingResume') : undefined}
             onPress={onResume}
             testID="manga-resume"
           />
@@ -117,7 +169,7 @@ export function MangaLibrary({
         <Pressable
           accessibilityLabel={t(language, 'navigation.openWork', { title: item.title })}
           accessibilityRole="button"
-          disabled={opening}
+          disabled={false}
           accessibilityState={{ selected: item.id === context.selectedWorkId }}
           key={item.id}
           onPress={() => void selectWork(item.id)}
@@ -125,7 +177,7 @@ export function MangaLibrary({
           testID={`manga-work-${item.id}`}
         >
           <Text style={[styles.title, item.id === context.selectedWorkId ? styles.selectedText : null]}>{item.title}</Text>
-          <Text style={[styles.help, { alignSelf: 'flex-start', borderRadius: 6, paddingHorizontal: spacing.sm, backgroundColor: metadataQuery.data?.metadata.find(meta => meta.work_id === item.id)?.mode === 'one_shot' ? colors.secondarySurface : colors.warningSurface }, item.id === context.selectedWorkId ? styles.selectedText : null]}>{metadataQuery.data?.metadata.find(meta => meta.work_id === item.id)?.mode === 'one_shot' ? refreshMessage(language, 'oneShot') : refreshMessage(language, 'series')}</Text>
+          <Text style={[styles.help, styles.workBadge, { backgroundColor: metadataQuery.data?.metadata.find(meta => meta.work_id === item.id)?.mode === 'one_shot' ? colors.secondarySurface : colors.warningSurface }, item.id === context.selectedWorkId ? styles.selectedBadge : null]}>{metadataQuery.data?.metadata.find(meta => meta.work_id === item.id)?.mode === 'one_shot' ? refreshMessage(language, 'oneShot') : refreshMessage(language, 'series')}</Text>
         </Pressable>
       ))}
       {openError === null ? null : <ActionableErrorNotice context={{ operation: 'loadHierarchy' }} retryMode="refresh" error={openError} language={language} actions={{ retry: context.retry, login: () => void logout() }} />}
@@ -169,8 +221,20 @@ export function MangaLibrary({
         onEpisodeRenamed={() => undefined}
         onSelectChapter={(workId, chapterId) => { void updateSelection({ workId, chapterId, episodeId: null, pageId: null, entityId: null }); }}
         onSelectEpisode={(workId, chapterId, episodeId) => {
-          void updateSelection({ workId, chapterId, episodeId, pageId: null, entityId: null }).then((allowed) => {
-            if (allowed) setHierarchyEntry(null);
+          const request = ++selectionRequest.current;
+          const origin = deletionScope;
+          setPendingResumeTarget({ scope: origin, workId, chapterId, episodeId, title: context.works.find((item) => item.id === workId)?.title ?? t(language, 'navigation.library') });
+          void commitLatestSelection(request, origin, { workId, chapterId, episodeId, pageId: null, entityId: null }).then((allowed) => {
+            if (request !== selectionRequest.current) return;
+            if (allowed) {
+              setHierarchyEntry(null);
+              setPendingResumeTarget(null);
+            }
+            else if (allowed !== null) setPendingResumeTarget(null);
+          }).catch((error: unknown) => {
+            if (request !== selectionRequest.current || liveDeletionContext.current.scope !== origin) return;
+            setOpenError(error);
+            setPendingResumeTarget(null);
           });
         }}
         onSelectWork={(workId) => { void updateSelection({ workId, chapterId: null, episodeId: null, pageId: null, entityId: null }); }}
@@ -202,7 +266,9 @@ const styles = StyleSheet.create({
   help: { ...textStyles.body, color: colors.muted },
   resume: { gap: spacing.sm, paddingVertical: spacing.xs },
   selectedWork: { borderColor: colors.primary, backgroundColor: colors.primary },
+  selectedBadge: { backgroundColor: colors.primaryText, color: colors.primary },
   selectedText: { color: colors.primaryText },
   title: { ...textStyles.sectionTitle },
+  workBadge: { alignSelf: 'flex-start', borderRadius: 6, paddingHorizontal: spacing.sm },
   work: { borderColor: colors.controlBorder, borderWidth: 1, borderRadius: radius.md, padding: spacing.md, gap: spacing.xs, backgroundColor: colors.surface }
 });

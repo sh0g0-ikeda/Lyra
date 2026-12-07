@@ -72,6 +72,208 @@ describe('漫画一覧と既存階層の保持', () => {
     expect(root!.root.findByType('hierarchy').props.visible).toBe(false);
   });
 
+  it('読み切りworkの唯一entry取得とdirty検証待ちでも最新の継続導線を無効で即時表示する', async () => {
+    metadata = [{ work_id: 'work', mode: 'one_shot', entry_chapter_id: 'chapter', entry_episode_id: 'episode' }];
+    let finishChapters!: (value: { chapters: { id: string; work_id: string }[] }) => void;
+    getChapters.mockImplementation(() => new Promise((resolve) => { finishChapters = resolve; }));
+    await render(context([work]));
+    await press('manga-work-work');
+    const pending = root!.root.findByProps({ testID: 'manga-resume' });
+    expect(pending.props.disabled).toBe(true);
+    expect(JSON.stringify(root!.toJSON())).toContain(work.title);
+    finishChapters({ chapters: [{ id: 'chapter', work_id: 'work' }] });
+    getEpisodes.mockResolvedValue({ episodes: [{ id: 'episode', chapter_id: 'chapter', title: '第1話' }] });
+    await act(async () => undefined);
+    expect(updateSelection).toHaveBeenCalledWith({ workId: 'work', chapterId: 'chapter', episodeId: 'episode', pageId: null, entityId: null });
+    await act(async () => { root!.update(<MangaLibrary context={{ ...context([work]), chapters: [{ id: 'chapter', work_id: 'work' }], episodes: [{ id: 'episode', chapter_id: 'chapter', title: '第1話' }], selectedWorkId: 'work', selectedChapterId: 'chapter', selectedEpisodeId: 'episode' }} onCreatedEpisode={onCreatedEpisode} onResume={onResume} resumeStep="story" loadingProgress={false} progressError={null} onRetryProgress={vi.fn()} />); });
+    expect(root!.root.findByProps({ testID: 'manga-resume' }).props.disabled).toBe(false);
+  });
+
+  it('作品Aの取得中に作品Bを選ぶと遅れて完了したAを選択へ反映しない', async () => {
+    const workA = { ...work, id: 'work-a', title: '作品A' };
+    const workB = { ...work, id: 'work-b', title: '作品B' };
+    metadata = [workA, workB].map((item) => ({
+      work_id: item.id,
+      mode: 'one_shot' as const,
+      entry_chapter_id: `chapter-${item.id}`,
+      entry_episode_id: `episode-${item.id}`
+    }));
+    const chapterResolvers = new Map<string, (value: { chapters: { id: string; work_id: string }[] }) => void>();
+    getChapters.mockImplementation((workId: string) => new Promise((resolve) => {
+      chapterResolvers.set(workId, resolve);
+    }));
+    getEpisodes.mockImplementation(async (chapterId: string) => ({
+      episodes: [{ id: chapterId.replace('chapter-', 'episode-'), chapter_id: chapterId }]
+    }));
+
+    await render(context([workA, workB]));
+    await press('manga-work-work-a');
+    await press('manga-work-work-b');
+    expect(JSON.stringify(root!.toJSON())).toContain(workB.title);
+
+    await act(async () => {
+      chapterResolvers.get(workA.id)?.({ chapters: [{ id: 'chapter-work-a', work_id: workA.id }] });
+    });
+    expect(updateSelection).not.toHaveBeenCalled();
+
+    await act(async () => {
+      chapterResolvers.get(workB.id)?.({ chapters: [{ id: 'chapter-work-b', work_id: workB.id }] });
+    });
+    expect(updateSelection).toHaveBeenCalledTimes(1);
+    expect(updateSelection).toHaveBeenCalledWith({
+      workId: workB.id,
+      chapterId: 'chapter-work-b',
+      episodeId: 'episode-work-b',
+      pageId: null,
+      entityId: null
+    });
+  });
+
+  it('作品Bの読込中は以前選択していた作品Aの話名を継続表示へ混ぜない', async () => {
+    const oldWork = { ...work, id: 'old-work', title: '以前の作品A' };
+    const workB = { ...work, id: 'work-b', title: '新しい作品B' };
+    metadata = [{ work_id: workB.id, mode: 'series', entry_chapter_id: null, entry_episode_id: null }];
+    updateSelection.mockImplementation(() => new Promise(() => undefined));
+    await render({
+      ...context([oldWork, workB]),
+      chapters: [
+        { id: 'chapter-old', work_id: oldWork.id, title: '以前の章' },
+        { id: 'chapter-b', work_id: workB.id, title: '新しい章' }
+      ],
+      episodes: [{ id: 'episode-old', chapter_id: 'chapter-old', title: '以前の第1話' }],
+      selectedWorkId: oldWork.id,
+      selectedChapterId: 'chapter-old',
+      selectedEpisodeId: 'episode-old'
+    });
+
+    await act(async () => {
+      root!.root.findByType('hierarchy').props.onSelectEpisode(workB.id, 'chapter-b', 'episode-b');
+    });
+    const resume = root!.root.findByProps({ testID: 'manga-resume' });
+    expect(resume.parent?.findByType('text').props.children).toBe(workB.title);
+    expect(resume.props.disabled).toBe(true);
+  });
+
+  it('作品Aのdirty確認中に作品Bを選んでも確認を重複させず最後にBを選択する', async () => {
+    const workA = { ...work, id: 'work-a', title: '作品A' };
+    const workB = { ...work, id: 'work-b', title: '作品B' };
+    metadata = [workA, workB].map((item) => ({
+      work_id: item.id,
+      mode: 'one_shot' as const,
+      entry_chapter_id: `chapter-${item.id}`,
+      entry_episode_id: `episode-${item.id}`
+    }));
+    getChapters.mockImplementation(async (workId: string) => ({
+      chapters: [{ id: `chapter-${workId}`, work_id: workId }]
+    }));
+    getEpisodes.mockImplementation(async (chapterId: string) => ({
+      episodes: [{ id: chapterId.replace('chapter-', 'episode-'), chapter_id: chapterId }]
+    }));
+    let finishFirstSelection!: (allowed: boolean) => void;
+    updateSelection.mockImplementationOnce(() => new Promise((resolve) => {
+      finishFirstSelection = resolve;
+    })).mockResolvedValue(true);
+
+    await render(context([workA, workB]));
+    await press('manga-work-work-a');
+    await act(async () => undefined);
+    expect(updateSelection).toHaveBeenCalledTimes(1);
+
+    await press('manga-work-work-b');
+    await act(async () => undefined);
+    expect(updateSelection).toHaveBeenCalledTimes(1);
+
+    await act(async () => { finishFirstSelection(true); });
+    expect(updateSelection).toHaveBeenCalledTimes(2);
+    expect(updateSelection).toHaveBeenLastCalledWith({
+      workId: workB.id,
+      chapterId: 'chapter-work-b',
+      episodeId: 'episode-work-b',
+      pageId: null,
+      entityId: null
+    });
+  });
+
+  it('先行するdirty確認が取消された場合は最新作品でも同じ確認を自動で繰り返さない', async () => {
+    const workA = { ...work, id: 'work-a', title: '作品A' };
+    const workB = { ...work, id: 'work-b', title: '作品B' };
+    metadata = [workA, workB].map((item) => ({
+      work_id: item.id,
+      mode: 'one_shot' as const,
+      entry_chapter_id: `chapter-${item.id}`,
+      entry_episode_id: `episode-${item.id}`
+    }));
+    getChapters.mockImplementation(async (workId: string) => ({
+      chapters: [{ id: `chapter-${workId}`, work_id: workId }]
+    }));
+    getEpisodes.mockImplementation(async (chapterId: string) => ({
+      episodes: [{ id: chapterId.replace('chapter-', 'episode-'), chapter_id: chapterId }]
+    }));
+    let cancelFirstSelection!: (allowed: boolean) => void;
+    updateSelection.mockImplementationOnce(() => new Promise((resolve) => {
+      cancelFirstSelection = resolve;
+    })).mockResolvedValue(true);
+
+    await render(context([workA, workB]));
+    await press('manga-work-work-a');
+    await act(async () => undefined);
+    await press('manga-work-work-b');
+    await act(async () => undefined);
+    await act(async () => { cancelFirstSelection(false); });
+
+    expect(updateSelection).toHaveBeenCalledTimes(1);
+    expect(root!.root.findAllByProps({ testID: 'manga-resume' })).toHaveLength(0);
+  });
+
+  it('選択成功をcontextで確認したintentは後の外部選択へ再利用しない', async () => {
+    const otherWork = { ...work, id: 'other-work', title: '別の作品' };
+    metadata = [{ work_id: work.id, mode: 'one_shot', entry_chapter_id: 'chapter', entry_episode_id: 'episode' }];
+    getChapters.mockResolvedValue({ chapters: [{ id: 'chapter', work_id: work.id }] });
+    getEpisodes.mockResolvedValue({ episodes: [{ id: 'episode', chapter_id: 'chapter', title: '第1話' }] });
+    await render(context([work, otherWork]));
+    await press('manga-work-work');
+
+    await act(async () => {
+      root!.update(<MangaLibrary context={{
+        ...context([work, otherWork]),
+        chapters: [{ id: 'chapter', work_id: work.id, title: '第1章' }],
+        episodes: [{ id: 'episode', chapter_id: 'chapter', title: '第1話' }],
+        selectedWorkId: work.id,
+        selectedChapterId: 'chapter',
+        selectedEpisodeId: 'episode'
+      }} onCreatedEpisode={onCreatedEpisode} onResume={onResume} resumeStep="story" loadingProgress={false} progressError={null} onRetryProgress={vi.fn()} />);
+    });
+    await act(async () => undefined);
+
+    await act(async () => {
+      root!.update(<MangaLibrary context={{
+        ...context([work, otherWork]),
+        chapters: [{ id: 'other-chapter', work_id: otherWork.id, title: '別の章' }],
+        episodes: [{ id: 'other-episode', chapter_id: 'other-chapter', title: '別の第1話' }],
+        selectedWorkId: otherWork.id,
+        selectedChapterId: 'other-chapter',
+        selectedEpisodeId: 'other-episode'
+      }} onCreatedEpisode={onCreatedEpisode} onResume={onResume} resumeStep="story" loadingProgress={false} progressError={null} onRetryProgress={vi.fn()} />);
+    });
+    const resume = root!.root.findByProps({ testID: 'manga-resume' });
+    expect(resume.props.disabled).toBe(false);
+    expect(resume.parent?.findByType('text').props.children).toContain(otherWork.title);
+  });
+
+  it('組織scopeが変わると以前のpending intentを継続表示へ残さない', async () => {
+    metadata = [{ work_id: work.id, mode: 'one_shot', entry_chapter_id: 'chapter', entry_episode_id: 'episode' }];
+    getChapters.mockImplementation(() => new Promise(() => undefined));
+    await render(context([work]));
+    await press('manga-work-work');
+    expect(root!.root.findByProps({ testID: 'manga-resume' }).props.disabled).toBe(true);
+
+    selection = { ...selection, organizationId: 'other-org' };
+    await act(async () => {
+      root!.update(<MangaLibrary context={context([work])} onCreatedEpisode={onCreatedEpisode} onResume={onResume} resumeStep="story" loadingProgress={false} progressError={null} onRetryProgress={vi.fn()} />);
+    });
+    expect(root!.root.findAllByProps({ testID: 'manga-resume' })).toHaveLength(0);
+  });
+
   it('読み切りでも旧アプリで章が増えた場合はツリーを保持する', async () => {
     metadata = [{ work_id: 'work', mode: 'one_shot', entry_chapter_id: 'chapter', entry_episode_id: 'episode' }];
     getChapters.mockResolvedValue({ chapters: [{ id: 'chapter', work_id: 'work' }, { id: 'chapter-2', work_id: 'work' }] });
@@ -171,7 +373,10 @@ describe('漫画一覧と既存階層の保持', () => {
     const unselected = root!.root.findByProps({ testID: 'manga-work-other' });
     const flatten = (style: unknown): Record<string, unknown> => Object.assign({}, ...(Array.isArray(style) ? style : [style])) as Record<string, unknown>;
     expect(flatten(selected.props.style).backgroundColor).toBe(colors.primary);
-    for (const text of selected.findAllByType('text')) expect(flatten(text.props.style).color).toBe(colors.primaryText);
+    expect(flatten(selected.findAllByType('text')[0].props.style).color).toBe(colors.primaryText);
+    const badge = selected.findAllByType('text')[1];
+    expect(flatten(badge.props.style).backgroundColor).toBe(colors.primaryText);
+    expect(flatten(badge.props.style).color).toBe(colors.primary);
     expect(flatten(unselected.props.style).backgroundColor).toBe(colors.surface);
     expect(flatten(unselected.findAllByType('text')[0].props.style).color).toBe(colors.inkStrong);
   });

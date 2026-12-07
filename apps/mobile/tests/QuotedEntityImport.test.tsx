@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => {
   class PreparationError extends Error { public constructor(public readonly code: string) { super(code); } }
   return {
   api: { createEntityReferenceUpload: vi.fn(), createGenerationQuote: vi.fn(), acceptGenerationQuote: vi.fn(), getGenerationQuote: vi.fn(), importEntityImage: vi.fn() },
-  PreparationError, session: { capabilities: { generation_quotes: true } }, pick: vi.fn(), createFile: vi.fn(), detectMimeType: vi.fn(), prepare: vi.fn(), confirm: vi.fn(), upload: vi.fn(), cancel: vi.fn(), release: vi.fn(), trackJob: vi.fn(), apply: vi.fn(), busy: vi.fn(), job: null as Record<string, unknown> | null
+  PreparationError, session: { capabilities: { generation_quotes: true } }, pick: vi.fn(), createFile: vi.fn(), detectMimeType: vi.fn(), prepare: vi.fn(), confirm: vi.fn(), upload: vi.fn(), cancel: vi.fn(), release: vi.fn(), trackJob: vi.fn(), apply: vi.fn(), refreshConfirmation: vi.fn(), busy: vi.fn(), job: null as Record<string, unknown> | null
 };
 });
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -29,7 +29,7 @@ const quote = { quote_id: 'quote', quote_token: 'opaque', operation: 'entity_imp
 const receipt = { quote_id: 'quote', job_id: 'analysis-job', accepted_at: '2026-10-01T00:00:00Z', amount_credits: 4 };
 const result = { suggested_fields: { hair_color: 'black' }, prompt_supplement: 'analyzed', tmp_image_token: 'candidate' };
 let renderer: ReactTestRenderer;
-const props = { entityId: 'entity', entityType: 'character' as const, entityName: 'Akira', workId: 'work', draftRevision: 'draft-1', onApply: mocks.apply, onBusyChange: mocks.busy };
+const props = { entityId: 'entity', entityType: 'character' as const, entityName: 'Akira', workId: 'work', draftRevision: 'draft-1', onApply: mocks.apply, onRefreshConfirmation: mocks.refreshConfirmation, onBusyChange: mocks.busy };
 async function render(changes = {}): Promise<void> { await act(async () => { renderer = create(<QuotedEntityImport {...props} {...changes} />); }); }
 async function press(id: string): Promise<void> { await act(async () => { renderer.root.findByProps({ testID: id }).props.onPress(); }); }
 async function confirm(): Promise<void> { await act(async () => { mocks.confirm.mock.calls.at(-1)?.[0].onConfirm(); }); }
@@ -44,6 +44,7 @@ beforeEach(() => {
   mocks.upload.mockResolvedValue({ status: 200, body: '', headers: {} });
   mocks.api.createGenerationQuote.mockResolvedValue(quote); mocks.api.acceptGenerationQuote.mockResolvedValue(receipt);
   mocks.api.getGenerationQuote.mockResolvedValue({ ...receipt, job_id: null, accepted_at: null }); mocks.trackJob.mockResolvedValue(undefined);
+  mocks.apply.mockResolvedValue('confirmed'); mocks.refreshConfirmation.mockResolvedValue(undefined);
 });
 describe('quoted import analysis', () => {
   it('保存直後の再開要求はpickerを一度だけ開始して要求を消費する', async () => {
@@ -82,15 +83,40 @@ describe('quoted import analysis', () => {
     expect(mocks.api.acceptGenerationQuote).toHaveBeenCalledOnce(); expect(mocks.trackJob).toHaveBeenCalledWith('analysis-job');
     expect(mocks.apply).not.toHaveBeenCalled(); act(() => renderer.unmount());
   });
-  it('never overwrites edits made during analysis and validates the draft again after apply confirmation', async () => {
+  // Successful import analysis is applied once without a second manual confirmation.
+  it('完了した同一scopeのimport結果を一度だけ自動適用し、処理自身のrevision更新後も完了扱いにする', async () => {
     await render(); await upload(); await act(async () => { renderer.root.findByType('quote').props.onAccept(); });
     mocks.job = { id: 'analysis-job', job_type: 'entity_import_analysis', status: 'completed', params: { entity_id: 'entity', entity_type: 'character' }, result };
+    mocks.apply.mockImplementationOnce(async () => {
+      renderer.update(<QuotedEntityImport {...props} draftRevision="draft-2" />);
+      return 'confirmed';
+    });
+    await act(async () => { renderer.update(<QuotedEntityImport {...props} />); });
+    await vi.waitFor(() => expect(mocks.apply).toHaveBeenCalledWith(result, 'draft-1', 'apply-details'));
+    expect(renderer.root.findAllByProps({ testID: 'quoted-import-apply' })).toHaveLength(0);
+    expect(mocks.apply).toHaveBeenCalledOnce();
+    act(() => renderer.unmount());
+  });
+  it('解析中に入力が変わった結果は自動適用せず、明示操作で画像だけを確定する', async () => {
+    await render(); await upload(); await act(async () => { renderer.root.findByType('quote').props.onAccept(); });
     await act(async () => { renderer.update(<QuotedEntityImport {...props} draftRevision="draft-2" />); });
-    expect(mocks.apply).not.toHaveBeenCalled(); await press('quoted-import-apply');
-    expect(mocks.confirm.mock.calls.at(-1)?.[0].message).toContain('draft changed');
-    await act(async () => { renderer.update(<QuotedEntityImport {...props} draftRevision="draft-3" />); });
-    await confirm(); expect(mocks.apply).not.toHaveBeenCalled();
-    await press('quoted-import-apply'); await confirm(); expect(mocks.apply).toHaveBeenCalledWith(result, 'draft-3');
+    mocks.job = { id: 'analysis-job', job_type: 'entity_import_analysis', status: 'completed', params: { entity_id: 'entity', entity_type: 'character' }, result };
+    await act(async () => { renderer.update(<QuotedEntityImport {...props} draftRevision="draft-2" />); });
+    expect(mocks.apply).not.toHaveBeenCalled();
+    await press('quoted-import-confirm-stale');
+    expect(mocks.apply).toHaveBeenCalledWith(result, 'draft-2', 'confirm-only');
+    expect(mocks.apply).toHaveBeenCalledOnce();
+    act(() => renderer.unmount());
+  });
+  it('確定呼出しの結果が不明なら同じjobを再送せず確定状態だけを読み直す', async () => {
+    mocks.apply.mockResolvedValueOnce('confirmation-unknown');
+    await render(); await upload(); await act(async () => { renderer.root.findByType('quote').props.onAccept(); });
+    mocks.job = { id: 'analysis-job', job_type: 'entity_import_analysis', status: 'completed', params: { entity_id: 'entity', entity_type: 'character' }, result };
+    await act(async () => { renderer.update(<QuotedEntityImport {...props} />); });
+    await vi.waitFor(() => expect(renderer.root.findByProps({ testID: 'quoted-import-refresh-confirmation' })).toBeDefined());
+    await press('quoted-import-refresh-confirmation');
+    expect(mocks.refreshConfirmation).toHaveBeenCalledOnce();
+    expect(mocks.apply).toHaveBeenCalledOnce();
     act(() => renderer.unmount());
   });
   it.each(['image/png', 'image/jpeg', 'image/webp'] as const)('metadataなしでも検証済み%sのfile signatureなら見積へ進む', async (mimeType) => {

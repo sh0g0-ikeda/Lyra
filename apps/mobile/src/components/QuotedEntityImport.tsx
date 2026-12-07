@@ -1,5 +1,5 @@
 import { refreshMessage } from '@/lib/i18nRefreshMessages';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Text, View } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -21,7 +21,9 @@ import { EntityReferenceImagePreparationError, prepareEntityReferenceImage } fro
 import { jobQueryKey } from '@/lib/queryKeys';
 import { useAppState } from '@/state/appState';
 export type ImportedEntityDetails = Awaited<ReturnType<LyraMobileApiClient['importEntityImage']>>;
-interface Props { entityId: string | null; entityType: EntityType; entityName: string; workId: string | null; draftRevision: string; parentBusy?: boolean; autoStart?: boolean; onAutoStartConsumed?: () => void; onRequireSavedEntity?: () => Promise<void>; onApply: (result: ImportedEntityDetails, expectedRevision: string) => void; onBusyChange: (busy: boolean) => void; }
+export type ImportedEntityApplyMode = 'apply-details' | 'confirm-only';
+export type ImportedEntityApplyOutcome = 'confirmed' | 'confirmation-unknown';
+interface Props { entityId: string | null; entityType: EntityType; entityName: string; workId: string | null; draftRevision: string; parentBusy?: boolean; autoStart?: boolean; onAutoStartConsumed?: () => void; onRequireSavedEntity?: () => Promise<void>; onApply: (result: ImportedEntityDetails, expectedRevision: string, mode: ImportedEntityApplyMode) => ImportedEntityApplyOutcome | Promise<ImportedEntityApplyOutcome>; onRefreshConfirmation: () => void | Promise<void>; onBusyChange: (busy: boolean) => void; }
 interface Upload { source: BinaryUploadSource; mimeType: import('@/domain/payloads').EntityReferenceUploadMimeType; sizeBytes: number; token: string | null; scope: string; revision: string; dispose: () => void; }
 type LocalImageInputErrorCode = 'PICKER_FAILED' | 'MIME_UNSUPPORTED' | 'FILE_UNREADABLE' | 'FILE_TOO_LARGE' | 'CONVERSION_FAILED';
 class LocalImageInputError extends Error {
@@ -39,6 +41,7 @@ export function QuotedEntityImport(props: Props): React.JSX.Element {
   const enabled = session?.capabilities?.generation_quotes === true && hasCapability('generate') && props.workId !== null;
   const copy = assetQuoteMessages(language);
   const queryClient = useQueryClient();
+  const onApply = props.onApply;
   const [upload, setUpload] = useState<Upload | null>(null);
   const [uploadScope, setUploadScope] = useState(scope);
   if (uploadScope !== scope) {
@@ -51,12 +54,15 @@ export function QuotedEntityImport(props: Props): React.JSX.Element {
   const [error, setError] = useState<unknown>(null);
   const [job, setJob] = useState<{ id: string; scope: string; revision: string } | null>(null);
   const [appliedJobId, setAppliedJobId] = useState<string | null>(null);
+  const [applyFailure, setApplyFailure] = useState<'safe-error' | 'confirmation-unknown' | null>(null);
+  const [applying, setApplying] = useState(false);
   const abort = useRef<AbortController | null>(null); const cachedDisposer = useRef<(() => void) | null>(null);
   const lock = useRef(false); const entityPreparation = useRef<Promise<void> | null>(null); const alive = useRef(true);
   const autoStartKey = props.autoStart === true ? `${scope}:${props.draftRevision}` : null;
   const onAutoStartConsumed = props.onAutoStartConsumed;
   const consumedAutoStartKey = useRef<string | null>(null);
   const startUploadRef = useRef<(retry: boolean) => Promise<void>>(async () => undefined);
+  const autoApplyAttemptedJob = useRef<string | null>(null);
   const current = useRef({ scope, revision: props.draftRevision, enabled });
   useLayoutEffect(() => { current.current = { scope, revision: props.draftRevision, enabled }; }, [scope, props.draftRevision, enabled]);
   const disposeCached = (): void => { cachedDisposer.current?.(); cachedDisposer.current = null; };
@@ -66,7 +72,7 @@ export function QuotedEntityImport(props: Props): React.JSX.Element {
     api, contextKey: scope, organizationId, enabled,
     onAccepted: async (receipt, target, originKey) => {
       if (receipt.job_id === null || !alive.current || current.current.scope !== originKey) return;
-      disposeCached(); setJob({ id: receipt.job_id, scope: originKey, revision: target.revision }); setUpload(null); setAppliedJobId(null);
+      disposeCached(); setJob({ id: receipt.job_id, scope: originKey, revision: target.revision }); setUpload(null); setAppliedJobId(null); setApplyFailure(null);
       await trackJob(receipt.job_id).catch(() => undefined);
       await queryClient.invalidateQueries({ queryKey: ['session', sessionKey] });
     }
@@ -158,12 +164,35 @@ export function QuotedEntityImport(props: Props): React.JSX.Element {
     }
   };
   const requestUpload = (): void => confirmAction({ language, title: copy.reviewImport, message: appendAiProviderDisclosure(copy.imageType, language, 'image'), confirmLabel: copy.reviewImport, onConfirm: () => { void beginUpload(); } });
-  const apply = (): void => {
+  const applyLock = useRef(false);
+  const apply = useCallback(async (mode: ImportedEntityApplyMode): Promise<void> => {
     if (result === null || jobId === null || job?.scope !== scope) return;
     const revision = current.current.revision; const id = jobId;
-    confirmAction({ language, title: copy.applyTitle, message: `${job.revision === revision ? '' : `${copy.changedDraft}\n\n`}${copy.applyBody}`, confirmLabel: copy.applyConfirm,
-      onConfirm: () => { if (!alive.current || current.current.scope !== scope || current.current.revision !== revision) return; props.onApply(result, revision); setAppliedJobId(id); } });
+    if ((mode === 'apply-details' && job.revision !== revision) || applyLock.current) return;
+    applyLock.current = true; setApplying(true); setApplyFailure(null);
+    try {
+      const outcome = await onApply(result, revision, mode);
+      if (!alive.current || current.current.scope !== scope) return;
+      if (outcome === 'confirmed') setAppliedJobId(id);
+      else setApplyFailure('confirmation-unknown');
+    } catch {
+      if (alive.current && current.current.scope === scope) setApplyFailure('safe-error');
+    } finally {
+      applyLock.current = false; if (alive.current) setApplying(false);
+    }
+  }, [job, jobId, onApply, result, scope]);
+  useEffect(() => {
+    if (result === null || jobId === null || appliedJobId === jobId || autoApplyAttemptedJob.current === jobId || job?.scope !== scope || job.revision !== current.current.revision) return;
+    autoApplyAttemptedJob.current = jobId;
+    void apply('apply-details');
+  }, [appliedJobId, apply, job, jobId, result, scope]);
+  const refreshConfirmation = async (): Promise<void> => {
+    if (applying) return;
+    setApplying(true);
+    try { await props.onRefreshConfirmation(); }
+    finally { if (alive.current) setApplying(false); }
   };
+  const revisionChanged = job?.scope === scope && job.revision !== props.draftRevision;
   return <View>
     <PrimaryButton label={refreshMessage(language, 'uploadCharacter')} disabled={!enabled || props.parentBusy || busy || quote.state.phase === 'quoting'} loading={uploading} onPress={requestUpload} variant="secondary" testID="quoted-import-upload" />
     <EntityReferenceUploadStatus language={language} isPending={uploading} error={error instanceof DirectEntityUploadError ? error : null} onCancel={() => abort.current?.abort()} onRetry={() => { void startUpload(true); }} progress={progress} stage={stage} />
@@ -172,7 +201,11 @@ export function QuotedEntityImport(props: Props): React.JSX.Element {
     {localImageMessage !== null ? <Notice message={localImageMessage} tone="warning" /> : error !== null && !(error instanceof DirectEntityUploadError) || jobQuery.error !== null || (importJob?.status === 'completed' && !parsedResult.success) ? <Notice message={copy.importError} tone="warning" /> : null}
     {activeJob ? <Text style={textStyles.caption}>{copy.importPending}</Text> : null}
     <JobStatusCard api={api} sessionKey={sessionKey} organizationId={organizationId} language={language} jobId={jobId} job={importJob ?? undefined} onCompleted={() => { void jobQuery.refetch(); }} />
-    {result === null || appliedJobId === jobId ? null : <><Notice message={copy.importReady} tone="info" /><PrimaryButton label={copy.apply} onPress={apply} testID="quoted-import-apply" variant="secondary" /></>}
+    {result === null || appliedJobId === jobId ? null
+      : applyFailure === 'confirmation-unknown' ? <><Notice message={copy.importConfirmationUnknown} tone="warning" /><PrimaryButton label={copy.importRefreshConfirmation} loading={applying} onPress={() => { void refreshConfirmation(); }} testID="quoted-import-refresh-confirmation" variant="secondary" /></>
+      : applyFailure === 'safe-error' ? <><Notice message={copy.importError} tone="warning" /><PrimaryButton label={copy.importConfirmRetry} loading={applying} onPress={() => { void apply(revisionChanged ? 'confirm-only' : 'apply-details'); }} testID="quoted-import-retry-confirm" variant="secondary" /></>
+      : revisionChanged ? <><Notice message={copy.importChangedConfirm} tone="info" /><PrimaryButton label={copy.importConfirmOnly} loading={applying} onPress={() => { void apply('confirm-only'); }} testID="quoted-import-confirm-stale" variant="secondary" /></>
+      : <Notice message={copy.importReady} tone="info" />}
     <AssetGenerationQuoteDialog state={quote.state} language={language} canAccept={quote.controller.canAccept()} onAccept={() => { void quote.controller.accept(); }} onClose={() => quote.controller.close()} onReconcile={() => { void quote.controller.reconcile(); }} onRequote={() => { if (upload !== null) void openQuote(upload); }} />
   </View>;
 }

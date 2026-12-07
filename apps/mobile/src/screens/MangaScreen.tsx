@@ -5,6 +5,7 @@ import { BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { MangaLibrary } from '@/components/MangaLibrary';
+import { SpaceBackground } from '@/components/SpaceBackground';
 import { EmbeddedScreenProvider } from '@/components/Screen';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { useWorkspaceContextSelection } from '@/components/WorkspaceContextPicker';
@@ -160,6 +161,7 @@ export function MangaScreen(): React.JSX.Element {
   return (
     <MangaWorkflowContext.Provider value={{ requestStateCandidate, registerPageBackHandler, activeStep: focused ? step : null }}>
     <View style={[styles.root, step === null ? null : { paddingLeft: left, paddingRight: right }]} testID="manga-workflow">
+      {step === null ? null : <SpaceBackground />}
       {step === null ? (
         <MangaLibrary
           context={context}

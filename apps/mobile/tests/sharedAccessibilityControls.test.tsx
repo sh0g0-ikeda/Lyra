@@ -107,7 +107,7 @@ describe('shared mobile accessibility controls', () => {
     act(() => {
       input.props.onFocus();
     });
-    expect(renderer!.root.findByType('text-input').props.style[1].borderColor).toBe('#E5C76B');
+    expect(renderer!.root.findByType('text-input').props.style[1].borderColor).toBe('#E6C27C');
   });
 
   it('gives a collapsible section a 44pt labeled expanded-state target', () => {

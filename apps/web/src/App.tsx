@@ -13,6 +13,7 @@ import {
   saveSubmittedStoryBeforeEstimate,
 } from './domain/mobileWebRefresh';
 import scenariiIcon from './assets/scenarii-icon.png';
+import orihimeLogo from './assets/orihime-logo.png';
 import { GoogleSignInButton } from './components/GoogleAuthControls';
 import { GenerationBatchControls } from './components/GenerationBatchControls';
 import { canReadWebImage, imageDeliveryNotice, mergeImageDeliveryMetadata, type ImageDeliveryMetadata } from './domain/imageDelivery';
@@ -1949,7 +1950,7 @@ export default function App() {
 function SplashOverlay(props: { exiting: boolean }) {
   return (
     <div className={`splash-overlay${props.exiting ? ' exiting' : ''}`} aria-hidden="true">
-      <img className="splash-logo" src="/start_lyra.jpg" alt="" />
+      <img className="splash-logo" src={orihimeLogo} alt="" />
     </div>
   );
 }
@@ -2468,7 +2469,17 @@ function StudioShell(props: {
   }, [panelDraftKey, panelDraft, selectedPanelId]);
   const isFramesDraftDirty = useCallback((): boolean => savedFramesDraftRef.current?.key === framesDraftKey && !sameStoryDraft(frameDrafts, savedFramesDraftRef.current.draft), [framesDraftKey, frameDrafts]);
   const [importingImage, setImportingImage] = useState(false);
-  type DraftImportedReference = {scope: string; workId: string; entityType: EntityDraft['entity_type']; candidateToken: string; entityId: string | null};
+  type DraftImportedReference = {
+    scope: string;
+    workId: string;
+    entityType: EntityDraft['entity_type'];
+    candidateToken: string;
+    entityId: string | null;
+    promptSupplement: string;
+    requiresBinding: boolean;
+    createAttempted: boolean;
+    confirmationAttempted: boolean;
+  };
   const [draftImportedReference, setDraftImportedReference] = useState<DraftImportedReference | null>(null);
   const draftImportedReferenceRef = useRef<DraftImportedReference | null>(null);
   const storeDraftImportedReference = (candidate: DraftImportedReference | null): void => {
@@ -3929,17 +3940,107 @@ function StudioShell(props: {
     setUploadedReferenceSourceByEntityId((current) => ({...current, [entityId]: token}));
   };
 
-  const attachDraftReferenceCandidate = async (candidate: DraftImportedReference): Promise<void> => {
+  const clearUploadedReferenceCandidate = (entityId: string): void => {
+    setUploadedReferenceCandidatesByEntityId((current) => {
+      if (current[entityId] === undefined) return current;
+      const next = { ...current };
+      delete next[entityId];
+      return next;
+    });
+    setUploadedReferenceSourceByEntityId((current) => {
+      if (current[entityId] === undefined) return current;
+      const next = { ...current };
+      delete next[entityId];
+      return next;
+    });
+    setReferenceSelection([]);
+    setReferencePrimaryKey('');
+  };
+
+  const confirmImportedReferenceCandidate = async (candidate: DraftImportedReference): Promise<void> => {
     const context = currentEntityDraftContextRef.current;
     if (candidate.entityId === null || context.scope !== candidate.scope || context.workId !== candidate.workId ||
       context.id !== candidate.entityId || context.draft.entity_type !== candidate.entityType) {
       throw new Error(pickUiText(uiLanguage, 'The imported image belongs to a different character draft. Reset or import again.', '取り込んだ画像とキャラクターの種類が一致しません。リセットするか画像を取り込み直してください。'));
     }
-    const bound = await api.bindEntityReferenceCandidate(candidate.entityId, candidate.candidateToken, activeOrganizationId);
+    if (candidate.confirmationAttempted) {
+      throw new Error(pickUiText(uiLanguage,
+        'The confirmation result is unknown. Refresh the saved reference status instead of submitting the image again.',
+        '画像の確定結果が不明です。画像を再送せず、保存済みの確定状態を読み直してください。'));
+    }
+    let confirmable = candidate;
+    if (candidate.requiresBinding) {
+      const bound = await api.bindEntityReferenceCandidate(candidate.entityId, candidate.candidateToken, activeOrganizationId);
+      confirmable = { ...candidate, candidateToken: bound.candidate_token, requiresBinding: false };
+      storeDraftImportedReference(confirmable);
+      const current = currentEntityDraftContextRef.current;
+      if (current.scope !== candidate.scope || current.workId !== candidate.workId || current.id !== candidate.entityId ||
+        current.draft.entity_type !== candidate.entityType) {
+        throw new Error(pickUiText(uiLanguage,
+          'The character changed after the image was attached. Return to that character and retry confirmation; image analysis and attachment will not be repeated.',
+          '画像を引き継いだ後に編集対象が変わりました。そのキャラクターに戻って確定を再試行してください。画像解析と引継ぎは繰り返しません。'));
+      }
+    }
+    rememberBoundReferenceCandidate(candidate.entityId, confirmable.candidateToken);
+    confirmable = { ...confirmable, confirmationAttempted: true };
+    storeDraftImportedReference(confirmable);
+    await api.confirmEntityReference(candidate.entityId, {
+      selected_candidate_tokens: [confirmable.candidateToken],
+      primary_candidate_token: confirmable.candidateToken,
+      prompt_supplement: confirmable.promptSupplement,
+    }, activeOrganizationId);
+    if (draftImportedReferenceRef.current?.candidateToken === confirmable.candidateToken) storeDraftImportedReference(null);
+    clearUploadedReferenceCandidate(candidate.entityId);
+    await Promise.all([
+      invalidateScopedQuery(['entity-reference-set', candidate.entityId]),
+      invalidateScopedQuery(['page-generation-readiness']),
+    ]);
+  };
+
+  const createAndConfirmImportedReference = async (candidate: DraftImportedReference): Promise<void> => {
+    if (candidate.entityId !== null) {
+      await confirmImportedReferenceCandidate(candidate);
+      return;
+    }
+    const context = currentEntityDraftContextRef.current;
+    if (context.scope !== candidate.scope || context.workId !== candidate.workId || context.mode !== 'create' ||
+      context.id.length > 0 || context.draft.entity_type !== candidate.entityType) {
+      throw new Error(pickUiText(uiLanguage, 'Return to the imported character draft before confirming this image.', '取り込んだキャラクターの下書きに戻ってから、この画像を確定してください。'));
+    }
+    if (candidate.createAttempted) {
+      throw new Error(pickUiText(uiLanguage,
+        'The character creation result could not be confirmed. Reload the character list before trying again; the paid image analysis will not be repeated.',
+        'キャラクター作成の結果を確認できませんでした。重複作成を防ぐため、キャラ一覧を再読み込みしてから再試行してください。有料の画像解析は繰り返しません。'));
+    }
+    const preparedDraft = {
+      ...context.draft,
+      name: context.draft.name.trim().length > 0
+        ? context.draft.name
+        : pickUiText(uiLanguage, 'Imported character', '取り込んだキャラクター'),
+    };
+    const submitted = { ...structuredClone(context), draft: preparedDraft };
+    currentEntityDraftContextRef.current = submitted;
+    setEntityDraft(preparedDraft);
+    const attempted = { ...candidate, createAttempted: true };
+    storeDraftImportedReference(attempted);
+    const createdEntity = await api.createEntity(candidate.workId, toEntityPayload(preparedDraft), activeOrganizationId);
+    cacheEntityRecord(createdEntity);
     const current = currentEntityDraftContextRef.current;
-    if (current.scope !== candidate.scope || current.workId !== candidate.workId || current.id !== candidate.entityId) return;
-    rememberBoundReferenceCandidate(candidate.entityId, bound.candidate_token);
-    if (draftImportedReferenceRef.current?.candidateToken === candidate.candidateToken) storeDraftImportedReference(null);
+    const targetUnchanged = current.scope === submitted.scope && current.workId === submitted.workId && current.mode === 'create' &&
+      current.id === submitted.id && current.draft.entity_type === candidate.entityType;
+    const attached = { ...attempted, entityId: createdEntity.id, requiresBinding: true };
+    storeDraftImportedReference(attached);
+    if (!targetUnchanged) {
+      throw new Error(pickUiText(uiLanguage,
+        'The character draft changed after creation. Return to the created character and retry image confirmation; the character and paid analysis will not be created again.',
+        'キャラクター作成後に編集中の下書きが変わりました。作成されたキャラクターに戻って画像の確定を再試行してください。キャラクター作成と有料解析は繰り返しません。'));
+    }
+    acceptSavedEntity(createdEntity, submitted);
+    setEntityEditorMode('edit');
+    setSelectedEntityId(createdEntity.id);
+    currentEntityDraftContextRef.current = { ...current, mode: 'edit', id: createdEntity.id };
+    await invalidateScopedQuery(['entities', candidate.workId]);
+    await confirmImportedReferenceCandidate(attached);
   };
 
   const importEntityReferenceImage = async (event: ChangeEvent<HTMLInputElement>): Promise<void> => {
@@ -3963,16 +4064,30 @@ function StudioShell(props: {
       if (current.scope !== submitted.scope || current.workId !== submitted.workId || current.mode !== submitted.mode || current.id !== submitted.id) {
         setNotice({type: 'info', message: pickUiText(uiLanguage, 'The character draft changed before image analysis finished.', '画像解析が終わる前に編集対象が変わりました。')}); return;
       }
-      if (entityId === null) storeDraftImportedReference({scope: submitted.scope, workId: submitted.workId, entityType: submitted.draft.entity_type, candidateToken: result.tmp_image_token, entityId: null});
-      else rememberBoundReferenceCandidate(entityId, result.tmp_image_token);
+      const importedReference: DraftImportedReference = {
+        scope: submitted.scope,
+        workId: submitted.workId,
+        entityType: submitted.draft.entity_type,
+        candidateToken: result.tmp_image_token,
+        entityId,
+        promptSupplement: result.prompt_supplement,
+        requiresBinding: entityId === null,
+        createAttempted: false,
+        confirmationAttempted: false,
+      };
+      storeDraftImportedReference(importedReference);
       if (current.draft.entity_type !== submitted.draft.entity_type) {
         setNotice({type: 'info', message: pickUiText(uiLanguage, 'The imported image is kept for the original character type. Switch back to use it, or reset to discard it.', '取り込んだ画像は元のキャラクターの種類に合わせて保持しています。元の種類に戻せば利用できます。破棄する場合はリセットしてください。')}); return;
       }
-      setEntityDraft((draft) => ({...draft,
-        structured_fields: draft.structured_fields === submitted.draft.structured_fields ? JSON.stringify(result.suggested_fields, null, 2) : draft.structured_fields,
-        prompt_supplement: draft.prompt_supplement === submitted.draft.prompt_supplement ? result.prompt_supplement : draft.prompt_supplement,
-      }));
-      setNotice({type: 'success', message: translateUiString(uiLanguage, 'Image analyzed. Generate preview next.')});
+      const updatedDraft = {
+        ...current.draft,
+        structured_fields: current.draft.structured_fields === submitted.draft.structured_fields ? JSON.stringify(result.suggested_fields, null, 2) : current.draft.structured_fields,
+        prompt_supplement: current.draft.prompt_supplement === submitted.draft.prompt_supplement ? result.prompt_supplement : current.draft.prompt_supplement,
+      };
+      currentEntityDraftContextRef.current = { ...current, draft: updatedDraft };
+      setEntityDraft(updatedDraft);
+      await createAndConfirmImportedReference(importedReference);
+      setNotice({type: 'success', message: pickUiText(uiLanguage, 'Image imported and confirmed as the character reference.', '画像を取り込み、このキャラクターのレファレンスとして確定しました。')});
     } catch (error: unknown) {
       setNotice({type: 'error', message: toMessage(error, uiLanguage)});
     } finally {
@@ -5930,7 +6045,7 @@ function StudioShell(props: {
   const workspaceSidebar = (
       <aside className="sidebar">
         <div className="brand">
-          <img className="brand-mark" src="/logo.png" alt="Lyra" />
+          <img className="brand-mark" src={orihimeLogo} alt="Lyra" />
           <div>
             <div className="brand-title">Lyra</div>
             <div className="brand-subtitle">{translateUiString(uiLanguage, 'production console')}</div>
@@ -6464,7 +6579,7 @@ function StudioShell(props: {
                     actions={
                       <div className="toolbar">
                         <button
-                          className="primary-button episode-save-desktop save-highlight-button"
+                          className="primary-button episode-save-desktop save-highlight-button align-right-action"
                           disabled={busyAction === 'Save episode'}
                           onClick={saveSelectedEpisode}
                           type="button"
@@ -6527,7 +6642,7 @@ function StudioShell(props: {
                     ) : null}
                     <div className="episode-save-mobile">
                       <button
-                        className="primary-button save-highlight-button"
+                        className="primary-button save-highlight-button align-right-action"
                         disabled={busyAction === 'Save episode'}
                         onClick={saveSelectedEpisode}
                         type="button"
@@ -6811,7 +6926,7 @@ function StudioShell(props: {
                     collapsible
                     actions={
                       <button
-                        className="secondary-button desktop-character-list-new-action"
+                        className="secondary-button desktop-character-list-new-action align-right-action"
                         onClick={beginNewEntityDraft}
                         type="button"
                       >
@@ -6977,7 +7092,7 @@ function StudioShell(props: {
                     actions={
                       <div className="toolbar character-editor-actions">
                         <button
-                          className="secondary-button mobile-character-editor-new-action"
+                          className="secondary-button mobile-character-editor-new-action align-right-action"
                           onClick={beginNewEntityDraft}
                           type="button"
                         >
@@ -7106,7 +7221,7 @@ function StudioShell(props: {
                     <div className="toolbar character-save-actions">
                       {entityEditorMode === 'create' || (selectedEntityId.length === 0 && entities.length === 0) ? (
                         <button
-                          className="secondary-button"
+                          className="secondary-button align-right-action"
                           disabled={busyAction !== null || importingImage}
                           onClick={() =>
                             void runEntityAction('Create entity', async () => {
@@ -7114,6 +7229,10 @@ function StudioShell(props: {
                               const imported = draftImportedReferenceRef.current;
                               if (imported !== null && (imported.scope !== submitted.scope || imported.workId !== submitted.workId || imported.entityType !== submitted.draft.entity_type)) {
                                 throw new Error(pickUiText(uiLanguage, 'Reset or import an image matching this character type before creating.', 'キャラクターの種類に合う画像を取り込み直すか、リセットしてから作成してください。'));
+                              }
+                              if (imported !== null) {
+                                await createAndConfirmImportedReference(imported);
+                                return pickUiText(uiLanguage, 'Image imported and confirmed as the character reference.', '画像を取り込み、このキャラクターのレファレンスとして確定しました。');
                               }
                               const createdEntity = await api.createEntity(
                                 selectedWork.id,
@@ -7128,14 +7247,7 @@ function StudioShell(props: {
                                 setSelectedEntityId(createdEntity.id);
                               }
                               cacheEntityRecord(createdEntity);
-                              if (targetUnchanged && imported !== null) {
-                                const candidate = {...imported, entityId: createdEntity.id};
-                                storeDraftImportedReference(candidate);
-                                await invalidateScopedQuery(['entities', selectedWork.id]);
-                                await attachDraftReferenceCandidate(candidate);
-                              } else {
-                                await invalidateScopedQuery(['entities', selectedWork.id]);
-                              }
+                              await invalidateScopedQuery(['entities', selectedWork.id]);
                             })
                           }
                           type="button"
@@ -7146,7 +7258,7 @@ function StudioShell(props: {
                       ) : null}
                       {entityEditorMode === 'edit' && selectedEntity !== null ? (
                         <button
-                          className="secondary-button"
+                          className="secondary-button align-right-action"
                           disabled={busyAction !== null || importingImage}
                           onClick={() =>
                             void runEntityAction('Save entity', async () => {
@@ -7170,11 +7282,10 @@ function StudioShell(props: {
                     </div>
                   </PanelSection>
 
-                  <PanelSection title={pickUiText(uiLanguage, 'Check the character appearance', 'キャラクターの姿を確かめる')} collapsible>
-                    <div className="toolbar">
+                  <>
                         <button
-                          className="secondary-button"
-                          disabled={selectedEntity === null || entityReferenceGenerationBlocked || draftImportedReference?.entityId === selectedEntity?.id}
+                          className="primary-button standalone-character-appearance-action"
+                          disabled={selectedEntity === null || entityReferenceGenerationBlocked || draftImportedReference !== null}
                           onClick={() =>
                             void runEntityAction('Generate reference', async () => {
                               if (selectedEntity === null) return;
@@ -7210,14 +7321,29 @@ function StudioShell(props: {
                           type="button"
                         >
                           <Sparkles size={16} />
-                          {pickUiText(uiLanguage, 'Generate character image', 'キャラクター画像を生成')}
+                          {pickUiText(uiLanguage, 'Check the character appearance', 'キャラクターの姿を確かめる')}
                         </button>
-                    </div>
-                    {selectedEntity === null ? <p className="muted">{pickUiText(uiLanguage, 'Create the character first to generate and confirm a preview.', '先にキャラを作成すると、プレビュー生成と確定を使えます。')}</p> : null}
-                    {draftImportedReference?.entityId === selectedEntity?.id && draftImportedReference !== null ? (
+                    {draftImportedReference !== null && draftImportedReference.scope === (activeOrganizationId ?? 'personal') &&
+                    draftImportedReference.workId === selectedWorkId ? (
                       <button className="secondary-button" disabled={busyAction !== null || importingImage} type="button"
-                        onClick={() => void runEntityAction('Attach imported image', async () => {await attachDraftReferenceCandidate(draftImportedReference);})}>
-                        {pickUiText(uiLanguage, 'Retry attaching imported image', '取り込んだ画像の引継ぎを再試行')}
+                        onClick={() => void runEntityAction(draftImportedReference.confirmationAttempted ? 'Refresh confirmation status' : 'Confirm imported image', async () => {
+                          if (draftImportedReference.confirmationAttempted) {
+                            if (draftImportedReference.entityId !== null) {
+                              await Promise.all([
+                                invalidateScopedQuery(['entity-reference-set', draftImportedReference.entityId]),
+                                invalidateScopedQuery(['entities', draftImportedReference.workId]),
+                              ]);
+                            }
+                            return pickUiText(uiLanguage,
+                              'The saved confirmation status was refreshed. Review the current character image before taking another action.',
+                              '保存済みの確定状態を読み直しました。次の操作の前に、現在のキャラクター画像を確認してください。');
+                          }
+                          await createAndConfirmImportedReference(draftImportedReference);
+                          return pickUiText(uiLanguage, 'Image imported and confirmed as the character reference.', '画像を取り込み、このキャラクターのレファレンスとして確定しました。');
+                        })}>
+                        {draftImportedReference.confirmationAttempted
+                          ? pickUiText(uiLanguage, 'Refresh confirmation status', '確定状態を読み直す')
+                          : pickUiText(uiLanguage, 'Retry confirming imported image', '取り込んだ画像の確定を再試行')}
                       </button>
                     ) : null}
                     <GenerationReadinessNotice
@@ -7240,15 +7366,14 @@ function StudioShell(props: {
                         showProgress
                       />
                     ) : null}
-                    <div className="reference-management-grid preview-confirm-grid">
-                      <div className="stack">
+                    {referenceCandidates.length > 0 || (entityReferenceSetQuery.data?.reference_images?.length ?? 0) > 0 ? <div className="reference-management-grid preview-confirm-grid">
+                      {referenceCandidates.length > 0 ? <div className="stack">
                         <div className="section-header">
                           <div>
                             <h3>{pickUiText(uiLanguage, 'Generated character image', '生成したキャラクター画像')}</h3>
                             <div className="muted small">{pickUiText(uiLanguage, 'A newly generated image is confirmed automatically.', '新しく生成した画像は自動で確定されます。')}</div>
                           </div>
                         </div>
-                        {referenceCandidates.length > 0 ? (
                           <div className="reference-grid reference-grid-portrait">
                             {referenceCandidates.map((candidate) => (
                               <div key={candidate.candidate_token} className={`reference-card reference-card-portrait ${referenceSelection.includes(candidate.candidate_token) ? 'active' : ''}`}>
@@ -7305,20 +7430,16 @@ function StudioShell(props: {
                               </div>
                             ))}
                           </div>
-                        ) : (
-                          <div className="selection-empty">{translateUiString(uiLanguage, 'No preview yet.')}</div>
-                        )}
-                      </div>
-                      <div className="stack">
+                      </div> : null}
+                      {(entityReferenceSetQuery.data?.reference_images?.length ?? 0) > 0 ? <div className="stack">
                         <div className="section-header">
                           <div>
                             <h3>{translateUiString(uiLanguage, 'Confirmed references')}</h3>
                             <div className="muted small">{translateUiString(uiLanguage, 'Delete with the button only. Clicking the image will not delete it.')}</div>
                           </div>
                         </div>
-                        {entityReferenceSetQuery.data?.reference_images?.length ? (
                           <div className="reference-grid reference-grid-portrait">
-                            {entityReferenceSetQuery.data.reference_images.map((image) => (
+                            {(entityReferenceSetQuery.data?.reference_images ?? []).map((image) => (
                               <div key={image.ref_id} className="reference-card reference-card-portrait">
                                 <div className="reference-card-media">
                                   {!canReadWebImage(image, webImageDeliveryEnabled) ? <p className="muted">{imageDeliveryNotice(uiLanguage)}</p> : <AuthenticatedImage
@@ -7340,7 +7461,7 @@ function StudioShell(props: {
                                 </div>
                                 <div className="reference-card-body">
                                   {image.image_model === 'hy4-preview' ? <span className="state-pill state-pill-neutral">{translateUiString(uiLanguage, 'Hy4 Preview · Web only')}</span> : null}
-                                  <strong>{image.ref_id === entityReferenceSetQuery.data.primary_ref_id ? translateUiString(uiLanguage, 'Primary') : translateUiString(uiLanguage, image.source)}</strong>
+                                  <strong>{image.ref_id === entityReferenceSetQuery.data?.primary_ref_id ? translateUiString(uiLanguage, 'Primary') : translateUiString(uiLanguage, image.source)}</strong>
                                 </div>
                                 <div className="reference-card-actions">
                                   <button
@@ -7371,12 +7492,9 @@ function StudioShell(props: {
                               </div>
                             ))}
                           </div>
-                        ) : (
-                          <div className="selection-empty">{translateUiString(uiLanguage, 'No confirmed references yet.')}</div>
-                        )}
-                      </div>
-                    </div>
-                  </PanelSection>
+                      </div> : null}
+                    </div> : null}
+                  </>
                 </>
               ) : null}
 

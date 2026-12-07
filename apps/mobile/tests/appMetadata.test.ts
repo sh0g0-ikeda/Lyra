@@ -112,7 +112,7 @@ describe('production app metadata', () => {
     expect(config.expo.splash).toBeUndefined();
     assertBundledAsset(splashPlugin?.[1].image);
     expect(splashPlugin?.[1]).toMatchObject({
-      backgroundColor: '#0b0b0b',
+      backgroundColor: '#0b0814',
       imageWidth: 240,
       resizeMode: 'contain',
     });

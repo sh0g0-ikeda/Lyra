@@ -75,6 +75,13 @@ new API is enabled. Existing works are not rewritten.
 
 ## 3. Architecture
 
+The December 2026 Orihime visual refresh uses space black `#0B0814`, lavender
+`#D9C7FF`, violet `#8F6BFF`, gold `#E6C27C`, and warm white `#FFFDF8`. A static,
+input-transparent violet nebula/star layer sits behind readable dark surfaces;
+gold primary actions keep dark labels, including selected library entries.
+The supplied constellation logo is used by Web, in-app branding and the new APK.
+Branding does not alter application IDs, authentication, endpoints or persistence.
+
 - `src/routes`: HTTP input, authentication middleware, validation, response mapping.
 - `src/services`: business workflows and transaction boundaries.
 - `src/repositories`: parameterized PostgreSQL access.
@@ -508,9 +515,27 @@ cache copies are cleaned up. Local selection, format, size, conversion, and file
 access failures are distinct from loading a submitted analysis job. The server
 still verifies actual bytes, MIME, size, and storage identity using the existing
 JPEG/PNG/WebP upload contract. Analysis starts only after explicit quote
-acceptance, and its validated result replaces draft fields only after a separate
-apply confirmation. Version 1.0.8 must not receive an OTA update requiring the
-new native image conversion module.
+acceptance. Updated Web/Mobile imports also confirm the exact uploaded candidate
+after successful analysis; their quote explains this automatic confirmation.
+Unchanged draft fields may receive analyzed suggestions, while later user edits
+are preserved. Changed drafts require an explicit image-only continuation. Web
+creates and binds a draft candidate before confirmation; Mobile saves its target
+before import. A successful create is retained across binding recovery. An unknown
+create/confirmation outcome requires read-back rather than repeating that write;
+the existing confirmation endpoint is not idempotent. No analysis or image
+generation is repeated during recovery. Existing clients keep their endpoints and
+DTOs. Version 1.0.8 must not receive an OTA update requiring the native image
+conversion module.
+
+The December 2026 internal APK includes a local Android Downloads module. Android
+10+ PDF exports publish directly in MediaStore Downloads after a complete copy,
+without a folder chooser or broad storage permission. Partial writes are deleted;
+only bounded, verified PDF files in the app's cache/files directories are accepted.
+Android 9 and earlier retain SAF, and iOS, image and ZIP exports retain their
+existing behavior. The module ships in a new APK on an isolated internal channel;
+it must not be delivered as JavaScript-only OTA to a runtime lacking the module.
+The reader's enlarged, centered bottom controls sit above the tab bar with 12 dp
+spacing; the tab bar owns the bottom system inset.
 
 The October 2026 model migration is limited to provider routing and reasoning
 settings. The rollbackable balanced_v2 episode profile retains GPT-5.6 Terra with

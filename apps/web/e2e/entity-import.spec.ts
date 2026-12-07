@@ -87,6 +87,7 @@ type State = {
   organizationBalance: OrganizationWorkspaceRecord['balance'];
   organizationBalanceRequestsAfterImportCompletion: number;
   organizationListRequestsAfterImportCompletion: number;
+  referenceSetRequests: number;
   organizations: OrganizationWorkspaceRecord[];
   entities: EntityRecord[];
   scenes: SceneRecord[];
@@ -114,6 +115,7 @@ function createState(): State {
     organizationBalance: organizationWorkspace.balance,
     organizationBalanceRequestsAfterImportCompletion: 0,
     organizationListRequestsAfterImportCompletion: 0,
+    referenceSetRequests: 0,
     organizations: [],
     entities: [existingEntity], scenes: [], pages: [pageRecord], panels: [panel('panel-a', 1), panel('panel-b', 2)], frames: [frame],
   };
@@ -163,6 +165,7 @@ async function mockApi(route: Route, state: State): Promise<void> {
   if (pathname === `/api/chapters/${chapter.id}/episodes`) return json({ episodes: [episode] });
   if (pathname === `/api/works/${work.id}/entities`) return json({ entities: state.entities });
   if (/^\/api\/entities\/[^/]+\/reference-set$/.test(pathname)) {
+    state.referenceSetRequests += 1;
     const entityId = pathname.split('/')[3] ?? '';
     return json({ entity_id: entityId, primary_ref_id: null, status: 'empty', updated_at: '2026-10-05T00:00:00.000Z', reference_images: [] });
   }
@@ -198,15 +201,48 @@ async function open(page: Page, state: State, tab: 'Entities' | 'Story' | 'Pages
 
 const imageFile = { name: 'reference.png', mimeType: 'image/png', buffer: Buffer.from('candidate-image') };
 
-test('画像import成功後にpersonal残高を再取得して最新値を表示する', async ({ page }) => {
+// Design contract (Unified Spec §§2, 6, 7, 10): a paid import analysis may
+// auto-confirm only its exact accepted upload token. It must never start preview
+// generation. Once confirmation starts, an error is an unknown outcome: the
+// client refreshes the saved reference set and never resubmits that token.
+const confirmedReferenceSet = (entityId: string, refId = 'ref-upload') => ({
+  entity_id: entityId,
+  primary_ref_id: refId,
+  status: 'partial',
+  updated_at: '2026-10-05T00:00:02.000Z',
+  reference_images: [{
+    ref_id: refId,
+    cdn_url: null,
+    source: 'upload',
+    created_at: '2026-10-05T00:00:02.000Z',
+    image_model: null,
+    image_provider: null,
+    image_provider_model: null,
+    image_generation_mode: null,
+  }],
+});
+
+test('画像import成功はそのupload tokenだけを即時確定し、生成せずpersonal残高を更新する', async ({ page }) => {
   const state = createState();
+  const writes: Array<{ path: string; body: Record<string, unknown> }> = [];
   state.handleWrite = async (route) => {
     const url = new URL(route.request().url());
     const pathname = url.pathname;
+    const body = (route.request().postDataJSON() ?? {}) as Record<string, unknown>;
+    writes.push({ path: pathname, body });
     if (pathname === '/api/entities/import-image') {
       state.balance = { ...state.balance, monthly_credits: 10, total_credits: 10 };
       state.importCompleted = true;
       await route.fulfill({ json: { suggested_fields: {}, prompt_supplement: 'robot', tmp_image_token: 'robot-v1' } });
+      return;
+    }
+    if (pathname === '/api/entities/entity-existing/reference/confirm') {
+      expect(body).toEqual({
+        selected_candidate_tokens: ['robot-v1'],
+        primary_candidate_token: 'robot-v1',
+        prompt_supplement: 'robot',
+      });
+      await route.fulfill({ json: confirmedReferenceSet('entity-existing') });
       return;
     }
     throw new Error(`Unexpected write ${pathname}`);
@@ -216,6 +252,8 @@ test('画像import成功後にpersonal残高を再取得して最新値を表示
   await expect.poll(() => state.balanceRequests).toBeGreaterThan(0);
   await page.locator('input[type=file]').setInputFiles(imageFile);
   await expect(page.locator('.notice.success')).toBeVisible();
+  await expect.poll(() => writes.filter((entry) => entry.path.endsWith('/reference/confirm')).length).toBe(1);
+  expect(writes.some((entry) => entry.path === '/api/generation-quotes' || entry.path.endsWith('/generate-reference'))).toBe(false);
   await expect.poll(() => state.balanceRequestsAfterImportCompletion).toBe(1);
   await page.getByRole('button', { name: 'Account menu', exact: true }).click();
   await expect(page.locator('.billing-balance-grid .metric').first()).toContainText('10');
@@ -259,6 +297,11 @@ test('画像import成功後は元organizationの残高と一覧だけを再取�
       await route.fulfill({ json: { suggested_fields: {}, prompt_supplement: 'robot', tmp_image_token: 'robot-org-v1' } });
       return;
     }
+    if (pathname === '/api/entities/entity-existing/reference/confirm') {
+      expect(url.searchParams.get('organization_id')).toBe(organizationWorkspace.organization.id);
+      await route.fulfill({ json: confirmedReferenceSet('entity-existing', 'ref-org-upload') });
+      return;
+    }
     throw new Error(`Unexpected write ${pathname}`);
   };
 
@@ -271,7 +314,7 @@ test('画像import成功後は元organizationの残高と一覧だけを再取�
   expect(state.balanceRequestsAfterImportCompletion).toBe(0);
 });
 
-test('new draft importは追加入力を保持してCreate後bindしpreviewへv1 tokenを渡す', async ({ page }) => {
+test('new draft importは追加入力を保持してCreate後bindしたexact tokenを自動確定する', async ({ page }) => {
   const state = createState();
   let releaseImport!: () => void; let releaseCreate!: () => void;
   const importPending = new Promise<void>((resolve) => { releaseImport = resolve; });
@@ -288,17 +331,11 @@ test('new draft importは追加入力を保持してCreate後bindしpreviewへv1
       state.entities = [created, ...state.entities]; await route.fulfill({ json: created }); return;
     }
     if (path === '/api/entities/entity-created/reference-candidate/bind') { await route.fulfill({ json: { candidate_token: 'bound-v1' } }); return; }
+    if (path === '/api/entities/entity-created/reference/confirm') {
+      expect(body).toEqual({ selected_candidate_tokens: ['bound-v1'], primary_candidate_token: 'bound-v1', prompt_supplement: 'imported prompt' });
+      await route.fulfill({ json: confirmedReferenceSet('entity-created') }); return;
+    }
     if (path === '/api/entities/entity-created' && route.request().method() === 'PUT') { const current = state.entities[0]!; const saved = { ...current, ...body, updated_at: '2026-10-05T00:00:02.000Z' }; state.entities[0] = saved as EntityRecord; await route.fulfill({ json: saved }); return; }
-    if (path === '/api/generation-quotes') {
-      await route.fulfill({ json: { quote_id: 'quote-entity-preview', quote_token: 'quote-token', operation: 'entity_preview', target_id: 'entity-created', billing_scope: { kind: 'personal', organization_id: null }, image_model: 'gpt-image-2', quality: 'medium', render_style: 'color', reference_count: 1, amount_credits: 3, pricing_version: 'v1', input_revision: '2026-10-05T00:00:02.000Z', expires_at: '2099-01-01T00:00:00.000Z', blockers: [] } });
-      return;
-    }
-    if (path === '/api/generation-quotes/quote-entity-preview/accept') {
-      expect(body.quote_token).toBe('quote-token');
-      expect(typeof body.request_key).toBe('string');
-      await route.fulfill({ json: { quote_id: 'quote-entity-preview', job_id: 'job-entity-preview', status: 'queued', amount_credits: 3, charged_credits: 3, refunded_credits: 0, accepted_at: '2026-10-05T00:00:03.000Z', expires_at: '2099-01-01T00:00:00.000Z' } });
-      return;
-    }
     throw new Error(`Unexpected write ${route.request().method()} ${path}`);
   };
   await open(page, state, 'Entities');
@@ -308,57 +345,115 @@ test('new draft importは追加入力を保持してCreate後bindしpreviewへv1
   await page.locator('input[type=file]').setInputFiles(imageFile); await importRequest;
   await page.getByRole('textbox', { name: 'Free description', exact: true }).fill('Typed while import waited');
   await page.getByRole('combobox', { name: 'Art style', exact: true }).selectOption('manga');
-  releaseImport(); await expect(page.locator('.notice.success')).toBeVisible();
+  const createRequest = page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === `/api/works/${work.id}/entities`);
+  releaseImport(); await createRequest;
   await expect(page.getByRole('textbox', { name: 'Free description', exact: true })).toHaveValue('Typed while import waited');
   await expect(page.getByRole('combobox', { name: 'Art style', exact: true })).toHaveValue('manga');
 
-  const createRequest = page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === `/api/works/${work.id}/entities`);
-  await page.getByRole('button', { name: 'Create character', exact: true }).click(); await createRequest;
   await page.getByRole('textbox', { name: 'Free description', exact: true }).fill('Typed after create started');
   releaseCreate();
   await expect(page.getByRole('button', { name: 'Save character', exact: true })).toBeVisible();
   await expect(page.getByRole('textbox', { name: 'Free description', exact: true })).toHaveValue('Typed after create started');
-  await page.getByRole('button', { name: 'Generate character image', exact: true }).click();
-  const review = page.getByRole('dialog', { name: 'Confirm image generation', exact: true });
-  await expect(review).toContainText('3 credits');
-  expect(bodies.filter((entry) => entry.path.endsWith('/accept'))).toHaveLength(0);
-  await review.getByRole('button', { name: 'Generate character image', exact: true }).click();
-  await expect.poll(() => bodies.filter((entry) => entry.path.endsWith('/accept')).length).toBe(1);
+  await expect.poll(() => bodies.filter((entry) => entry.path.endsWith('/reference/confirm')).length).toBe(1);
   expect(bodies.find((entry) => entry.path.endsWith('/reference-candidate/bind'))?.body).toEqual({ candidate_token: 'draft-v3' });
-  expect(bodies.find((entry) => entry.path === '/api/generation-quotes')?.body).toMatchObject({ operation: 'entity_preview', target_id: 'entity-created', source_candidate_token: 'bound-v1' });
+  expect(bodies.some((entry) => entry.path === '/api/generation-quotes')).toBe(false);
   expect(bodies.some((entry) => entry.path.endsWith('/generate-reference'))).toBe(false);
 });
 
-test('bind失敗後は作成済みrecordとtokenを保持しbindだけ再試行する', async ({ page }) => {
-  const state = createState(); let imports = 0; let creates = 0; let binds = 0;
+test('確定結果が不明な場合は再送せず、確定状態の再読込だけを行う', async ({ page }) => {
+  const state = createState(); let imports = 0; let creates = 0; let binds = 0; let confirmations = 0;
   state.handleWrite = async (route) => {
     const path = new URL(route.request().url()).pathname;
     const body = (route.request().postDataJSON() ?? {}) as Record<string, unknown>;
     if (path === '/api/entities/import-image') { imports += 1; await route.fulfill({ json: { suggested_fields: {}, prompt_supplement: 'prompt', tmp_image_token: 'draft-retry' } }); return; }
     if (path === `/api/works/${work.id}/entities`) { creates += 1; const created = { ...existingEntity, id: 'entity-created', name: String(body.name), prompt_supplement: body.prompt_supplement as string, updated_at: '2026-10-05T00:00:01.000Z' }; state.entities = [created, ...state.entities]; await route.fulfill({ json: created }); return; }
-    if (path === '/api/entities/entity-created/reference-candidate/bind') { binds += 1; if (binds === 1) { await route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: 'bind failed' } } }); } else { await route.fulfill({ json: { candidate_token: 'bound-retry' } }); } return; }
+    if (path === '/api/entities/entity-created/reference-candidate/bind') { binds += 1; await route.fulfill({ json: { candidate_token: 'bound-retry' } }); return; }
+    if (path === '/api/entities/entity-created/reference/confirm') {
+      confirmations += 1;
+      expect(body).toEqual({ selected_candidate_tokens: ['bound-retry'], primary_candidate_token: 'bound-retry', prompt_supplement: 'prompt' });
+      await route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: 'confirm failed' } } });
+      return;
+    }
     throw new Error(`Unexpected write ${path}`);
   };
   await open(page, state, 'Entities');
   await page.getByRole('button', { name: 'New character', exact: true }).first().click();
   await page.getByRole('textbox', { name: 'Name', exact: true }).fill('Retry hero');
   await page.locator('input[type=file]').setInputFiles(imageFile);
-  await expect(page.locator('.notice.success')).toBeVisible();
-  await page.getByRole('button', { name: 'Create character', exact: true }).click();
   await expect(page.locator('.notice.error')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Save character', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Retry attaching imported image', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Retry attaching imported image', exact: true }).click();
-  await expect(page.locator('.notice.success')).toBeVisible();
-  expect({ imports, creates, binds }).toEqual({ imports: 1, creates: 1, binds: 2 });
+  const readsBeforeRefresh = state.referenceSetRequests;
+  await expect(page.getByRole('button', { name: 'Refresh confirmation status', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Refresh confirmation status', exact: true }).click();
+  await expect.poll(() => state.referenceSetRequests).toBeGreaterThan(readsBeforeRefresh);
+  expect({ imports, creates, binds, confirmations }).toEqual({ imports: 1, creates: 1, binds: 1, confirmations: 1 });
 });
 
-test('同tickのimport再送を一回に絞りtokenだけのdraftでもReset Cancelで保持する', async ({ page }) => {
-  const state = createState(); let imports = 0; let release!: () => void;
+test('確定前のbind失敗は解析とCreateを繰り返さず同じ候補から再開する', async ({ page }) => {
+  const state = createState(); let imports = 0; let creates = 0; let binds = 0; let confirmations = 0;
+  state.handleWrite = async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/entities/import-image') { imports += 1; await route.fulfill({ json: { suggested_fields: {}, prompt_supplement: 'prompt', tmp_image_token: 'draft-bind' } }); return; }
+    if (path === `/api/works/${work.id}/entities`) { creates += 1; const created = { ...existingEntity, id: 'entity-created', name: 'Bind hero' }; state.entities = [created, ...state.entities]; await route.fulfill({ json: created }); return; }
+    if (path === '/api/entities/entity-created/reference-candidate/bind') {
+      binds += 1;
+      if (binds === 1) await route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: 'bind failed' } } });
+      else await route.fulfill({ json: { candidate_token: 'bound-bind' } });
+      return;
+    }
+    if (path === '/api/entities/entity-created/reference/confirm') { confirmations += 1; await route.fulfill({ json: confirmedReferenceSet('entity-created') }); return; }
+    throw new Error(`Unexpected write ${path}`);
+  };
+  await open(page, state, 'Entities');
+  await page.getByRole('button', { name: 'New character', exact: true }).first().click();
+  await page.getByRole('textbox', { name: 'Name', exact: true }).fill('Bind hero');
+  await page.locator('input[type=file]').setInputFiles(imageFile);
+  await expect(page.getByRole('button', { name: 'Retry confirming imported image', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Retry confirming imported image', exact: true }).click();
+  await expect(page.locator('.notice.success')).toBeVisible();
+  expect({ imports, creates, binds, confirmations }).toEqual({ imports: 1, creates: 1, binds: 2, confirmations: 1 });
+});
+
+test('new draft作成の応答が不明な場合は有料解析とCreateを盲目的に再送しない', async ({ page }) => {
+  const state = createState(); let imports = 0; let creates = 0;
+  state.handleWrite = async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/entities/import-image') {
+      imports += 1;
+      await route.fulfill({ json: { suggested_fields: {}, prompt_supplement: 'prompt', tmp_image_token: 'draft-unknown-create' } });
+      return;
+    }
+    if (path === `/api/works/${work.id}/entities`) {
+      creates += 1;
+      await route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: 'create outcome unknown' } } });
+      return;
+    }
+    throw new Error(`Unexpected write ${path}`);
+  };
+  await open(page, state, 'Entities');
+  await page.getByRole('button', { name: 'New character', exact: true }).first().click();
+  await page.locator('input[type=file]').setInputFiles(imageFile);
+  await expect(page.locator('.notice.error')).toBeVisible();
+  await page.getByRole('button', { name: 'Retry confirming imported image', exact: true }).click();
+  await expect(page.locator('.notice.error')).toContainText('could not be confirmed');
+  expect({ imports, creates }).toEqual({ imports: 1, creates: 1 });
+});
+
+test('同tickのimport再送を一回に絞り、new draftを一度だけ作成・bind・確定する', async ({ page }) => {
+  const state = createState(); let imports = 0; let creates = 0; let binds = 0; let confirmations = 0; let release!: () => void;
   const pending = new Promise<void>((resolve) => { release = resolve; });
   state.handleWrite = async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/entities/import-image') { imports += 1; await pending; await route.fulfill({ json: { suggested_fields: {}, prompt_supplement: '', tmp_image_token: 'draft-only' } }); return; }
+    if (path === `/api/works/${work.id}/entities`) {
+      creates += 1;
+      const body = (route.request().postDataJSON() ?? {}) as Record<string, unknown>;
+      expect(body.name).toBe('Imported character');
+      const created = { ...existingEntity, id: 'entity-created', name: String(body.name), updated_at: '2026-10-05T00:00:01.000Z' };
+      state.entities = [created, ...state.entities]; await route.fulfill({ json: created }); return;
+    }
+    if (path === '/api/entities/entity-created/reference-candidate/bind') { binds += 1; await route.fulfill({ json: { candidate_token: 'bound-only' } }); return; }
+    if (path === '/api/entities/entity-created/reference/confirm') { confirmations += 1; await route.fulfill({ json: confirmedReferenceSet('entity-created') }); return; }
     throw new Error(`Unexpected write ${path}`);
   };
   await open(page, state, 'Entities');
@@ -368,10 +463,9 @@ test('同tickのimport再送を一回に絞りtokenだけのdraftでもReset Can
     Object.defineProperty(input, 'files', { configurable: true, value: transfer.files });
     input.dispatchEvent(new Event('change', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true }));
   });
-  await expect.poll(() => imports).toBe(1); release(); await expect(page.locator('.notice.success')).toBeVisible();
-  let dialogs = 0; page.once('dialog', async (dialog) => { dialogs += 1; await dialog.dismiss(); });
-  await page.getByRole('button', { name: 'Reset draft', exact: true }).click();
-  expect(dialogs).toBe(1); expect(imports).toBe(1);
+  await expect.poll(() => imports).toBe(1); release();
+  await expect(page.locator('.notice.success')).toBeVisible();
+  expect({ imports, creates, binds, confirmations }).toEqual({ imports: 1, creates: 1, binds: 1, confirmations: 1 });
 });
 
 test('Storyでは非推奨のscene入力を隠し、初期表示でscene書込みを送らない', async ({ page }) => {
@@ -421,8 +515,8 @@ test('panel削除はdirty framesを一度の確認で守りnonselected削除後�
   await expect(page.getByRole('textbox', { name: 'Situation', exact: true })).toHaveValue('Situation 1');
 });
 
-test('import待機中にTypeを変更しても元typeの候補を保持し戻せば再解析せずbindする',async({page})=>{
-  const state=createState();let imports=0,creates=0,binds=0;let release!:()=>void;
+test('import待機中にTypeを変更しても元typeの候補を保持し戻せば再解析せずbind・確定する',async({page})=>{
+  const state=createState();let imports=0,creates=0,binds=0,confirmations=0;let release!:()=>void;
   const pending=new Promise<void>(resolve=>{release=resolve;});
   state.handleWrite=async route=>{
     const path=new URL(route.request().url()).pathname;
@@ -435,6 +529,9 @@ test('import待機中にTypeを変更しても元typeの候補を保持し戻せ
     if(path==='/api/entities/entity-created/reference-candidate/bind'){
       binds+=1;expect(body).toEqual({candidate_token:'draft-original-type'});await route.fulfill({json:{candidate_token:'bound-original-type'}});return;
     }
+    if(path==='/api/entities/entity-created/reference/confirm'){
+      confirmations+=1;expect(body).toEqual({selected_candidate_tokens:['bound-original-type'],primary_candidate_token:'bound-original-type',prompt_supplement:'original character prompt'});await route.fulfill({json:confirmedReferenceSet('entity-created')});return;
+    }
     throw new Error('Unexpected write '+path);
   };
   await open(page,state,'Entities');await page.getByRole('button',{name:'New character',exact:true}).first().click();
@@ -445,6 +542,6 @@ test('import待機中にTypeを変更しても元typeの候補を保持し戻せ
   await expect(page.locator('.notice.info')).toBeVisible();
   await page.getByRole('button',{name:'Create character',exact:true}).click();
   await expect(page.locator('.notice.error')).toBeVisible();expect(creates).toBe(0);
-  await type.selectOption('character');await page.getByRole('button',{name:'Create character',exact:true}).click();
-  await expect(page.locator('.notice.success')).toBeVisible();expect({imports,creates,binds}).toEqual({imports:1,creates:1,binds:1});
+  await type.selectOption('character');await page.getByRole('button',{name:'Retry confirming imported image',exact:true}).click();
+  await expect(page.locator('.notice.success')).toBeVisible();expect({imports,creates,binds,confirmations}).toEqual({imports:1,creates:1,binds:1,confirmations:1});
 });

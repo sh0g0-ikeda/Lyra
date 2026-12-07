@@ -279,7 +279,7 @@ test('キャラ編集は生成した新規画像だけを自動確定できる',
   await expect(type).toBeVisible();
   expect((await name.boundingBox())!.x).toBeLessThan((await type.boundingBox())!.x);
 
-  await page.getByRole('button', { name: 'Generate character image', exact: true }).click();
+  await page.getByRole('button', { name: 'Check the character appearance', exact: true }).click();
   await expect.poll(() => quoteRequests).toBe(1);
   await expect(page.getByRole('dialog', { name: 'Confirm image generation', exact: true })).toBeVisible();
   expect(acceptRequests).toBe(0);
@@ -324,7 +324,7 @@ test('単一画像の残高不足ではacceptせず購入・プラン導線を�
 
   await page.goto('/');
   await openMangaStep(page, '2. Characters');
-  await page.getByRole('button', { name: 'Generate character image', exact: true }).click();
+  await page.getByRole('button', { name: 'Check the character appearance', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Confirm image generation', exact: true });
   await expect(dialog.getByRole('alert')).toContainText('You need 5 credits, but the current balance is 2.');
   expect(acceptRequests).toBe(0);
@@ -340,7 +340,7 @@ test('新規キャラ下書きは生成を無効化し、画像追加を一つ�
   await page.goto('/');
   await openMangaStep(page, '2. Characters');
   await page.getByRole('button', { name: 'New character', exact: true }).first().click();
-  await expect(page.getByRole('button', { name: 'Generate character image', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Check the character appearance', exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Confirm', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Account menu', exact: true }).click();
   await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('ja');
@@ -1226,7 +1226,7 @@ test('renders the console with mocked api responses', async ({ page }) => {
 
   await openMangaStep(page, '2. Characters');
   await expect(page.getByRole('button', { name: 'Mizuki Character', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Generate character image' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Check the character appearance' })).toBeVisible();
 
   await openMangaStep(page, '3. Pages');
   const pageList = page.locator('.page-section-pages');
@@ -1326,7 +1326,7 @@ test('回収保留の場合に有料画像生成を止めて無料の話編集�
   await draft.fill('Editing remains available during recovery');
   await expect(draft).toHaveValue('Editing remains available during recovery');
   await openMangaStep(page, '2. Characters');
-  await expect(page.getByRole('button', { name: 'Generate character image' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Check the character appearance' })).toBeDisabled();
   await openMangaStep(page, '3. Pages');
   await expect(page.getByRole('button', { name: 'Generate this page only (recommended)', exact: true })).toBeDisabled();
 });
@@ -2621,13 +2621,13 @@ test('キャラ画面ではHy4 Previewを非表示にして通常生成だけを
   await openMangaStep(page, '2. Characters');
 
   await expect(page.getByRole('region', { name: 'More flexible generation', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Generate character image', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Check the character appearance', exact: true })).toBeVisible();
   expect(providerOrAdmissionPosts).toBe(0);
 
   await page.getByRole('button', { name: 'Account menu', exact: true }).click();
   await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('ja');
   await expect(page.getByRole('region', { name: 'より自由な生成', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'キャラクター画像を生成', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'キャラクターの姿を確かめる', exact: true })).toBeVisible();
 });
 
 test('Hy4確定キャラを使うページ生成は通常CTAを止め、キャラ設定へ案内する', async ({ page }) => {

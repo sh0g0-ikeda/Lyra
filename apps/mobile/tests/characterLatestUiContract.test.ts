@@ -31,7 +31,7 @@ describe('MOB-ENTITY-002 latest character UI contract', () => {
       '<SegmentedControl onChange={changeEntityType}',
       "onLayout={recordSectionOffset('import')}",
       "editorMessage(language, 'additionalDetails')",
-      'persistKey="characters:reference-set"'
+      "label={refreshMessage(language, 'inspectCharacter')}"
     ];
     const positions = orderedMarkers.map((marker) => renderSource.indexOf(marker));
 

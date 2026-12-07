@@ -2,6 +2,9 @@ import { vi } from 'vitest';
 
 (globalThis as typeof globalThis & { __DEV__: boolean }).__DEV__ = false;
 
+// Native SVG decoration is checked by the Expo bundle/native build, not Node's renderer.
+vi.mock('@/components/SpaceBackground', () => ({ SpaceBackground: () => null }));
+
 vi.mock('expo-media-library', () => ({
   Asset: { create: vi.fn() },
   requestPermissionsAsync: vi.fn()
