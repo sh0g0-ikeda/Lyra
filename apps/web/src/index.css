@@ -4535,7 +4535,7 @@ details.stack summary {
   background: linear-gradient(135deg, #fff8d6, #fff);
   border: 1px solid #e4c65b;
   border-radius: 14px;
-  color: inherit;
+  color: #241b05;
   display: flex;
   gap: 12px;
   padding: 12px 14px;
@@ -4554,7 +4554,7 @@ details.stack summary {
 }
 
 .scenarii-promo small {
-  color: var(--muted);
+  color: #5c4a1c;
 }
 
 .character-state-editor {
