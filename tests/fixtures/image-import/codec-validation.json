@@ -1,0 +1,134 @@
+{
+  "fixtureSource": "https://github.com/strukturag/libheif/blob/master/examples/example.heic",
+  "fixtureSha256": "7f8b363e4936c0666a25f64f3a92fda10bd8e5453be4592530b65a55dd98f3f2",
+  "codec": "heic-to/csp 1.6.7",
+  "browser": "Playwright Chromium",
+  "avifFixtureSource": "https://github.com/AOMediaCodec/libavif/blob/main/tests/data/white_1x1.avif",
+  "avifFixtureSha256": "ea4e43d1f07e4c00de16c13afa32376111bb306e51f08212cf4c1b6064df3667",
+  "network": {
+    "externalRequestsBlocked": true,
+    "unexpectedRequests": []
+  },
+  "results": [
+    {
+      "name": "without_worker_permission",
+      "result": {
+        "error": "EntityReferenceImagePreparationError: CONVERSION_FAILED",
+        "code": "CONVERSION_FAILED"
+      },
+      "errors": [
+        "Creating a worker from 'blob:https://codec.test/e3c783b7-990c-418b-82aa-a5b5e0aa8f94' violates the following Content Security Policy directive: \"script-src 'self' 'sha256-m7ViBh063Idnmu3GIO3JLKhQAvcEYJ2KFhL39okn8ss='\". Note that 'worker-src' was not explicitly set, so 'script-src' is used as a fallback. The action has been blocked.",
+        "Worker error: Event"
+      ]
+    },
+    {
+      "name": "with_worker_permission",
+      "result": {
+        "sourceMime": "image/heic",
+        "outputFileMime": "image/jpeg",
+        "mime": "image/jpeg",
+        "bytes": 426992,
+        "width": 1280,
+        "height": 854,
+        "elapsedMs": 1861,
+        "firstPixel": [
+          169,
+          180,
+          212,
+          255
+        ],
+        "pixelSha256": "365cacb53d1fa2a7804f1354bcdf5c494cd2c59b06c57a68c6346d312673f25b"
+      },
+      "errors": []
+    },
+    {
+      "name": "gif_first_frame",
+      "result": {
+        "sourceMime": "image/gif",
+        "sourceFrames": {
+          "count": 2,
+          "secondPixel": [
+            0,
+            255,
+            0,
+            255
+          ]
+        },
+        "outputFileMime": "image/jpeg",
+        "mime": "image/jpeg",
+        "bytes": 762,
+        "width": 1,
+        "height": 1,
+        "elapsedMs": 12,
+        "firstPixel": [
+          254,
+          0,
+          0,
+          255
+        ],
+        "pixelSha256": "808905769dcff001b6a519481c2be4aece87fdc3cd9f1180e93db79d72fb044e"
+      },
+      "errors": []
+    },
+    {
+      "name": "bmp",
+      "result": {
+        "sourceMime": "image/bmp",
+        "outputFileMime": "image/jpeg",
+        "mime": "image/jpeg",
+        "bytes": 762,
+        "width": 1,
+        "height": 1,
+        "elapsedMs": 15,
+        "firstPixel": [
+          0,
+          0,
+          254,
+          255
+        ],
+        "pixelSha256": "f083dd8458e610a6b9650ac3f9c98822968eede9219c3424be5fc457a290c50c"
+      },
+      "errors": []
+    },
+    {
+      "name": "avif",
+      "result": {
+        "sourceMime": "image/avif",
+        "outputFileMime": "image/jpeg",
+        "mime": "image/jpeg",
+        "bytes": 759,
+        "width": 1,
+        "height": 1,
+        "elapsedMs": 23,
+        "firstPixel": [
+          253,
+          253,
+          253,
+          255
+        ],
+        "pixelSha256": "340dab2cf54d9052ea365d06f26673e3440bf8d9c3ad63b3c3867a9a72c3e078"
+      },
+      "errors": []
+    },
+    {
+      "name": "bmp_4096_dimension_bound",
+      "result": {
+        "sourceMime": "image/bmp",
+        "outputFileMime": "image/jpeg",
+        "mime": "image/jpeg",
+        "bytes": 1146,
+        "width": 4096,
+        "height": 1,
+        "elapsedMs": 13,
+        "firstPixel": [
+          0,
+          0,
+          254,
+          255
+        ],
+        "pixelSha256": "df869173de7fa8ee1a1d50197cb9fd27c1ef59745a429634388ffeca33420014"
+      },
+      "errors": []
+    }
+  ]
+}

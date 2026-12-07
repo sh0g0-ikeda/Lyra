@@ -514,6 +514,10 @@ describe('PostgresStoryRepository', () => {
 
     expect(client.queries.some((query) => query.includes('DELETE FROM pages'))).toBe(false);
     expect(client.queries.some((query) => query.includes('UPDATE pages'))).toBe(true);
+    const pageUpdate = client.calls.find((call) => call.text.includes('UPDATE pages'))!;
+    expect(pageUpdate.text).toContain("layout_config ? 'style_reference'");
+    expect(pageUpdate.text).toContain("layout_config->'style_reference'");
+    expect(pageUpdate.text).not.toContain('layout_config ||');
     expect(client.queries.some((query) => query.includes('DELETE FROM panels'))).toBe(true);
     expect(result).toEqual({
       pagesCreated: 1,

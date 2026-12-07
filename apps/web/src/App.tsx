@@ -69,6 +69,12 @@ import {
 import { ORGANIZATION_FEATURES_AVAILABLE } from './lib/featureFlags';
 import { formatGenerationJobFailureMessage, formatUserFacingError, formatUserFacingErrorMessage } from './lib/userFacingErrors';
 import {
+  EntityReferenceImagePreparationError,
+  prepareEntityReferenceImage,
+  type PreparedEntityReferenceImage,
+} from './lib/prepareEntityReferenceImage';
+import { entityReferenceImageDecoder } from './lib/entityReferenceDecoders';
+import {
   getEntityReferenceGenerationBlockers,
   getPageGenerationBlockers,
   getPageSkeletonBlockers,
@@ -119,6 +125,11 @@ type PendingPageDesign = PageDesignIntent & {
   applyProductionNotes: boolean;
   organizationId: string | null;
   language: UiLanguage;
+  existingPageIds: readonly string[];
+  retainedStyleReference: {
+    pageId: string;
+    value: { title: string; notes: string | null };
+  } | null;
   synchronous: boolean;
 };
 type SubscriptionPlanCode = 'free' | 'standard' | 'premium' | 'enterprise_a' | 'enterprise_b' | 'enterprise_c';
@@ -4047,16 +4058,14 @@ function StudioShell(props: {
     const input = event.currentTarget, file = input.files?.[0];
     if (file === undefined) return;
     if (entityOperationPendingRef.current || pendingActionsRef.current > 0 || busyAction !== null || storyBusy) return;
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 5 * 1024 * 1024) {
-      setNotice({type: 'error', message: translateUiString(uiLanguage, file.size > 5 * 1024 * 1024 ? 'Image file is too large.' : 'Only PNG, JPEG, and WebP are allowed.')});
-      input.value = ''; return;
-    }
     const submitted = structuredClone(currentEntityDraftContextRef.current);
     const submittedScope = submitted.scope;
+    let prepared: PreparedEntityReferenceImage | null = null;
     entityOperationPendingRef.current = true;
     setImportingImage(true); setNotice(null);
     try {
-      const imageBase64 = await toDataUrl(file);
+      prepared = await prepareEntityReferenceImage(file, entityReferenceImageDecoder);
+      const imageBase64 = await toDataUrl(prepared.file);
       const entityId = submitted.mode === 'create' || submitted.id.length === 0 ? null : submitted.id;
       const result = await api.importEntityImage({entity_type: submitted.draft.entity_type,
         ...(entityId === null ? {} : {entity_id: entityId}), image_base64: imageBase64}, activeOrganizationId);
@@ -4089,8 +4098,11 @@ function StudioShell(props: {
       await createAndConfirmImportedReference(importedReference);
       setNotice({type: 'success', message: pickUiText(uiLanguage, 'Image imported and confirmed as the character reference.', '画像を取り込み、このキャラクターのレファレンスとして確定しました。')});
     } catch (error: unknown) {
-      setNotice({type: 'error', message: toMessage(error, uiLanguage)});
+      setNotice({type: 'error', message: error instanceof EntityReferenceImagePreparationError
+        ? entityReferencePreparationErrorMessage(error, uiLanguage)
+        : toMessage(error, uiLanguage)});
     } finally {
+      prepared?.dispose();
       refreshCreditBalanceForScope(submittedScope);
       entityOperationPendingRef.current = false; setImportingImage(false); input.value = '';
     }
@@ -4720,13 +4732,16 @@ function StudioShell(props: {
     const baseName = sanitizeFilename(exportFilename.trim().length > 0 ? exportFilename : 'lyra-pages');
 
     if (requestedFormat === 'pdf') {
-      const { jsPDF } = await import('jspdf');
+      const { jsPDF } = await withPageExportTimeout(import('jspdf'), uiLanguage);
       const assets: Array<{ page: PageRecord; dataUrl: string }> = [];
       for (const page of targetPages) {
-        const response = await api.exportPageImage(page.id, activeOrganizationId, page.generated_image, webImageDeliveryEnabled);
+        const response = await withPageExportTimeout(
+          api.exportPageImage(page.id, activeOrganizationId, page.generated_image, webImageDeliveryEnabled),
+          uiLanguage,
+        );
         assets.push({
           page,
-          dataUrl: await blobToDataUrl(response.blob),
+          dataUrl: await withPageExportTimeout(blobToDataUrl(response.blob), uiLanguage),
         });
       }
       const pdf = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
@@ -4744,7 +4759,10 @@ function StudioShell(props: {
 
     const multiple = targetPages.length > 1;
     for (const page of targetPages) {
-      const response = await api.exportPageImage(page.id, activeOrganizationId, page.generated_image, webImageDeliveryEnabled);
+      const response = await withPageExportTimeout(
+        api.exportPageImage(page.id, activeOrganizationId, page.generated_image, webImageDeliveryEnabled),
+        uiLanguage,
+      );
       const extension = inferImageExtension(response.contentType);
       const filename = multiple ? `${baseName}-page-${String(page.page_number).padStart(2, '0')}.${extension}` : `${baseName}.${extension}`;
       triggerBlobDownload(response.blob, filename);
@@ -5899,6 +5917,31 @@ function StudioShell(props: {
     void runAction('Apply story plan', async () => {
       try {
         if (pageDesignScopeRef.current !== intent.scope) return;
+        if (intent.retainedStyleReference !== null) {
+          const retainedStyle = intent.retainedStyleReference;
+          const submitted = structuredClone(currentPageEditorRef.current);
+          const saved = await api.updatePage(retainedStyle.pageId, {
+            style_reference: retainedStyle.value,
+          }, intent.organizationId);
+          if (pageDesignScopeRef.current !== intent.scope) return;
+          acceptSavedPage(saved, submitted);
+          setPageSettingsDraft((current) => ({
+            ...current,
+            style_reference_title: retainedStyle.value.title,
+            style_reference_notes: retainedStyle.value.notes ?? '',
+          }));
+          const refreshedPages = await api.getPages(intent.episodeId, intent.organizationId);
+          const existingPageIds = new Set(intent.existingPageIds);
+          for (const page of refreshedPages.pages) {
+            if (existingPageIds.has(page.id)) continue;
+            await api.updatePage(page.id, {
+              style_reference: retainedStyle.value,
+            }, intent.organizationId);
+            if (pageDesignScopeRef.current !== intent.scope) return;
+          }
+          await invalidateScopedQuery(['pages']);
+          if (pageDesignScopeRef.current !== intent.scope) return;
+        }
         const result = await api.autofillEpisodePagesFromStory(
           intent.episodeId,
           intent.language,
@@ -5938,7 +5981,7 @@ function StudioShell(props: {
   const startCombinedPageDesign = (): void => {
     if (pageDesignIntentRef.current !== null || pageDesignStage !== null || selectedEpisode === null ||
         !canCreateActiveOrganizationWorks || !safePageRedesignAvailable || pageSkeletonBlocked || storyApplyBlocked || pagesQuery.isFetching) return;
-    if (!confirmEditorNavigation('page')) return;
+    if ((isPanelDraftDirty() || isFramesDraftDirty()) && !confirmEditorNavigation('page')) return;
     const overwriteExisting = episodeHasExistingPagePlan;
     if (!window.confirm(pickUiText(uiLanguage,
       overwriteExisting
@@ -5951,6 +5994,16 @@ function StudioShell(props: {
       scope: pageDesignScope, episodeId: selectedEpisode.id, organizationId: activeOrganizationId,
       language: uiLanguage, skeletonJobId: '', synchronous: false,
       applyProductionNotes: applyProductionCommands,
+      existingPageIds: pages.map((page) => page.id),
+      retainedStyleReference: selectedPage === null || pageSettingsDraft.style_reference_title.trim().length === 0
+        ? null
+        : {
+            pageId: selectedPage.id,
+            value: {
+              title: pageSettingsDraft.style_reference_title.trim(),
+              notes: nullableString(pageSettingsDraft.style_reference_notes),
+            },
+          },
     };
     pageDesignIntentRef.current = intent;
     setPageDesignStage('skeleton');
@@ -5961,6 +6014,7 @@ function StudioShell(props: {
         if (pageDesignScopeRef.current !== intent.scope) return;
         intent.applyProductionNotes = commandCapabilities.enabled === true && (productionNotesRequested || inlineProductionCommands);
         await saveCurrentEpisodeContext();
+        await persistCurrentPage();
         if (pageDesignScopeRef.current !== intent.scope) return;
         const result = await api.generatePageSkeleton(intent.episodeId, {
           overwrite_existing: overwriteExisting,
@@ -5970,7 +6024,13 @@ function StudioShell(props: {
           apply_story_plan: false, language: intent.language,
         }, intent.organizationId);
         if (pageDesignScopeRef.current !== intent.scope) return;
-        if (sameStoryDraft(currentPageEditorRef.current, submittedEditors)) discardPageEditors(false);
+        if (sameStoryDraft(currentPageEditorRef.current, submittedEditors)) {
+          savedPanelDraftRef.current = null;
+          savedFramesDraftRef.current = null;
+          setPanelDraft(createEmptyPanelDraft());
+          setFrameDrafts([]);
+          setSelectedPanelId('');
+        }
         if ('job_id' in result) {
           intent.skeletonJobId = result.job_id;
           setPageDesignJobId(result.job_id);
@@ -7154,7 +7214,7 @@ function StudioShell(props: {
                     <div className="entity-reference-import">
                       <label className="file-drop">
                         <input
-                          accept="image/png,image/jpeg,image/webp"
+                          accept=".jpg,.jpeg,.jfif,.png,.webp,.heic,.heif,.gif,.bmp,.avif,.tif,.tiff"
                           disabled={busyAction !== null || importingImage}
                           onChange={(event) => void importEntityReferenceImage(event)}
                           type="file"
@@ -10437,6 +10497,48 @@ async function blobToDataUrl(blob: Blob): Promise<string> {
     reader.onerror = () => reject(reader.error ?? new Error('Failed to read blob'));
     reader.readAsDataURL(blob);
   });
+}
+
+const PAGE_EXPORT_STEP_TIMEOUT_MS = 30_000;
+
+async function withPageExportTimeout<T>(operation: Promise<T>, language: UiLanguage): Promise<T> {
+  let timeoutId: number | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timeoutId = window.setTimeout(() => {
+      reject(new Error(pickUiText(language,
+        'Page export took too long. Check your connection and try exporting again.',
+        'ページの保存に時間がかかりすぎました。通信状況を確認して、もう一度保存してください。')));
+    }, PAGE_EXPORT_STEP_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([operation, timeout]);
+  } finally {
+    if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+  }
+}
+
+function entityReferencePreparationErrorMessage(
+  error: EntityReferenceImagePreparationError,
+  language: UiLanguage,
+): string {
+  if (error.code === 'FILE_TOO_LARGE') {
+    return pickUiText(language,
+      'The image is too large. Choose a source image under 20 MB; the converted upload must be under 5 MB.',
+      '画像が大きすぎます。元画像は20MB以下、変換後は5MB以下になる画像を選んでください。');
+  }
+  if (error.code === 'MIME_UNSUPPORTED') {
+    return pickUiText(language,
+      'This image format is not supported. Choose JPEG, PNG, WebP, HEIC, GIF, BMP, AVIF, or TIFF.',
+      'この画像形式には対応していません。JPEG、PNG、WebP、HEIC、GIF、BMP、AVIF、TIFFを選んでください。');
+  }
+  if (error.code === 'DECODER_UNAVAILABLE') {
+    return pickUiText(language,
+      'This image could not be converted in this browser. Convert it to JPEG or PNG and try again.',
+      'このブラウザでは画像を変換できませんでした。JPEGまたはPNGへ変換してもう一度お試しください。');
+  }
+  return pickUiText(language,
+    'The image file could not be read or converted. Choose another image and try again.',
+    '画像を読み込み、または変換できませんでした。別の画像を選んでもう一度お試しください。');
 }
 
 function triggerBlobDownload(blob: Blob, filename: string): void {

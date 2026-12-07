@@ -3,8 +3,12 @@ import type { GenerationWorkerWarmRepository, LockedWorkerWarmState } from '../s
 
 interface WarmRow { lease_until: Date | null; last_applied_floor: 0 | 1 | null; now: Date }
 
+export interface GenerationWorkerWarmRepositoryOptions {
+  includeEpisodeExports?: boolean;
+}
+
 export class PostgresGenerationWorkerWarmRepository implements GenerationWorkerWarmRepository {
-  public constructor(private readonly database: TransactionRunner) {}
+  public constructor(private readonly database: TransactionRunner, private readonly options: GenerationWorkerWarmRepositoryOptions = {}) {}
 
   public async withLock<T>(resourceId: string, work: (state: LockedWorkerWarmState) => Promise<T>): Promise<T> {
     return this.database.transaction(async (client) => {
@@ -43,6 +47,17 @@ export class PostgresGenerationWorkerWarmRepository implements GenerationWorkerW
       // Capacity is shared by every generation job, including import analysis.
       "SELECT EXISTS (SELECT 1 FROM generation_jobs WHERE status IN ('queued', 'processing')) AS active",
     );
-    return result.rows[0]?.active ?? true;
+    const generationActive = result.rows[0]?.active ?? true;
+    if (generationActive || this.options.includeEpisodeExports !== true) return generationActive;
+    // Shared exports also need capacity after dispatch. Feature-OFF and older
+    // schemas must retain the generation-only contract (Spec 6/11).
+    const schema = await client.query<{ available: boolean }>(
+      "SELECT to_regclass('episode_export_jobs') IS NOT NULL AS available",
+    );
+    if (schema.rows[0]?.available !== true) return false;
+    const exports = await client.query<{ active: boolean }>(
+      "SELECT EXISTS (SELECT 1 FROM episode_export_jobs WHERE status IN ('queued', 'processing') AND expires_at > clock_timestamp()) AS active",
+    );
+    return exports.rows[0]?.active ?? true;
   }
 }

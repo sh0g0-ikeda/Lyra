@@ -3,6 +3,7 @@ import {
   SQSClient,
 } from '@aws-sdk/client-sqs';
 import { ConfigurationError } from '../../domain/errors/index.js';
+import type { GenerationWorkerWarmPort } from '../../services/generation/GenerationWorkerWarmService.js';
 import type {
   EpisodeExportQueuePort,
 } from '../../services/export/EpisodeExportDispatchService.js';
@@ -10,6 +11,7 @@ import type {
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const MAX_MESSAGE_ID_LENGTH = 128;
+const EPISODE_EXPORT_WARM_TIMEOUT_MS = 5_000;
 
 export interface EpisodeExportQueueClient {
   send(command: SendMessageCommand): Promise<{ MessageId?: string }>;
@@ -20,6 +22,7 @@ export class SqsEpisodeExportQueue implements EpisodeExportQueuePort {
     private readonly client: EpisodeExportQueueClient,
     private readonly queueUrl: string,
     private readonly envelope: 'v1' | 'deployed' = 'v1',
+    private readonly warm: GenerationWorkerWarmPort | null = null,
   ) {
     assertHttpsUrl(queueUrl);
   }
@@ -44,9 +47,31 @@ export class SqsEpisodeExportQueue implements EpisodeExportQueuePort {
       ) {
         throw unavailable();
       }
+      // Shared generation queues can request capacity only after SQS has durably
+      // accepted the export. Capacity control is advisory; dedicated queues never wake it.
+      if (this.envelope === 'deployed') {
+        await this.wakeWorker();
+      }
       return { messageId };
     } catch {
       throw unavailable();
+    }
+  }
+
+  public async wakeWorker(): Promise<void> {
+    if (this.warm === null) return;
+    let timeout: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        this.warm.requestWarm(),
+        new Promise<never>((_resolve, reject) => {
+          timeout = setTimeout(() => reject(new Error('Episode export worker warm request timed out')), EPISODE_EXPORT_WARM_TIMEOUT_MS);
+        }),
+      ]);
+    } catch {
+      console.warn('[generation-worker-warm] export enqueue wake unavailable; durable queue fallback remains active');
+    } finally {
+      if (timeout !== null) clearTimeout(timeout);
     }
   }
 }

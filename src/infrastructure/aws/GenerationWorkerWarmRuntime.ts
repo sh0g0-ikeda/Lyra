@@ -2,6 +2,7 @@ import { ConfigurationError } from '../../domain/errors/index.js';
 import { GENERATION_WORKER_RECONCILE_INTERVAL_MS } from '../../domain/generation/GenerationWorkerWarmPolicy.js';
 import { db } from '../../lib/db.js';
 import { env } from '../../lib/env.js';
+import { resolveEpisodeExportQueueConfig } from '../../lib/episodeExportRuntime.js';
 import { PostgresGenerationWorkerWarmRepository } from '../../repositories/GenerationWorkerWarmRepository.js';
 import { GenerationWorkerWarmService } from '../../services/generation/GenerationWorkerWarmService.js';
 import { AwsGenerationWorkerFloor, createWorkerScalingClient } from './AwsGenerationWorkerFloor.js';
@@ -15,7 +16,7 @@ export function resolveGenerationWorkerWarmService(): GenerationWorkerWarmServic
     throw new ConfigurationError('Generation worker warm control configuration is incomplete');
   }
   service = new GenerationWorkerWarmService(
-    new PostgresGenerationWorkerWarmRepository(db),
+    new PostgresGenerationWorkerWarmRepository(db, { includeEpisodeExports: resolveEpisodeExportQueueConfig(env)?.shared === true }),
     new AwsGenerationWorkerFloor(createWorkerScalingClient(env.AWS_REGION)),
     env.GENERATION_WORKER_SCALABLE_RESOURCE_ID,
   );

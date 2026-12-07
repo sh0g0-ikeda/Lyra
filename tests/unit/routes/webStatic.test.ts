@@ -16,6 +16,10 @@ describe('web static routes', () => {
       expect(response.headers.get('content-type')).toContain('text/html');
       expect(response.headers.get('cache-control')).toBe('no-store');
       expect(response.headers.get('content-security-policy')).toContain("script-src 'self'");
+      const policy = response.headers.get('content-security-policy') ?? '';
+      expect(policy.split('; ')).toContain('worker-src blob:');
+      expect(policy).not.toContain("'unsafe-eval'");
+      expect(policy).not.toContain("'wasm-unsafe-eval'");
       await expect(response.text()).resolves.toContain('<div id="root"></div>');
     } finally {
       await rm(root, { force: true, recursive: true });

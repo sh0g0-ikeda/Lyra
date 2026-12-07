@@ -837,6 +837,7 @@ export function isWebStaticFallbackPath(path: string): boolean {
 const WEB_STATIC_CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
   "script-src 'self' 'sha256-m7ViBh063Idnmu3GIO3JLKhQAvcEYJ2KFhL39okn8ss='",
+  "worker-src blob:",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https:",
   "font-src 'self' data:",
@@ -1622,6 +1623,7 @@ function resolveConfiguredEpisodeExportService():
       createEpisodeExportQueueClient(env.AWS_REGION),
       queue.queueUrl,
       queue.shared ? 'deployed' : 'v1',
+      queue.shared ? resolveGenerationWorkerWarmService() : null,
     ),
   );
   return new EpisodeExportService(

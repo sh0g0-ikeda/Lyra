@@ -2,8 +2,34 @@ import type { QueryResult, QueryResultRow } from 'pg';
 import { describe, expect, it } from 'vitest';
 import type { DatabaseClient, TransactionRunner } from '../../../src/lib/db.js';
 import { PostgresGenerationWorkerWarmRepository } from '../../../src/repositories/GenerationWorkerWarmRepository.js';
+import { GenerationWorkerWarmService } from '../../../src/services/generation/GenerationWorkerWarmService.js';
 
 describe('PostgresGenerationWorkerWarmRepository', () => {
+  it('共有exportだけが待機中の場合もreconcileでworkerを起動する', async () => {
+    const database = new TransactionalWarmDatabase(); database.exportActive = true;
+    const floors: number[] = [];
+    const service = new GenerationWorkerWarmService(new PostgresGenerationWorkerWarmRepository(database, { includeEpisodeExports: true }),
+      { applyFloor: async (_resource, floor) => { floors.push(floor); } }, 'service/worker');
+    await service.reconcile();
+    expect(floors).toEqual([1]);
+    expect(database.committed.leaseUntil).not.toBeNull();
+  });
+
+  it('export機能が無効の場合はexportテーブルを参照しない', async () => {
+    const database = new TransactionalWarmDatabase(); database.exportActive = true;
+    await new PostgresGenerationWorkerWarmRepository(database).withLock('service/worker', async state => {
+      expect(await state.hasActiveJobs()).toBe(false);
+    });
+    expect(database.exportQueries).toBe(0);
+  });
+
+  it('exportテーブルが存在しない旧DBの場合はgenerationだけで判定する', async () => {
+    const database = new TransactionalWarmDatabase(); database.exportTable = false;
+    await new PostgresGenerationWorkerWarmRepository(database, { includeEpisodeExports: true }).withLock('service/worker', async state => {
+      expect(await state.hasActiveJobs()).toBe(false);
+    });
+    expect(database.exportQueries).toBe(0);
+  });
   it('ロック中にleaseとfloorを更新した場合はcommit後の状態を次の処理へ渡す', async () => {
     const database = new TransactionalWarmDatabase();
     const repository = new PostgresGenerationWorkerWarmRepository(database);
@@ -47,6 +73,9 @@ interface WarmState {
 }
 
 class TransactionalWarmDatabase implements TransactionRunner {
+  public exportActive = false;
+  public exportTable = true;
+  public exportQueries = 0;
   public committed: WarmState = { leaseUntil: null, floor: null, advisoryLocks: 0, rowLocks: 0 };
   public rollbacks = 0;
 
@@ -58,7 +87,7 @@ class TransactionalWarmDatabase implements TransactionRunner {
       rowLocks: this.committed.rowLocks,
     };
     try {
-      const result = await work(new WarmDatabaseClient(pending));
+      const result = await work(new WarmDatabaseClient(pending, this));
       this.committed = pending;
       return result;
     } catch (error) {
@@ -69,12 +98,18 @@ class TransactionalWarmDatabase implements TransactionRunner {
 }
 
 class WarmDatabaseClient implements DatabaseClient {
-  public constructor(private readonly state: WarmState) {}
+  public constructor(private readonly state: WarmState, private readonly database: TransactionalWarmDatabase) {}
 
   public async query<T extends QueryResultRow = QueryResultRow>(
     text: string,
     values?: readonly unknown[],
   ): Promise<QueryResult<T>> {
+    if (text.includes('to_regclass')) return result([{ available: this.database.exportTable }]);
+    if (text.includes('FROM episode_export_jobs')) {
+      if (!this.database.exportTable) throw new Error('export table absent');
+      this.database.exportQueries += 1;
+      return result([{ active: this.database.exportActive }]);
+    }
     if (text.startsWith('SET LOCAL lock_timeout')) {
       return result([]);
     }

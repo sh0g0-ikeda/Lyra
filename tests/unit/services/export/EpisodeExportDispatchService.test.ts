@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { SqsEpisodeExportQueue } from '../../../../src/infrastructure/aws/SqsEpisodeExportQueue.js';
 import type {
   EpisodeExportJobOutboxRecord,
   EpisodeExportJobRepository,
@@ -11,6 +12,48 @@ import {
 const jobId = '44444444-4444-4444-8444-444444444444';
 
 describe('EpisodeExportDispatchService', () => {
+  it('起動失敗でも投入済みoutboxを維持し同じjobの再照会で二重投入しない', async () => {
+    const repository = new FakeRepository();
+    const send = vi.fn(async () => ({ MessageId: 'accepted' }));
+    const requestWarm = vi.fn(async () => { throw new Error('capacity unavailable'); });
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const queue = new SqsEpisodeExportQueue({ send }, 'https://sqs.example.test/generation', 'deployed',
+      { requestWarm });
+    const service = new EpisodeExportDispatchService(repository as unknown as EpisodeExportJobRepository, queue);
+    try {
+      await service.dispatchJob(jobId);
+      await service.dispatchJob(jobId);
+      expect(send).toHaveBeenCalledOnce();
+      expect(requestWarm).toHaveBeenCalledOnce();
+      expect(repository.dispatched).toEqual([{ jobId, messageId: 'accepted' }]);
+      expect(repository.failures).toEqual([]);
+    } finally { warning.mockRestore(); }
+  });
+
+  it('worker起動が応答しない場合も有限時間で投入済みoutboxを一度だけ保存する', async () => {
+    vi.useFakeTimers();
+    const repository = new FakeRepository();
+    const send = vi.fn(async () => ({ MessageId: 'accepted' }));
+    const requestWarm = vi.fn(() => new Promise<void>(() => undefined));
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const queue = new SqsEpisodeExportQueue({ send }, 'https://sqs.example.test/generation', 'deployed',
+      { requestWarm });
+    const service = new EpisodeExportDispatchService(repository as unknown as EpisodeExportJobRepository, queue);
+    const completed = vi.fn();
+    void service.dispatchJob(jobId).then(completed);
+    try {
+      await vi.runAllTimersAsync();
+      await Promise.resolve();
+      expect(completed).toHaveBeenCalledOnce();
+      expect(send).toHaveBeenCalledOnce();
+      expect(requestWarm).toHaveBeenCalledOnce();
+      expect(repository.dispatched).toEqual([{ jobId, messageId: 'accepted' }]);
+      expect(repository.failures).toEqual([]);
+    } finally {
+      warning.mockRestore();
+      vi.useRealTimers();
+    }
+  });
   it('未送信outboxだけをqueue送信後にmessage ID付きで完了する', async () => {
     const repository = new FakeRepository();
     const queue = new FakeQueue();
@@ -82,6 +125,7 @@ class FakeRepository {
 
   public async markDispatched(id: string, messageId: string): Promise<boolean> {
     this.dispatched.push({ jobId: id, messageId });
+    this.record = null;
     return true;
   }
 
