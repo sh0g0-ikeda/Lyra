@@ -9,8 +9,9 @@
 - iOS: signed 1.0.14 build 48 was submitted on December 8, 2026 at 01:46 JST.
   App Store Connect confirmed **Waiting for Review**, submission
   `335712e8-54f8-4442-ac03-6134ba13a96a`. Automatic release after approval is enabled.
-- Android: AAB 116 from code source `998bb1251e66b4856a877f42d6633ed09feeff32` is currently building. Upload and
-  selection remain unconfirmed until that build completes.
+- Android release target: production AAB 1.0.14, version code 116, from the same
+  verified code source. EAS build: `cbd1dc98-5933-4b26-9344-148408bf6229`.
+  Final artifact and Google Play submission outcomes are recorded in PR #283.
 - Production services for this release are deployed: API/Web 190 and Worker 118.
 - Eight unique phone screenshots have been replaced: iPhone source images 1–4
   in the required medium and optional large/Face ID display sizes, and Android
