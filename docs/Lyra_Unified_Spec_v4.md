@@ -502,13 +502,16 @@ responses for another state must preserve the user's current manual selection.
 Selections are scoped to workspace, character, state, saved revision, and job;
 expired or missing candidates cannot remain confirmable.
 
-Mobile import validates local file access, actual image bytes, and the existing
-5 MiB bound before preparing a network upload. JPEG, PNG, and WebP keep their
-original bytes. Starting with native/runtime version 1.0.9, recognized HEIC/HEIF
-photos are converted once on the device into a JPEG cache copy (quality 0.9,
-without resizing). The original photo is never changed or deleted. Both source
-and converted files must contain between 1 byte and 5 MiB; the converted JPEG signature
-and actual size are revalidated before upload. Unsupported containers and failed
+Web and Mobile import validate local access and actual image bytes before upload.
+Version 1.0.14 accepts raster sources up to 20 MiB: JPEG/JFIF, PNG, WebP,
+HEIC/HEIF, AVIF, GIF (first frame), BMP and TIFF. JPEG, PNG and WebP at most
+5 MiB keep their bytes and use the detected MIME; other accepted inputs become
+a JPEG cache copy (quality 0.9, maximum edge 4096 pixels). TIFF decoding is bounded to
+40 megapixels; metadata and pixel ranges are checked before decoding.
+Web HEIC uses a local Blob worker under the static CSP without unsafe evaluation;
+Mobile uses native decoding, with a local TIFF decoder. RAW and SVG are excluded.
+The original is never changed or deleted. Converted JPEG bytes, signature and the
+existing 5 MiB upload bound are revalidated. Unsupported containers and failed
 conversion remain local failures before upload, quote acceptance, or charging.
 Cancelled or stale preparation results cannot start an upload; only generated
 cache copies are cleaned up. Local selection, format, size, conversion, and file
@@ -534,6 +537,16 @@ only bounded, verified PDF files in the app's cache/files directories are accept
 Android 9 and earlier retain SAF, and iOS, image and ZIP exports retain their
 existing behavior. The module ships in a new APK on an isolated internal channel;
 it must not be delivered as JavaScript-only OTA to a runtime lacking the module.
+One reader export action automatically saves the completed PDF once. Explicit
+retry reuses a completed job; ambiguous creation retains its idempotency key.
+Transfers have a finite deadline and expired jobs offer explicit recreation.
+Shared-queue exports retain generation-worker capacity while unexpired queued or
+processing exports exist. This predicate is disabled for dedicated export queues
+and feature-OFF deployments; older schemas retain the generation-only predicate.
+Page skeleton refresh with preserved page IDs retains each page's exact
+`layout_config.style_reference`, including explicit clears and compiled metadata.
+Updated clients save draft style before autofill and restore surviving pages before
+dispatching autofill; later edits and per-page overrides remain scoped to their page.
 The reader's enlarged, centered bottom controls sit above the tab bar with 12 dp
 spacing; the tab bar owns the bottom system inset.
 

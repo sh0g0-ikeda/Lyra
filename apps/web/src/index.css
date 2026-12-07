@@ -52,10 +52,13 @@ body::before {
     radial-gradient(ellipse at 95% 8%, rgba(143, 107, 255, 0.24), transparent 48%),
     radial-gradient(ellipse at 4% 64%, rgba(143, 107, 255, 0.19), transparent 46%),
     radial-gradient(ellipse at 70% 100%, rgba(217, 199, 255, 0.08), transparent 42%),
-    radial-gradient(1px 1px at 23px 47px, rgba(255, 253, 248, 0.45) 45%, transparent 75%),
-    radial-gradient(1px 1px at 107px 131px, rgba(217, 199, 255, 0.4) 45%, transparent 75%),
-    radial-gradient(1.5px 1.5px at 193px 61px, rgba(230, 194, 124, 0.45) 35%, transparent 75%);
-  background-size: auto, auto, auto, 251px 293px, 373px 421px, 557px 487px;
+    radial-gradient(0.8px 0.8px at 23px 47px, rgba(255, 253, 248, 0.72) 45%, transparent 85%),
+    radial-gradient(1px 1px at 67px 31px, rgba(217, 199, 255, 0.68) 45%, transparent 85%),
+    radial-gradient(0.7px 0.7px at 31px 87px, rgba(255, 253, 248, 0.48) 40%, transparent 85%),
+    radial-gradient(1px 1px at 107px 131px, rgba(217, 199, 255, 0.7) 45%, transparent 85%),
+    radial-gradient(1.6px 1.6px at 43px 73px, rgba(255, 241, 207, 0.85) 30%, transparent 85%),
+    radial-gradient(1.4px 1.4px at 193px 61px, rgba(230, 194, 124, 0.75) 35%, transparent 85%);
+  background-size: auto, auto, auto, 73px 89px, 113px 127px, 137px 103px, 173px 211px, 283px 317px, 397px 367px;
 }
 
 #root {

@@ -13,6 +13,7 @@ const {
   savePdfToDownloadsMock,
   requireOptionalNativeModuleMock,
   downloadAsyncMock,
+  cancelDownloadMock,
   deleteAsyncMock,
   fileDeleteMock,
   fileCopyMock,
@@ -28,6 +29,7 @@ const {
   savePdfToDownloadsMock: vi.fn(),
   requireOptionalNativeModuleMock: vi.fn(),
   downloadAsyncMock: vi.fn(),
+  cancelDownloadMock: vi.fn().mockResolvedValue(undefined),
   deleteAsyncMock: vi.fn(),
   fileDeleteMock: vi.fn(),
   fileCopyMock: vi.fn(),
@@ -51,6 +53,7 @@ vi.mock('expo-file-system/legacy', () => ({
   cacheDirectory: 'file:///cache/',
   documentDirectory: 'file:///documents/',
   downloadAsync: downloadAsyncMock,
+  createDownloadResumable: (url: string, fileUri: string, options: unknown) => ({ downloadAsync: () => downloadAsyncMock(url, fileUri, options), cancelAsync: cancelDownloadMock }),
   deleteAsync: deleteAsyncMock
 }));
 
@@ -95,6 +98,21 @@ beforeEach(() => {
 });
 
 describe('mobile download filenames', () => {
+  it('PDF取得が応答しない場合は3分で中断し保存処理を始めない', async () => {
+    vi.useFakeTimers();
+    try {
+      cancelDownloadMock.mockResolvedValue(undefined);
+      downloadAsyncMock.mockReturnValue(new Promise(() => undefined));
+      const pending = downloadExternalFile({ url: 'https://downloads.example.test/file.pdf', filename: 'file.pdf', mimeType: 'application/pdf' });
+      const settled = pending.catch(error => error);
+      await vi.advanceTimersByTimeAsync(180000);
+      expect(cancelDownloadMock).toHaveBeenCalledTimes(1);
+      expect(await settled).toMatchObject({ code: 'NETWORK_UNAVAILABLE' });
+      expect(savePdfToDownloadsMock).not.toHaveBeenCalled();
+      expect(shareAsyncMock).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
   it('ユーザー指定名からパストラバーサルと予約文字を除去しPNG拡張子を維持する', async () => {
     downloadAsyncMock.mockResolvedValue({ status: 200, uri: 'file:///cache/my-story-.png' });
     isAvailableAsyncMock.mockResolvedValue(true);

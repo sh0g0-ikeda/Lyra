@@ -1,5 +1,5 @@
 import { SendMessageCommand } from '@aws-sdk/client-sqs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   SqsEpisodeExportQueue,
   type EpisodeExportQueueClient,
@@ -9,6 +9,38 @@ const queueUrl = 'https://sqs.ap-northeast-1.amazonaws.com/123/lyra-export';
 const jobId = '44444444-4444-4444-8444-444444444444';
 
 describe('SqsEpisodeExportQueue', () => {
+  it('共有queueの受付確認後にだけworkerを起動する', async () => {
+    const order: string[] = [];
+    const queue = new SqsEpisodeExportQueue({ send: async () => { order.push('accepted'); return { MessageId: 'message-1' }; } }, queueUrl, 'deployed',
+      { requestWarm: async () => { order.push('warm'); } });
+    await expect(queue.enqueue(jobId)).resolves.toEqual({ messageId: 'message-1' });
+    expect(order).toEqual(['accepted', 'warm']);
+  });
+
+  it('worker起動失敗の場合も受付済みmessage IDを維持する', async () => {
+    const client = new FakeClient();
+    const requestWarm = vi.fn(async () => { throw new Error('private capacity error'); });
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await expect(new SqsEpisodeExportQueue(client, queueUrl, 'deployed', { requestWarm }).enqueue(jobId)).resolves.toEqual({ messageId: 'message-1' });
+      expect(requestWarm).toHaveBeenCalledOnce();
+      expect(client.commands).toHaveLength(1);
+      expect(warning.mock.calls.flat().join(' ')).not.toContain('private capacity error');
+    } finally { warning.mockRestore(); }
+  });
+
+  it('queue受付失敗の場合はworkerを起動しない', async () => {
+    const client = new FakeClient(); client.response = {};
+    const requestWarm = vi.fn(async () => undefined);
+    await expect(new SqsEpisodeExportQueue(client, queueUrl, 'deployed', { requestWarm }).enqueue(jobId)).rejects.toThrow();
+    expect(requestWarm).not.toHaveBeenCalled();
+  });
+
+  it('専用queueの場合は共有workerを起動しない', async () => {
+    const requestWarm = vi.fn(async () => undefined);
+    await new SqsEpisodeExportQueue(new FakeClient(), queueUrl, 'v1', { requestWarm }).enqueue(jobId);
+    expect(requestWarm).not.toHaveBeenCalled();
+  });
   it('専用queueへversion付きjob IDだけを送る', async () => {
     const client = new FakeClient();
     const queue = new SqsEpisodeExportQueue(client, queueUrl);

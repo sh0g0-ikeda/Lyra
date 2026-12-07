@@ -27,3 +27,6 @@
 !apps/mobile/modules/lyra-downloads/android/src
 !apps/mobile/modules/lyra-downloads/android/src/main
 !apps/mobile/modules/lyra-downloads/android/src/main/**
+!packages
+!packages/image-input
+!packages/image-input/tiff.ts

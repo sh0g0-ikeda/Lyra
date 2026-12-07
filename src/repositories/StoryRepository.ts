@@ -2689,7 +2689,16 @@ export class PostgresStoryRepository
           await transactionClient.query(
             `
             UPDATE pages
-            SET layout_config = $2::jsonb,
+             SET layout_config = CASE
+                   WHEN pages.layout_config ? 'style_reference'
+                     THEN jsonb_set(
+                       $2::jsonb,
+                       '{style_reference}',
+                       pages.layout_config->'style_reference',
+                       true
+                     )
+                   ELSE $2::jsonb
+                 END,
                 status = 'designing',
                 updated_at = clock_timestamp()
             WHERE id = $1

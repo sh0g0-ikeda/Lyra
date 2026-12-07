@@ -24,9 +24,17 @@ suite('page skeleton generated image preservation', () => {
       overwriteExisting: true, preserveGeneratedImages: true,
     })).resolves.toMatchObject({ pagesCreated: 1, panelsCreated: 1, replacedExisting: true });
 
-    expect((await database.pool.query('SELECT id, generated_image, status FROM pages WHERE id=$1', [fixture.pageId])).rows[0]).toMatchObject({
+    expect((await database.pool.query('SELECT id, generated_image, status, layout_config FROM pages WHERE id=$1', [fixture.pageId])).rows[0]).toMatchObject({
       id: fixture.pageId, generated_image: fixture.image, status: 'designing',
+      layout_config: {
+        type: 'template', template_id: 'splash_1', panel_count: 1,
+        style_reference: {
+          title: 'saved sumi-e', notes: 'dry brush', compiled_brief: 'preserved compiled direction',
+          anchors: { line_treatment: ['dry ink'] },
+        },
+      },
     });
+    expect((await database.pool.query<{ layout_config: Record<string, unknown> }>('SELECT layout_config FROM pages WHERE id=$1', [fixture.pageId])).rows[0]?.layout_config.unrelated_setting).toBeUndefined();
     expect((await database.pool.query('SELECT count(*)::int AS count FROM panels WHERE page_id=$1', [fixture.pageId])).rows[0]?.count).toBe(1);
     expect((await database.pool.query('SELECT count(*)::int AS count FROM panel_frames WHERE page_id=$1', [fixture.pageId])).rows[0]?.count).toBe(1);
     expect((await database.pool.query('SELECT text FROM balloons WHERE page_id=$1', [fixture.pageId])).rows[0]?.text).toBe('saved balloon');
@@ -50,6 +58,25 @@ suite('page skeleton generated image preservation', () => {
     })).rejects.toMatchObject({ code: 'CONFLICT' });
   });
 
+  it('safe overwrite keeps an explicit cleared style null instead of applying a fallback', async () => {
+    const fixture = await insertFixture();
+    await database.pool.query(
+      "UPDATE pages SET layout_config = jsonb_build_object('style_reference', NULL) WHERE id=$1",
+      [fixture.pageId],
+    );
+    const repository = new PostgresStoryRepository(database.database, database.database);
+    await repository.createPageSkeleton(fixture.episodeId, fixture.userId, plan(1), {
+      overwriteExisting: true, preserveGeneratedImages: true,
+    });
+
+    const row = (await database.pool.query<{ layout_config: Record<string, unknown> }>(
+      'SELECT layout_config FROM pages WHERE id=$1', [fixture.pageId],
+    )).rows[0];
+    expect(row?.layout_config).toMatchObject({
+      type: 'template', template_id: 'splash_1', style_reference: null,
+    });
+  });
+
   it('legacy overwrite without the preserve flag retains delete-and-recreate behavior', async () => {
     const fixture = await insertFixture();
     const repository = new PostgresStoryRepository(database.database, database.database);
@@ -66,7 +93,14 @@ suite('page skeleton generated image preservation', () => {
     await database.pool.query("INSERT INTO works(id,user_id,title) VALUES($1,$2,'preserve')", [workId, userId]);
     await database.pool.query('INSERT INTO chapters(id,work_id,"order") VALUES($1,$2,1)', [chapterId, workId]);
     await database.pool.query('INSERT INTO episodes(id,chapter_id,"order",estimated_pages,page_skeleton_generated) VALUES($1,$2,1,1,TRUE)', [episodeId, chapterId]);
-    await database.pool.query('INSERT INTO pages(id,episode_id,page_number,generated_image,status) VALUES($1,$2,1,$3::jsonb,\'generated\')', [pageId, episodeId, JSON.stringify(image)]);
+    const layoutConfig = {
+      unrelated_setting: 'must not survive skeleton replacement',
+      style_reference: {
+        title: 'saved sumi-e', notes: 'dry brush', compiled_brief: 'preserved compiled direction',
+        anchors: { line_treatment: ['dry ink'] },
+      },
+    };
+    await database.pool.query('INSERT INTO pages(id,episode_id,page_number,generated_image,status,layout_config) VALUES($1,$2,1,$3::jsonb,\'generated\',$4::jsonb)', [pageId, episodeId, JSON.stringify(image), JSON.stringify(layoutConfig)]);
     await database.pool.query('INSERT INTO panels(page_id,"order") VALUES($1,1)', [pageId]);
     await database.pool.query("INSERT INTO balloons(page_id,text,position) VALUES($1,'saved balloon','{}'::jsonb)", [pageId]);
     return { userId, episodeId, pageId, image };

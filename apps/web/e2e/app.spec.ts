@@ -2193,7 +2193,7 @@ test('キャラ編集では画像取り込みを自由記述の前に置き不�
   await expect(editorSection.getByText('Upload an image to add a character', { exact: true })).toBeVisible();
   await expect(editorSection.locator('input[type="file"]')).toHaveAttribute(
     'accept',
-    'image/png,image/jpeg,image/webp',
+    '.jpg,.jpeg,.jfif,.png,.webp,.heic,.heif,.gif,.bmp,.avif,.tif,.tiff',
   );
 
   const importPrecedesFreeDescription = await editorSection.evaluate((section) => {
@@ -2532,6 +2532,111 @@ test(`単一のページ設計操作は骨格完了後にだけ自動入力を�
   expect(pageGenerationRequests).toBe(0);
 });
 }
+
+test('漫画設定の自動入力は保存した画風を骨格後に復元してからautofillへ渡す', async ({ page }) => {
+  await seedEnglishUi(page);
+  await seedAuthenticatedSession(page);
+  const operations: string[] = [];
+  const pageWrites: Record<string, unknown>[] = [];
+  let storedPage = {
+    ...pageRecord,
+    layout_config: { ...pageRecord.layout_config } as Record<string, unknown>,
+  };
+  let storedPages = [storedPage];
+  await page.route('**/api/**', async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === `/api/episodes/${episode.id}/pages` && request.method() === 'GET') {
+      await route.fulfill({ json: { pages: storedPages } });
+      return;
+    }
+    const pageUpdateId = /^\/api\/pages\/([^/]+)$/u.exec(pathname)?.[1];
+    if (pageUpdateId !== undefined && request.method() === 'PUT') {
+      const payload = request.postDataJSON() as Record<string, unknown>;
+      operations.push(pageWrites.length === 0 ? 'save-style' : pageUpdateId === pageRecord.id ? 'restore-style' : 'style-new-page');
+      pageWrites.push({ page_id: pageUpdateId, ...payload });
+      const current = storedPages.find((candidate) => candidate.id === pageUpdateId)!;
+      const updated = {
+        ...current,
+        layout_config: { ...current.layout_config, style_reference: payload.style_reference },
+        updated_at: `2026-12-07T00:00:0${pageWrites.length}.000Z`,
+      };
+      storedPages = storedPages.map((candidate) => candidate.id === pageUpdateId ? updated : candidate);
+      storedPage = pageUpdateId === pageRecord.id ? updated : storedPage;
+      await route.fulfill({ json: updated });
+      return;
+    }
+    if (pathname === `/api/episodes/${episode.id}/generate-page-skeleton` && request.method() === 'POST') {
+      operations.push('skeleton');
+      storedPage = {
+        ...storedPage,
+        layout_config: { type: 'template', template_id: '3-panel-standard' },
+        updated_at: '2026-12-07T00:00:01.500Z',
+      };
+      storedPages = [storedPage, {
+        ...storedPage,
+        id: 'new-style-page',
+        page_number: 2,
+        layout_config: { type: 'template', template_id: '3-panel-standard' },
+      }];
+      await route.fulfill({ json: { pages_created: 2, panels_created: 4 } });
+      return;
+    }
+    if (pathname === `/api/episodes/${episode.id}/autofill-pages-from-story` && request.method() === 'POST') {
+      operations.push('autofill');
+      await route.fulfill({ json: { job_id: 'style-autofill-job' } });
+      return;
+    }
+    await mockApi(route);
+  });
+
+  await page.goto('/');
+  await openMangaStep(page, '3. Pages');
+  const style = page.getByRole('textbox', { name: 'Art style reference', exact: true });
+  const notes = page.getByRole('textbox', { name: 'Visual direction notes', exact: true });
+  await style.fill('  Preserved sumi-e direction  ');
+  await notes.fill('  Keep dry-brush line texture  ');
+  page.on('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: 'Autofill manga settings', exact: true }).click();
+
+  await expect.poll(() => operations).toEqual(['save-style', 'skeleton', 'restore-style', 'style-new-page', 'autofill']);
+  expect(pageWrites).toEqual([
+    expect.objectContaining({ page_id: pageRecord.id, style_reference: { title: 'Preserved sumi-e direction', notes: 'Keep dry-brush line texture' } }),
+    expect.objectContaining({ page_id: pageRecord.id, style_reference: { title: 'Preserved sumi-e direction', notes: 'Keep dry-brush line texture' } }),
+    expect.objectContaining({ page_id: 'new-style-page', style_reference: { title: 'Preserved sumi-e direction', notes: 'Keep dry-brush line texture' } }),
+  ]);
+  await expect(style).toHaveValue('Preserved sumi-e direction');
+  await expect(notes).toHaveValue('Keep dry-brush line texture');
+});
+
+test('PDF画像取得が応答しない場合は待機を解除して再試行可能なエラーを表示する', async ({ page }) => {
+  await seedEnglishUi(page);
+  await seedAuthenticatedSession(page);
+  await page.addInitScript(() => {
+    const nativeSetTimeout = window.setTimeout.bind(window);
+    window.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) =>
+      nativeSetTimeout(handler, timeout === 30_000 ? 20 : timeout, ...args)) as typeof window.setTimeout;
+  });
+  await page.route('**/api/**', async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname === `/api/pages/${pageRecord.id}/export-image`) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await route.abort();
+      return;
+    }
+    await mockApi(route);
+  });
+
+  await page.goto('/');
+  await openMangaStep(page, '3. Pages');
+  const exportSection = page.getByRole('heading', { name: 'Export', exact: true }).locator('xpath=ancestor::section[1]');
+  await exportSection.getByRole('button', { name: 'Export all', exact: true }).click();
+
+  await expect(page.locator('.notice.error')).toContainText(
+    'Page export took too long. Check your connection and try exporting again.',
+  );
+  await expect(exportSection.getByRole('button', { name: 'Export all', exact: true })).toBeEnabled();
+});
 
 test('骨格jobが失敗した場合は自動入力せず単一操作から再試行できる', async ({ page }) => {
   await seedEnglishUi(page);

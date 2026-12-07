@@ -117,6 +117,40 @@ describePostgres('generation worker warm control', () => {
     }
   });
 
+  it.each([
+    { status: 'queued', expired: false, include: true, expected: 1 },
+    { status: 'processing', expired: false, include: true, expected: 1 },
+    { status: 'queued', expired: true, include: true, expected: 0 },
+    { status: 'processing', expired: true, include: true, expected: 0 },
+    { status: 'canceled', expired: false, include: true, expected: 0 },
+    { status: 'queued', expired: false, include: false, expected: 0 },
+  ] as const)('export $status / expired=$expired / include=$include の場合は最低台数$expectedになる', async ({ status, expired, include, expected }) => {
+    const userId = randomUUID(); const workId = randomUUID(); const chapterId = randomUUID(); const episodeId = randomUUID();
+    const jobId = randomUUID(); const pageId = randomUUID();
+    await pool.query('INSERT INTO users (id, supabase_id, email, display_name) VALUES ($1, $2, $3, $4)',
+      [userId, randomUUID(), userId + '@example.test', 'Export warm test']);
+    try {
+      await pool.query('INSERT INTO works (id, user_id, title) VALUES ($1, $2, $3)', [workId, userId, 'Export warm']);
+      await pool.query('INSERT INTO chapters (id, work_id, "order") VALUES ($1, $2, 1)', [chapterId, workId]);
+      await pool.query('INSERT INTO episodes (id, chapter_id, "order") VALUES ($1, $2, 1)', [episodeId, chapterId]);
+      await pool.query(`INSERT INTO episode_export_jobs
+        (id, user_id, episode_id, format, filename, page_ids, page_snapshot, request_fingerprint, idempotency_key, created_at, expires_at)
+        VALUES ($1::uuid, $2, $3, 'pdf', 'test.pdf', $4::uuid[], $5::jsonb, $6, $1::uuid::text,
+          NOW() - INTERVAL '2 hours', NOW() + $7::int * INTERVAL '1 hour')`,
+      [jobId, userId, episodeId, [pageId], JSON.stringify([{ pageId, pageNumber: 1, s3Key: 'fixture.png', mimeType: 'image/png' }]), 'a'.repeat(64), expired ? -1 : 1]);
+      if (status === 'processing') await pool.query(`UPDATE episode_export_jobs SET status = 'processing', progress_stage = 'loading_images', progress_percent = 1,
+        started_at = NOW(), updated_at = NOW(), processing_lease_token = $2, last_heartbeat_at = NOW(), processing_lease_expires_at = NOW() + INTERVAL '15 minutes' WHERE id = $1`, [jobId, randomUUID()]);
+      if (status === 'canceled') await pool.query("UPDATE episode_export_jobs SET status = 'canceled', progress_stage = 'canceled', completed_at = NOW(), updated_at = NOW() WHERE id = $1", [jobId]);
+      const floor = new MemoryFloor();
+      await new GenerationWorkerWarmService(new PostgresGenerationWorkerWarmRepository(new PoolTransactionDatabase(pool), { includeEpisodeExports: include }), floor, resourceId).reconcile();
+      expect(floor.calls.map(call => call.floor)).toEqual([expected]);
+    } finally {
+      await pool.query('DELETE FROM episode_export_jobs WHERE id = $1', [jobId]);
+      await pool.query('DELETE FROM works WHERE id = $1', [workId]);
+      await pool.query('DELETE FROM users WHERE id = $1', [userId]);
+    }
+  });
+
   function createService(floor: GenerationWorkerFloorPort, reportFailure?: () => void): GenerationWorkerWarmService {
     return new GenerationWorkerWarmService(
       new PostgresGenerationWorkerWarmRepository(new PoolTransactionDatabase(pool)),

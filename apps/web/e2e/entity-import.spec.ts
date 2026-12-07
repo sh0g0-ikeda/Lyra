@@ -199,7 +199,8 @@ async function open(page: Page, state: State, tab: 'Entities' | 'Story' | 'Pages
   await page.getByRole('navigation', { name: 'Manga creation steps' }).getByRole('button', { name: stepLabel, exact: true }).click();
 }
 
-const imageFile = { name: 'reference.png', mimeType: 'image/png', buffer: Buffer.from('candidate-image') };
+const imagePngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=';
+const imageFile = { name: 'reference.png', mimeType: 'image/png', buffer: Buffer.from(imagePngBase64, 'base64') };
 
 // Design contract (Unified Spec §§2, 6, 7, 10): a paid import analysis may
 // auto-confirm only its exact accepted upload token. It must never start preview
@@ -458,11 +459,12 @@ test('同tickのimport再送を一回に絞り、new draftを一度だけ作成�
   };
   await open(page, state, 'Entities');
   await page.getByRole('button', { name: 'New character', exact: true }).first().click();
-  await page.locator('input[type=file]').evaluate((input) => {
-    const transfer = new DataTransfer(); transfer.items.add(new File(['candidate'], 'candidate.png', { type: 'image/png' }));
+  await page.locator('input[type=file]').evaluate((input, base64) => {
+    const bytes = Uint8Array.from(atob(base64), character => character.charCodeAt(0));
+    const transfer = new DataTransfer(); transfer.items.add(new File([bytes], 'candidate.png', { type: 'image/png' }));
     Object.defineProperty(input, 'files', { configurable: true, value: transfer.files });
     input.dispatchEvent(new Event('change', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true }));
-  });
+  }, imagePngBase64);
   await expect.poll(() => imports).toBe(1); release();
   await expect(page.locator('.notice.success')).toBeVisible();
   expect({ imports, creates, binds, confirmations }).toEqual({ imports: 1, creates: 1, binds: 1, confirmations: 1 });
@@ -482,10 +484,29 @@ test('Storyでは非推奨のscene入力を隠し、初期表示でscene書込�
 
 test('ページ設計開始に失敗した場合は未保存のpage入力を消さない', async ({ page }) => {
   const state = createState();
+  let pageSaves = 0;
+  let skeletonRequests = 0;
   state.handleWrite = async (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (path === `/api/pages/${pageRecord.id}` && route.request().method() === 'PUT') {
+      pageSaves += 1;
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      expect(body.style_reference).toEqual({ title: 'Keep after failure', notes: null });
+      const saved = {
+        ...pageRecord,
+        layout_config: { ...pageRecord.layout_config, style_reference: body.style_reference },
+        updated_at: '2026-10-05T00:00:01.000Z',
+      };
+      state.pages = [saved];
+      await route.fulfill({ json: saved });
+      return;
+    }
     if (path === `/api/episodes/${episode.id}` && route.request().method() === 'PUT') { await route.fulfill({ json: episode }); return; }
-    if (path === `/api/episodes/${episode.id}/generate-page-skeleton`) { await route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: 'skeleton failed' } } }); return; }
+    if (path === `/api/episodes/${episode.id}/generate-page-skeleton`) {
+      skeletonRequests += 1;
+      await route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: 'skeleton failed' } } });
+      return;
+    }
     throw new Error(`Unexpected write ${path}`);
   };
   await open(page, state, 'Pages');
@@ -493,6 +514,7 @@ test('ページ設計開始に失敗した場合は未保存のpage入力を消�
   page.on('dialog', (dialog) => dialog.accept());
   await page.getByRole('button', { name: 'Autofill manga settings', exact: true }).click();
   await expect(page.locator('.notice.error')).toBeVisible(); await expect(style).toHaveValue('Keep after failure');
+  expect({ pageSaves, skeletonRequests }).toEqual({ pageSaves: 1, skeletonRequests: 1 });
 });
 
 test('panel削除はdirty framesを一度の確認で守りnonselected削除後も選択を維持する', async ({ page }) => {

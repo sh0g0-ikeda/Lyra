@@ -23,7 +23,7 @@ let startingEpisode: { id: string; chapter_id: string; updated_at: string; start
 const updateStartingStates = vi.fn();
 const getProductionNotesCapabilities = vi.fn();
 const getEpisodes = vi.fn();
-const { action, createQuote, dirtyRegistration, quoteAccept, quoteHarness, quoteOpen, fetchEntities, getPage, openUrl, confirmAction, generatePageSkeleton, autofillStory, replaceFrames, updateSelection, invalidateQueries } = vi.hoisted(() => ({
+const { action, createQuote, dirtyRegistration, quoteAccept, quoteHarness, quoteOpen, fetchEntities, getPage, getPages, openUrl, confirmAction, generatePageSkeleton, autofillStory, replaceFrames, updateSelection, invalidateQueries } = vi.hoisted(() => ({
   action: vi.fn(),
   createQuote: vi.fn(),
   dirtyRegistration: vi.fn(),
@@ -32,6 +32,7 @@ const { action, createQuote, dirtyRegistration, quoteAccept, quoteHarness, quote
   quoteOpen: vi.fn(),
   fetchEntities: vi.fn(),
   getPage: vi.fn(),
+  getPages: vi.fn(),
   openUrl: vi.fn().mockResolvedValue(undefined),
   confirmAction: vi.fn(),
   generatePageSkeleton: vi.fn(),
@@ -40,7 +41,7 @@ const { action, createQuote, dirtyRegistration, quoteAccept, quoteHarness, quote
   updateSelection: vi.fn(),
   invalidateQueries: vi.fn().mockResolvedValue(undefined)
 }));
-const api = { getPage, getProductionNotesCapabilities, getEpisodes, updatePage: action, updatePanel: action, updateEpisode: updateStartingStates, generatePage: action, generatePageSkeleton, autofillEpisodePagesFromStory: autofillStory, replaceFrames };
+const api = { getPage, getPages, getProductionNotesCapabilities, getEpisodes, updatePage: action, updatePanel: action, updateEpisode: updateStartingStates, generatePage: action, generatePageSkeleton, autofillEpisodePagesFromStory: autofillStory, replaceFrames };
 let root: ReactTestRenderer | undefined;
 vi.mock('@react-navigation/native', () => ({ useNavigation: () => ({ navigate: action }), useIsFocused: () => true }));
 vi.mock('react-native', () => ({ PanResponder: { create: () => ({ panHandlers: {} }) }, Keyboard: { dismiss: vi.fn() }, Linking: { openURL: openUrl }, Modal: 'modal', Pressable: 'button', ScrollView: 'scroll', Text: 'text', View: 'view', StyleSheet: { create: <T,>(styles: T): T => styles } }));
@@ -114,7 +115,7 @@ beforeEach(() => {
   automaticReopen = true; startingAvailable = false; productionNotesAvailable = false; productionNotesPlanningEnabled = false; startingEpisode = undefined; page.status = 'designing'; updateStartingStates.mockReset();
   getProductionNotesCapabilities.mockReset().mockImplementation(async () => ({ enabled: productionNotesAvailable }));
   getEpisodes.mockReset().mockImplementation(async () => ({ episodes: [{ ...startingEpisode, id: 'episode', production_notes_enabled: productionNotesPlanningEnabled }] }));
-  action.mockReset(); createQuote.mockReset(); dirtyRegistration.mockReset(); quoteAccept.mockReset(); quoteOpen.mockReset(); getPage.mockReset(); confirmAction.mockReset(); generatePageSkeleton.mockReset(); autofillStory.mockReset(); replaceFrames.mockReset(); updateSelection.mockReset(); invalidateQueries.mockReset();
+  action.mockReset(); createQuote.mockReset(); dirtyRegistration.mockReset(); quoteAccept.mockReset(); quoteOpen.mockReset(); getPage.mockReset(); getPages.mockReset(); confirmAction.mockReset(); generatePageSkeleton.mockReset(); autofillStory.mockReset(); replaceFrames.mockReset(); updateSelection.mockReset(); invalidateQueries.mockReset();
   quoteHarness.prepare = null;
   screenSelection = { organizationId: null, workId: 'work', chapterId: 'chapter', episodeId: 'episode', pageId: 'page', entityId: null };
   workspaceSelection = { selectedWorkId: 'work', selectedEpisodeId: 'episode' };
@@ -125,6 +126,7 @@ beforeEach(() => {
     return true;
   });
   openUrl.mockResolvedValue(undefined); generatePageSkeleton.mockResolvedValue({ job_id: 'skeleton-job', queued: true, story_plan_applied: false }); autofillStory.mockResolvedValue({ job_id: 'autofill-job', queued: true }); replaceFrames.mockResolvedValue({ frames });
+  getPages.mockImplementation(async () => ({ pages: queryData.pages.pages.flatMap((entry) => entry.pages) }));
   invalidateQueries.mockResolvedValue(undefined);
   moreEntities=false; page.layout_config={}; queryData.pages={pages:[{pages:[page]}],pageParams:[null]}; queryData.panels={panels}; queryData.frames={frames}; queryData.entities.pages=[{entities:[]}]; panels[0].entities=[]; panels[0].dialogue=[];
   skeletonCapability = { preserve_generated_images: true };
@@ -409,6 +411,9 @@ describe('実際のPagesScreenの工程構成', () => {
     });
 
     expect(action).toHaveBeenCalledOnce();
+    expect(action).toHaveBeenCalledWith('page', expect.objectContaining({
+      style_reference: { title: '保存して生成する画風', notes: null }
+    }), null);
     expect(getPage).toHaveBeenCalledWith('page', null);
     expect(createQuote).toHaveBeenCalledOnce();
     expect(createQuote).toHaveBeenCalledWith(expect.objectContaining({
@@ -487,7 +492,7 @@ describe('実際のPagesScreenの工程構成', () => {
     const confirm = confirmAction.mock.lastCall?.[0] as { onConfirm: () => void };
     expect(typeof confirm.onConfirm).toBe('function');
     await act(async () => { confirm.onConfirm(); await Promise.resolve(); });
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
     expect(generatePageSkeleton).toHaveBeenCalledOnce();
     expect(autofillStory).not.toHaveBeenCalled();
     const job = root!.root.findAllByType('JobStatusCard').find((node) => node.props.jobId === 'skeleton-job');
@@ -515,6 +520,98 @@ describe('実際のPagesScreenの工程構成', () => {
     const job = root!.root.findAllByType('JobStatusCard').find((node) => node.props.jobId === 'skeleton-job');
     await act(async () => { await job?.props.onCompleted(); });
     expect(autofillStory).toHaveBeenCalledExactlyOnceWith('episode', 'ja', null, undefined, false);
+  });
+
+  it('自動入力前に保存した画風を骨格完了後に同じページへ復元してからautofillする', async () => {
+    getPages.mockResolvedValue({ pages: [page, { ...page, id: 'new-page', page_number: 2 }] });
+    action.mockImplementation(async (_pageId, payload) => ({
+      ...page,
+      layout_config: {
+        ...page.layout_config,
+        style_reference: (payload as { style_reference?: unknown }).style_reference,
+      },
+    }));
+    await act(async () => { root = create(<PagesScreen />); });
+    const style = root!.root.findAllByType('field').find(
+      (node) => node.props.label === '参考にしたい作品・画風'
+    )!;
+    const notes = root!.root.findAllByType('field').find(
+      (node) => node.props.label === '線、色、雰囲気など守りたいこと'
+    )!;
+    await act(async () => {
+      style.props.onChangeText('  保存済みの墨絵画風  ');
+      notes.props.onChangeText('  かすれた線を維持  ');
+    });
+    await act(async () => {
+      root!.root.findByProps({ testID: 'page-story-autofill-primary' }).props.onPress();
+      await Promise.resolve();
+    });
+    const confirm = confirmAction.mock.lastCall?.[0] as { onConfirm: () => void };
+    await act(async () => { confirm.onConfirm(); await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+    expect(action).toHaveBeenCalledWith('page', expect.objectContaining({
+      style_reference: { title: '保存済みの墨絵画風', notes: 'かすれた線を維持' }
+    }), null);
+    expect(autofillStory).not.toHaveBeenCalled();
+
+    const job = root!.root.findAllByType('JobStatusCard').find((node) => node.props.jobId === 'skeleton-job');
+    await act(async () => { await job?.props.onCompleted(); });
+    await vi.waitFor(() => expect(autofillStory).toHaveBeenCalledOnce());
+
+    const styleWrites = action.mock.calls.filter((call) =>
+      typeof call[1] === 'object' && call[1] !== null && 'style_reference' in call[1]
+    );
+    expect(getPages).toHaveBeenCalledWith('episode', null);
+    expect(styleWrites).toHaveLength(3);
+    expect(styleWrites[1]?.[1]).toEqual(expect.objectContaining({
+      style_reference: { title: '保存済みの墨絵画風', notes: 'かすれた線を維持' }
+    }));
+    expect(styleWrites[1]?.[2]).toBeNull();
+    expect(styleWrites[2]).toEqual([
+      'new-page',
+      { style_reference: { title: '保存済みの墨絵画風', notes: 'かすれた線を維持' } },
+      null,
+    ]);
+    expect(autofillStory).toHaveBeenCalledOnce();
+    const restoredStyleWriteIndex = action.mock.calls.findLastIndex((call) =>
+      typeof call[1] === 'object' && call[1] !== null && 'style_reference' in call[1]
+    );
+    expect(action.mock.invocationCallOrder[restoredStyleWriteIndex]).toBeLessThan(autofillStory.mock.invocationCallOrder[0]!);
+  });
+
+  it('骨格後の画風復元に失敗した場合はautofillせず後から入力した画風を保持する', async () => {
+    let pageWrites = 0;
+    action.mockImplementation(async (resourceId, payload) => {
+      if (resourceId !== 'page') return undefined;
+      pageWrites += 1;
+      if (pageWrites === 2) throw new Error('style restore failed');
+      return {
+        ...page,
+        layout_config: {
+          ...page.layout_config,
+          style_reference: (payload as { style_reference?: unknown }).style_reference,
+        },
+      };
+    });
+    await act(async () => { root = create(<PagesScreen />); });
+    const style = (): ReactTestRenderer['root'] => root!.root.findAllByType('field').find(
+      (node) => node.props.label === '参考にしたい作品・画風'
+    )!;
+    await act(async () => style().props.onChangeText('自動入力へ保存した画風'));
+    await act(async () => {
+      root!.root.findByProps({ testID: 'page-story-autofill-primary' }).props.onPress();
+      await Promise.resolve();
+    });
+    const confirm = confirmAction.mock.lastCall?.[0] as { onConfirm: () => void };
+    await act(async () => { confirm.onConfirm(); await new Promise((resolve) => setTimeout(resolve, 0)); });
+    await act(async () => style().props.onChangeText('骨格待機中に追記した画風'));
+
+    const job = root!.root.findAllByType('JobStatusCard').find((node) => node.props.jobId === 'skeleton-job');
+    await act(async () => { await job?.props.onCompleted(); await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+    expect(pageWrites).toBe(2);
+    expect(autofillStory).not.toHaveBeenCalled();
+    expect(style().props.value).toBe('骨格待機中に追記した画風');
   });
 
   it.each([false, true])('新版は保存後の演出指示を再読込して骨格とautofillへ同じ指定を渡す（本文コマンド=%s）', async (inlineCommands) => {

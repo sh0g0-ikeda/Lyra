@@ -90,6 +90,38 @@ const isImageMimeType = (mimeType: string): boolean => mimeType.startsWith('imag
 const usesAndroidDownloads = (mimeType: string): boolean =>
   Platform.OS === 'android' && Number(Platform.Version) >= 29 && mimeType === 'application/pdf';
 
+const PDF_DOWNLOAD_TIMEOUT_MS = 180000;
+
+async function downloadToCache(url: string, uri: string, headers: Record<string, string> | undefined, mimeType: string): Promise<FileSystem.FileSystemDownloadResult> {
+  if (mimeType !== 'application/pdf') return FileSystem.downloadAsync(url, uri, { headers });
+  const transfer = FileSystem.createDownloadResumable(url, uri, { headers });
+  const operation = transfer.downloadAsync();
+  let expired = false;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const result = await Promise.race([
+      operation,
+      new Promise<never>((_resolve, reject) => {
+        timeout = setTimeout(() => {
+          expired = true;
+          // Cancellation is best effort, but UI recovery must not wait for a stalled native task.
+          try { void transfer.cancelAsync().catch(() => undefined); } catch { /* already completed */ }
+          reject(new MobileFileTransferError('NETWORK_UNAVAILABLE'));
+        }, PDF_DOWNLOAD_TIMEOUT_MS);
+      })
+    ]);
+    if (result === undefined) throw new MobileFileTransferError('DOWNLOAD_INTERRUPTED');
+    return result;
+  } finally {
+    if (timeout !== undefined) clearTimeout(timeout);
+    if (expired && usesAndroidDownloads(mimeType)) {
+      // Modern Android PDF cache paths are unique per attempt. A late completion
+      // may clean up only that attempt, and can never publish a second Downloads file.
+      void operation.then(result => removeTemporaryPdf(result?.uri ?? uri), () => removeTemporaryPdf(uri));
+    }
+  }
+}
+
 const removeTemporaryPdf = async (uri: string): Promise<void> => {
   try {
     await FileSystem.deleteAsync(uri, { idempotent: true });
@@ -209,7 +241,7 @@ export async function downloadAuthenticatedFile({
   const baseUrl = config.apiBaseUrl.replace(/\/+$/, '');
   const headers = tokens === null ? undefined : { Authorization: `Bearer ${tokens.idToken}` };
   try {
-    const result = await FileSystem.downloadAsync(`${baseUrl}${path}`, fileUri, { headers });
+    const result = await downloadToCache(`${baseUrl}${path}`, fileUri, headers, mimeType);
     assertSuccessfulDownload(result.status);
     const effectiveMimeType = downloadedMimeType(mimeType, result.mimeType);
     const savedFilename = normalizeDownloadFilename(
@@ -243,7 +275,7 @@ export async function downloadExternalFile({
   const temporaryPdf = usesAndroidDownloads(mimeType);
   const fileUri = `${directory}${temporaryPdf ? `lyra-pdf-${randomUUID()}.pdf` : safeFilename}`;
   try {
-    const result = await FileSystem.downloadAsync(url, fileUri, { headers });
+    const result = await downloadToCache(url, fileUri, headers, mimeType);
     assertSuccessfulDownload(result.status);
     return await saveDownloadedFile(result.uri, safeFilename, mimeType);
   } catch (error) {
