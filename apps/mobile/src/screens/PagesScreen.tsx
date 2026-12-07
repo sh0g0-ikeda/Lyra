@@ -667,7 +667,12 @@ export function PagesScreen(): React.JSX.Element {
     applyProductionNotes: boolean;
     scope: string;
     episodeId: string;
+    existingPageIds: readonly string[];
     options: EpisodeStateAutofillRequestOptions | undefined;
+    retainedStyleReference: {
+      pageId: string;
+      value: { title: string; notes?: string | null };
+    } | null;
   } | null>(null);
   useEffect(() => {
     currentAutofillScope.current = { scope: stateAutofillScope, available: stateAutofillAvailable, canGenerate };
@@ -1725,10 +1730,10 @@ export function PagesScreen(): React.JSX.Element {
     save: saveAllPageDrafts
   });
 
-  const clearPageSelectionAfterSkeleton = useCallback(async (): Promise<void> => {
+  const resetPageSelectionAfterSkeleton = useCallback(async (retainedPageId: string | null): Promise<void> => {
     setPanelId(null);
     await updateSelection(
-      { pageId: null },
+      { pageId: retainedPageId },
       { skipDirtyCheck: true }
     );
   }, [updateSelection]);
@@ -1738,7 +1743,7 @@ export function PagesScreen(): React.JSX.Element {
       setLocalPageDesignJob(null);
       setPageDesignJobEnqueued(false);
     },
-    mutationFn: async (request: { applyProductionNotes: boolean; scope: string; episodeId: string; options: EpisodeStateAutofillRequestOptions | undefined; overwriteExisting: boolean; preserveGeneratedImages: boolean }) => {
+    mutationFn: async (request: { applyProductionNotes: boolean; scope: string; episodeId: string; existingPageIds: readonly string[]; options: EpisodeStateAutofillRequestOptions | undefined; overwriteExisting: boolean; preserveGeneratedImages: boolean; retainedStyleReference: { pageId: string; value: { title: string; notes?: string | null } } | null }) => {
       if (request.overwriteExisting && !request.preserveGeneratedImages) {
         throw new Error('Safe page redesign capability is required');
       }
@@ -1790,7 +1795,7 @@ export function PagesScreen(): React.JSX.Element {
         }
         followUps.push(trackJob(result.job_id));
       } else {
-        if (requestStillCurrent) followUps.push(clearPageSelectionAfterSkeleton());
+        if (requestStillCurrent) followUps.push(resetPageSelectionAfterSkeleton(request.retainedStyleReference?.pageId ?? null));
         if (result.story_plan_job_id !== null) {
           pendingStoryAutofillAfterSkeleton.current = null;
           if (requestStillCurrent) {
@@ -1825,13 +1830,31 @@ export function PagesScreen(): React.JSX.Element {
       applyProductionNotes: boolean;
       scope: string;
       episodeId: string;
+      existingPageIds: readonly string[];
       options: EpisodeStateAutofillRequestOptions | undefined;
+      retainedStyleReference: {
+        pageId: string;
+        value: { title: string; notes?: string | null };
+      } | null;
     }) => {
       const canSubmit = (): boolean => currentAutofillScope.current.scope === request.scope && currentAutofillScope.current.canGenerate &&
         (request.options === undefined || currentAutofillScope.current.available);
       if (!canSubmit()) throw new Error(t(language, 'shared.error.workspacePermission'));
-      await saveAllPageDrafts();
-      if (!canSubmit()) throw new Error(t(language, 'shared.error.workspacePermission'));
+      if (request.retainedStyleReference !== null) {
+        await api.updatePage(request.retainedStyleReference.pageId, {
+          style_reference: request.retainedStyleReference.value,
+        }, organizationId);
+        if (!canSubmit()) throw new Error(t(language, 'shared.error.workspacePermission'));
+        const refreshedPages = await api.getPages(request.episodeId, organizationId);
+        const existingPageIds = new Set(request.existingPageIds);
+        for (const page of refreshedPages.pages) {
+          if (existingPageIds.has(page.id)) continue;
+          await api.updatePage(page.id, {
+            style_reference: request.retainedStyleReference.value,
+          }, organizationId);
+          if (!canSubmit()) throw new Error(t(language, 'shared.error.workspacePermission'));
+        }
+      }
       return api.autofillEpisodePagesFromStory(
         request.episodeId,
         language,
@@ -2179,7 +2202,17 @@ export function PagesScreen(): React.JSX.Element {
             applyProductionNotes: productionNotesPlanningEnabled,
             scope,
             episodeId,
+            existingPageIds: pages.map((page) => page.id),
             options,
+            retainedStyleReference: selectedPage === null || styleReferenceTitle.trim().length === 0
+              ? null
+              : {
+                  pageId: selectedPage.id,
+                  value: {
+                    title: styleReferenceTitle.trim(),
+                    notes: nullable(styleReferenceNotes),
+                  },
+                },
           };
           const start = (): void => {
             if (!isCurrent()) return;
@@ -2525,8 +2558,11 @@ export function PagesScreen(): React.JSX.Element {
             if (currentInitialSelectionScopeRef.current !== completionScope) return;
             initialSelectionScopeRef.current = null;
             setPanelId(null);
-            const cleared = await updateSelection({ pageId: null }, { skipDirtyCheck: true });
-            if (!cleared || currentInitialSelectionScopeRef.current !== completionScope) {
+            const retainedPageId = completedSkeleton
+              ? pendingStoryAutofillAfterSkeleton.current?.retainedStyleReference?.pageId ?? null
+              : null;
+            const selectionUpdated = await updateSelection({ pageId: retainedPageId }, { skipDirtyCheck: true });
+            if (!selectionUpdated || currentInitialSelectionScopeRef.current !== completionScope) {
               return;
             }
             if (completedSkeleton) continueStoryAutofillAfterSkeleton();

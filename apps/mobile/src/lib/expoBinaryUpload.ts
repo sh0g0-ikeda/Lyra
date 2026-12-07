@@ -45,6 +45,15 @@ export function detectEntityReferenceMimeType(bytes: Uint8Array): EntityReferenc
   return null;
 }
 
+/** Raster signatures that must be decoded and re-encoded before the fixed upload contract. */
+export function isEntityReferenceConvertibleRaster(bytes: Uint8Array): boolean {
+  if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38 && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) return true;
+  if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) return true;
+  if (isEntityReferenceHeif(bytes)) return true;
+  if (isEntityReferenceAvif(bytes)) return true;
+  return bytes.length >= 4 && ((bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a && bytes[3] === 0x00) || (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0x00 && bytes[3] === 0x2a));
+}
+
 const heifBrands = new Set(['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'hevm', 'hevs', 'heif']);
 const incompatibleIsoBmffBrands = new Set(['avif', 'avis', 'av01', 'avc1', 'hvc1', 'hev1', 'mp41', 'mp42', 'isom', 'iso2', 'qt  ']);
 
@@ -63,4 +72,14 @@ export function isEntityReferenceHeif(bytes: Uint8Array): boolean {
     if (heifBrands.has(brand)) heif = true;
   }
   return heif;
+}
+
+function isEntityReferenceAvif(bytes: Uint8Array): boolean {
+  if (bytes.length < 16 || bytes[4] !== 0x66 || bytes[5] !== 0x74 || bytes[6] !== 0x79 || bytes[7] !== 0x70) return false;
+  const boxSize = (bytes[0]! * 0x1000000) + (bytes[1]! * 0x10000) + (bytes[2]! * 0x100) + bytes[3]!;
+  if (boxSize < 16 || boxSize > bytes.length || boxSize > 64) return false;
+  for (let offset = 8; offset + 4 <= boxSize; offset += 4) {
+    if (String.fromCharCode(bytes[offset] ?? 0, bytes[offset + 1] ?? 0, bytes[offset + 2] ?? 0, bytes[offset + 3] ?? 0) === 'avif') return true;
+  }
+  return false;
 }

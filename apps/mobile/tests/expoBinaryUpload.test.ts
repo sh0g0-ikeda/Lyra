@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createExpoBinaryUploadFile, detectEntityReferenceMimeType, isEntityReferenceHeif } from '@/lib/expoBinaryUpload';
+import { createExpoBinaryUploadFile, detectEntityReferenceMimeType, isEntityReferenceConvertibleRaster, isEntityReferenceHeif } from '@/lib/expoBinaryUpload';
 
 const mocks = vi.hoisted(() => ({ File: vi.fn(), bytes: vi.fn(), createUploadTask: vi.fn() }));
 
@@ -29,6 +29,24 @@ describe('Expo binary upload file', () => {
     const avifWithHeicCompatible = Uint8Array.from([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66, 0, 0, 0, 0, 0x68, 0x65, 0x69, 0x63, 0, 0, 0, 0]);
     const malformed = Uint8Array.from([0, 0, 0, 64, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63, 0, 0, 0, 0]);
     expect(isEntityReferenceHeif(heic)).toBe(true); expect(isEntityReferenceHeif(avifWithHeicCompatible)).toBe(false); expect(isEntityReferenceHeif(malformed)).toBe(false);
+  });
+
+  // Design: the browser/native normalizers may only pass the three backend
+  // formats through. Other raster signatures require a verified JPEG result.
+  it.each([
+    ['GIF', Uint8Array.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61])],
+    ['BMP', Uint8Array.from([0x42, 0x4d, 0, 0])],
+    ['AVIF', Uint8Array.from([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66, 0, 0, 0, 0, 0x6d, 0x69, 0x66, 0x31, 0, 0, 0, 0])],
+    ['TIFF little-endian', Uint8Array.from([0x49, 0x49, 0x2a, 0x00])],
+    ['TIFF big-endian', Uint8Array.from([0x4d, 0x4d, 0x00, 0x2a])],
+  ] as const)('%sはJPEG正規化候補としてだけ受理する', (_name, bytes) => {
+    expect(isEntityReferenceConvertibleRaster(bytes)).toBe(true);
+  });
+
+  it('SVGとRAWらしいbytesはraster正規化候補にしない', () => {
+    expect(isEntityReferenceConvertibleRaster(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>'))).toBe(false);
+    expect(isEntityReferenceConvertibleRaster(Uint8Array.from([0x49, 0x49, 0x2a, 0x00, 0x10, 0, 0, 0]))).toBe(true);
+    expect(isEntityReferenceConvertibleRaster(Uint8Array.from([0x52, 0x41, 0x57, 0x00]))).toBe(false);
   });
 
   it('同じcaptured FileのbytesだけでMIMEを検査しupload taskもそのFileに束縛する', async () => {

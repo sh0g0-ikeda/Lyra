@@ -122,6 +122,18 @@
         "buildType": "apk"
       }
     },
+    "production-testflight": {
+      "extends": "production",
+      "distribution": "store",
+      "channel": "orihime-testflight-20261207",
+      "env": {
+        "EXPO_PUBLIC_APP_VARIANT": "default",
+        "EXPO_PUBLIC_MOBILE_SMOKE_TEST": "0"
+      },
+      "ios": {
+        "simulator": false
+      }
+    },
     "production": {
       "environment": "production",
       "channel": "production",

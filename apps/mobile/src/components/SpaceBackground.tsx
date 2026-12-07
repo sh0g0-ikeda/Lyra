@@ -1,12 +1,14 @@
 import { StyleSheet, View } from 'react-native';
-import Svg, { Circle, Defs, RadialGradient, Stop } from 'react-native-svg';
+import Svg, { Circle, Defs, Path, RadialGradient, Stop } from 'react-native-svg';
 
 // Static decoration only: visual depth without animation, touch targets, or accessibility noise.
-const stars = [
-  [5, 8, 0.5], [13, 24, 0.9], [22, 7, 0.55], [31, 42, 0.6], [41, 14, 0.8], [52, 30, 0.45], [61, 9, 0.75], [72, 21, 0.5], [83, 6, 0.85], [95, 29, 0.55],
-  [8, 52, 0.8], [18, 69, 0.45], [27, 85, 0.7], [36, 59, 0.55], [47, 73, 0.9], [58, 48, 0.45], [66, 89, 0.65], [77, 65, 0.55], [87, 79, 0.8], [96, 55, 0.45],
-  [3, 91, 0.55], [24, 36, 0.4], [44, 94, 0.55], [56, 18, 0.4], [70, 37, 0.7], [80, 47, 0.45], [91, 96, 0.55], [38, 3, 0.4],
-] as const;
+// Fixed positions avoid flicker on form edits; a dense, static sky has no animation cost.
+const stars = Array.from({ length: 220 }, (_, index) => ({
+  x: ((index * 613 + 47) % 997) / 10,
+  y: ((index * 379 + 83) % 991) / 10,
+  radius: index % 19 === 0 ? 1.45 : index % 5 === 0 ? 1 : 0.6,
+  opacity: index % 7 === 0 ? 0.9 : index % 3 === 0 ? 0.66 : 0.4,
+}));
 
 /** Decorative-only, static space field. It never receives input or accessibility focus. */
 export function SpaceBackground(): React.JSX.Element {
@@ -22,7 +24,10 @@ export function SpaceBackground(): React.JSX.Element {
       <Circle cx="12%" cy="31%" fill="url(#goldGlow)" r="3.4%" />
       <Circle cx="73%" cy="16%" fill="url(#goldGlow)" r="2.8%" />
       <Circle cx="88%" cy="74%" fill="url(#goldGlow)" r="3.1%" />
-      {stars.map(([cx, cy, r], index) => <Circle cx={`${cx}%`} cy={`${cy}%`} fill={index % 4 === 0 ? '#D9C7FF' : '#FFFDF8'} key={`${cx}-${cy}`} opacity={index % 3 === 0 ? 0.7 : 0.44} r={r} />)}
+      {stars.map((star, index) => <Circle cx={`${star.x}%`} cy={`${star.y}%`} fill={index % 11 === 0 ? '#E6C27C' : index % 4 === 0 ? '#D9C7FF' : '#FFFDF8'} key={index} opacity={star.opacity} r={star.radius} />)}
+      <Svg height="100%" preserveAspectRatio="none" viewBox="0 0 100 100" width="100%">
+        <Path d="M12 30.1V31.9M11.1 31H12.9M72 15.3V16.7M71.3 16H72.7M88 73.1V74.9M87.1 74H88.9" opacity="0.8" stroke="#FFF1CF" strokeWidth="0.15" />
+      </Svg>
     </Svg>
   </View>;
 }
