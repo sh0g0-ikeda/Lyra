@@ -5,6 +5,8 @@ import { AssetGenerationQuoteDialog } from '@/components/AssetGenerationQuoteDia
 import type { GenerationQuoteSnapshot } from '@/domain/generationQuoteController';
 import type { AssetQuoteTarget } from '@/domain/assetGenerationQuote';
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+vi.mock('@/hooks/useGenerationAffordability', () => ({ useGenerationAffordability: () => ({ status: 'ready', failed: false, retry: vi.fn() }) }));
+vi.mock('@/components/CreditPurchaseActions', () => ({ CreditPurchaseActions: () => React.createElement('purchase-actions') }));
 vi.mock('react-native', () => ({ Modal: 'modal', ScrollView: 'scroll', Text: 'text', View: 'view', StyleSheet: { create: <T,>(styles: T): T => styles } }));
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaProvider: ({ children }: { children: React.ReactNode }) => children, SafeAreaView: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('@/components/PrimaryButton', () => ({ PrimaryButton: 'button' }));
@@ -16,7 +18,7 @@ describe('asset quote confirmation', () => {
     const accept = vi.fn(); const close = vi.fn();
     act(() => { root = create(<AssetGenerationQuoteDialog state={state} language="en" canAccept onAccept={accept} onClose={close} onReconcile={vi.fn()} onRequote={vi.fn()} />); });
     const text = root!.root.findAllByType('text').map((node) => node.children.join('')).join(' ');
-    expect(text).toContain('9 credits'); expect(text).toContain('Akira · Injured'); expect(text).toContain('Organization credits'); expect(text).not.toContain('hidden-token'); expect(text).toContain('5');
+    expect(text).toContain('9 credits'); expect(text).toContain('Akira · Injured'); expect(text).not.toContain('Organization credits'); expect(text).not.toContain('hidden-token'); expect(text).toContain('few minutes');
     act(() => root!.root.findByType('modal').props.onRequestClose()); expect(close).toHaveBeenCalledOnce(); expect(accept).not.toHaveBeenCalled();
     act(() => root!.root.findByProps({ testID: 'asset-quote-accept' }).props.onPress()); expect(accept).toHaveBeenCalledOnce();
   });

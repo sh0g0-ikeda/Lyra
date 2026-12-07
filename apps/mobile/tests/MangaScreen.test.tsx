@@ -57,12 +57,13 @@ vi.mock('@/screens/StoryScreen', () => ({
 vi.mock('@/components/MangaReader', () => ({ MangaReader: () => React.createElement('manga-reader') }));
 vi.mock('@/screens/CharactersScreen', () => ({
   CharactersScreen: (props: Record<string, unknown>) => {
+    const [localJob, setLocalJob] = React.useState<string | null>(null);
     React.useEffect(() => {
       activeCharacterEditors += 1;
       maxCharacterEditors = Math.max(maxCharacterEditors, activeCharacterEditors);
       return () => { activeCharacterEditors -= 1; };
     }, []);
-    return React.createElement('characters', props);
+    return React.createElement('characters', { ...props, localJob, onAcceptedLocalJob: () => { setLocalJob('accepted-local-job'); } });
   }
 }));
 vi.mock('@/screens/PagesScreen', () => ({
@@ -208,15 +209,30 @@ describe('漫画制作ナビゲーション', () => {
     expect(hiddenStory?.props.importantForAccessibility).toBe('no-hide-descendants');
   });
 
-  it('編集内のキャラクターと漫画閲覧は同時にdirty editorを登録しない', async () => {
+  it('編集内のキャラクターはアセット表示中も単一instanceのまま非表示で保持する', async () => {
     episode.story_full_draft = '本文';
     await render(); await resume();
     expect(activeCharacterEditors).toBe(1);
     await render(false);
-    expect(activeCharacterEditors).toBe(0);
+    expect(activeCharacterEditors).toBe(1);
+    const hiddenCharacters = root?.root.findByProps({ testID: 'manga-characters-editor' });
+    expect(hiddenCharacters?.props.accessibilityElementsHidden).toBe(true);
+    expect(hiddenCharacters?.props.importantForAccessibility).toBe('no-hide-descendants');
     expect(root?.root.findAllByType('manga-reader')).toHaveLength(1);
     await render(true);
     expect(activeCharacterEditors).toBe(1);
+    expect(maxCharacterEditors).toBe(1);
+  });
+
+  it('キャラクターからページ・アセット経由で戻っても受付済みlocal jobを保持する', async () => {
+    await render(); await resume(); await press('manga-step-characters');
+    await act(async () => { root?.root.findByType('characters').props.onAcceptedLocalJob(); });
+    expect(root?.root.findByType('characters').props.localJob).toBe('accepted-local-job');
+    await press('manga-step-pages');
+    await render(false);
+    expect(root?.root.findByType('characters').props.localJob).toBe('accepted-local-job');
+    await render(true); await press('manga-step-characters');
+    expect(root?.root.findByType('characters').props.localJob).toBe('accepted-local-job');
     expect(maxCharacterEditors).toBe(1);
   });
 

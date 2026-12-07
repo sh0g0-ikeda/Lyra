@@ -5,6 +5,7 @@ import { colors, spacing, textStyles } from '@/constants/theme';
 import type { UiLanguage } from '@/domain/types';
 import { billingPlanMessage } from '@/lib/billingPlanMessages';
 import { t } from '@/lib/i18n';
+import { refreshMessage } from '@/lib/i18nRefreshMessages';
 
 interface PersonalBillingSummaryProps {
   cancelAtPeriodEnd: boolean;
@@ -43,11 +44,8 @@ export function PersonalBillingSummary({
             : t(language, "generated.components.PersonalBillingSummary.not.scheduled.03f68e9e")}
         </Text>
       </View>
-      <Text style={styles.caption}>
-        {t(language, "generated.components.PersonalBillingSummary.use.manage.subscription.and.billing.to.c.2c7e573e")}
-      </Text>
       <PrimaryButton
-        label={t(language, "generated.components.PersonalBillingSummary.manage.subscription.and.billing.41add0d8")}
+        label={refreshMessage(language, 'manageBilling')}
         onPress={onManage}
         variant="secondary"
       />

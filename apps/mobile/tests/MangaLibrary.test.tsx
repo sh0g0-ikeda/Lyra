@@ -18,6 +18,9 @@ const onCreatedEpisode = vi.fn<() => Promise<boolean>>();
 const onResume = vi.fn();
 let root: ReactTestRenderer | undefined;
 const { resolveDirtyEditors } = vi.hoisted(() => ({ resolveDirtyEditors: vi.fn() }));
+let metadata: { work_id: string; mode: 'one_shot' | 'series'; entry_chapter_id: string | null; entry_episode_id: string | null }[] = [];
+const getChapters = vi.fn(); const getEpisodes = vi.fn();
+vi.mock('@tanstack/react-query', () => ({ useQuery: () => ({ data: { metadata } }) }));
 vi.mock('react-native', () => ({
   KeyboardAvoidingView: 'keyboard', Platform: { OS: 'android' }, Pressable: 'button', RefreshControl: 'refresh',
   ScrollView: 'scroll', StatusBar: 'status', Text: 'text', View: 'view', StyleSheet: { create: <T,>(styles: T): T => styles }
@@ -30,7 +33,7 @@ vi.mock('@/components/ActionableErrorNotice', () => ({ ActionableErrorNotice: (p
 vi.mock('@/components/StoryHierarchySheet', () => ({ StoryHierarchySheet: (props: Record<string, unknown>) => React.createElement('hierarchy', props) }));
 vi.mock('@/components/WorkDeletionStatusList', () => ({ WorkDeletionStatusList: (props: Record<string, unknown>) => React.createElement('work-deletions', props) }));
 vi.mock('@/state/appState', () => ({
-  useAppState: () => ({ api: {}, hasCapability: () => canCreate, language, logout: vi.fn(), selection, session: { user: { id: 'user' } }, sessionKey: 'session', updateSelection }),
+  useAppState: () => ({ api: { getChapters, getEpisodes }, hasCapability: () => canCreate, language, logout: vi.fn(), selection, session: { user: { id: 'user' } }, sessionKey: 'session', updateSelection }),
   useOptionalAppState: () => ({ session: { user: { id: 'user' } } })
 }));
 vi.mock('@/state/dirtyState', () => ({ useDirtyState: () => ({ resolveDirtyEditors }) }));
@@ -49,7 +52,7 @@ async function press(id: string): Promise<void> {
 // Spec §10 Mobile: one-tap creation reuses authorized hierarchy CRUD; browsing
 // never creates. Pending hierarchy is not empty and selection stays legible.
 describe('漫画一覧と既存階層の保持', () => {
-  beforeEach(() => { canCreate = true; language = 'ja'; selection = { ...defaultSelection, organizationId: 'org', workId: 'old-work' }; updateSelection.mockReset().mockResolvedValue(true); onCreatedEpisode.mockReset().mockResolvedValue(true); resolveDirtyEditors.mockReset().mockResolvedValue(true); onResume.mockReset(); });
+  beforeEach(() => { metadata = []; getChapters.mockReset(); getEpisodes.mockReset(); canCreate = true; language = 'ja'; selection = { ...defaultSelection, organizationId: 'org', workId: 'old-work' }; updateSelection.mockReset().mockResolvedValue(true); onCreatedEpisode.mockReset().mockResolvedValue(true); resolveDirtyEditors.mockReset().mockResolvedValue(true); onResume.mockReset(); });
   afterEach(async () => { await act(async () => { root?.unmount(); }); root = undefined; });
 
   it.each([[], [work]])('空一覧と既存一覧の両方で読み切り作成CTAが既存階層UIを開く', async (item) => {
@@ -58,6 +61,23 @@ describe('漫画一覧と既存階層の保持', () => {
     expect(root?.root.findByType('hierarchy').props.visible).toBe(true);
     expect(root?.root.findByType('hierarchy').props.initialAction).toBe('create-one-shot');
     expect(updateSelection).not.toHaveBeenCalled();
+  });
+
+  it('読み切りの唯一の章・話が一致する場合にツリーを開かず話を選択する', async () => {
+    metadata = [{ work_id: 'work', mode: 'one_shot', entry_chapter_id: 'chapter', entry_episode_id: 'episode' }];
+    getChapters.mockResolvedValue({ chapters: [{ id: 'chapter', work_id: 'work' }] });
+    getEpisodes.mockResolvedValue({ episodes: [{ id: 'episode', chapter_id: 'chapter' }] });
+    await render(context([work])); await press('manga-work-work');
+    expect(updateSelection).toHaveBeenCalledWith({ workId: 'work', chapterId: 'chapter', episodeId: 'episode', pageId: null, entityId: null });
+    expect(root!.root.findByType('hierarchy').props.visible).toBe(false);
+  });
+
+  it('読み切りでも旧アプリで章が増えた場合はツリーを保持する', async () => {
+    metadata = [{ work_id: 'work', mode: 'one_shot', entry_chapter_id: 'chapter', entry_episode_id: 'episode' }];
+    getChapters.mockResolvedValue({ chapters: [{ id: 'chapter', work_id: 'work' }, { id: 'chapter-2', work_id: 'work' }] });
+    await render(context([work])); await press('manga-work-work');
+    expect(root!.root.findByType('hierarchy').props.visible).toBe(true);
+    expect(getEpisodes).not.toHaveBeenCalled();
   });
 
   it('シリーズ作成CTAはseries bootstrap入口を開く', async () => {
@@ -102,7 +122,7 @@ describe('漫画一覧と既存階層の保持', () => {
 
   // Screen's normal header precedes children, so this uses its real header contract.
   // The home CTA and tutorial must stay above the explicit library context in both locales.
-  it.each(['ja', 'en'] as const)('ホームの通常表示は%sで作成・チュートリアル・一覧・作品の順に表示する', async (locale) => {
+  it.each(['ja', 'en'] as const)('ホームの通常表示は%sで作成・一覧・作品の順に表示する', async (locale) => {
     language = locale;
     const works = [
       { ...work, id: 'work-a', title: locale === 'ja' ? '作品A' : 'Work A' },
@@ -114,9 +134,7 @@ describe('漫画一覧と既存階層の保持', () => {
     const expected = [
       t(locale, 'navigation.createOneShot'),
       t(locale, 'navigation.createSeries'),
-      'tutorial',
       t(locale, 'navigation.library'),
-      t(locale, 'navigation.libraryHelp'),
       ...works.map((item) => item.title)
     ];
     const visibleOrder = root!.root.findByProps({ testID: 'manga-library' }).findAll((node) => (

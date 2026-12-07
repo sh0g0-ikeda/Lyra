@@ -3,8 +3,8 @@ import type { BillingBalanceRecord, CurrentSessionRecord, GenerationJobRecord, O
 
 // Spec §§4,7,8,10: terminal job observation refreshes only its query workspace's
 // credits. It does not modify charges, refunds, APIs, data, or provider calls.
-// Cover all terminal states and an in-flight organization response after leaving
-// that workspace so another scope's credits cannot be refreshed by stale data.
+// Cover terminal and delayed responses in a persisted organization scope even
+// while its switching UI is hidden; read-only monitoring must keep scope boundaries.
 const organizationId = 'organization-generation-balance';
 const jobId = '77777777-7777-4777-8777-777777777777';
 const organization: OrganizationWorkspaceRecord = {
@@ -83,7 +83,7 @@ async function open(page: Page, state: State, scope: string): Promise<void> {
   await page.goto('/');
   await expect.poll(() => state.jobRequests).toBe(1);
   if (scope === 'personal') await expect.poll(() => state.personalBalanceRequests).toBe(1);
-  else await expect(page.locator('.sidebar-workspace-summary')).toContainText(`${state.organizationCredits} credits`);
+  await expect(page.locator('aside.sidebar').getByRole('combobox', { name: 'Scope', exact: true })).toHaveCount(0);
 }
 
 for (const status of ['completed', 'failed', 'cancelled'] as const) {
@@ -98,7 +98,7 @@ for (const status of ['completed', 'failed', 'cancelled'] as const) {
     await expect.poll(() => state.organizationBalanceAfterTerminal).toBe(1);
     await expect.poll(() => state.organizationListAfterTerminal).toBe(1);
     expect(state.personalBalanceAfterTerminal).toBe(0);
-    await expect(page.locator('.sidebar-workspace-summary')).toContainText(`${state.organizationCredits} credits`);
+    expect(state.wrongScopeJobRequests).toBe(0);
     await page.clock.fastForward(9_000);
     expect(state.organizationBalanceAfterTerminal).toBe(1);
     expect(state.organizationListAfterTerminal).toBe(1);
@@ -113,38 +113,27 @@ test('個人の生成が完了した場合に個人残高だけを再取得す�
   await expect.poll(() => state.personalBalanceAfterTerminal).toBe(1);
   expect(state.organizationBalanceAfterTerminal).toBe(0);
   expect(state.organizationListAfterTerminal).toBe(0);
-  await page.getByRole('button', { name: 'Account menu', exact: true }).click();
-  await page.getByRole('button', { name: 'Workspace settings', exact: true }).click();
+  await page.getByRole('button', { name: 'My Page', exact: true }).click();
   await expect(page.locator('.billing-balance-grid .metric').first()).toContainText('17');
 });
 
-test('組織ジョブの応答待ちに個人へ移動した場合に遅い応答が個人残高を再取得しない', async ({ page }) => {
-  test.skip(process.env.VITE_ORGANIZATION_FEATURES_ENABLED?.trim().toLowerCase() !== 'true', 'organization UI is disabled');
+test('法人切替が非表示でも待機中の組織ジョブを個人スコープで処理しない', async ({ page }) => {
+  test.skip(process.env.VITE_ORGANIZATION_FEATURES_ENABLED?.trim().toLowerCase() !== 'true', 'organization functionality is disabled');
   const state = createState();
   let release!: () => void;
   state.pendingJob = new Promise<void>((resolve) => { release = resolve; });
   await open(page, state, organizationId);
   await page.clock.fastForward(9_000);
   await expect.poll(() => state.jobRequests).toBe(2);
-  const scope = page.locator('aside.sidebar').getByRole('combobox', { name: 'Scope', exact: true });
-  const requestsBeforeSwitch = state.personalBalanceRequests;
-  await scope.selectOption('');
-  await expect.poll(() => state.personalBalanceRequests).toBeGreaterThan(requestsBeforeSwitch);
-  await expect(page.locator('.sidebar-workspace-summary')).toContainText('Personal credits are used');
-  await page.clock.fastForward(1_000);
+  await expect(page.locator('aside.sidebar').getByRole('combobox', { name: 'Scope', exact: true })).toHaveCount(0);
   const requestsBeforeLateResponse = state.personalBalanceRequests;
   state.status = 'completed'; state.organizationCredits = 8;
   release();
   await expect.poll(() => state.terminalRead).toBe(true);
+  await expect.poll(() => state.organizationBalanceAfterTerminal).toBe(1);
+  await expect.poll(() => state.organizationListAfterTerminal).toBe(1);
   await page.clock.fastForward(1_000);
   expect(state.personalBalanceRequests).toBe(requestsBeforeLateResponse);
   expect(state.personalBalanceAfterTerminal).toBe(0);
-  expect(state.organizationBalanceAfterTerminal).toBe(0);
-  await expect(page.locator('.sidebar-workspace-summary')).toContainText('Personal credits are used');
-  await scope.selectOption(organizationId);
-  await expect.poll(() => state.organizationListAfterTerminal).toBe(1);
-  await expect.poll(() => state.organizationBalanceAfterTerminal).toBeGreaterThan(0);
-  // Revisit may refetch the existing scope-keyed personal billing query. The
-  // no-cross-scope terminal refresh boundary was asserted before this revisit.
-  await expect(page.locator('.sidebar-workspace-summary')).toContainText('8 credits');
+  expect(state.wrongScopeJobRequests).toBe(0);
 });

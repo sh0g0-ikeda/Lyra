@@ -187,20 +187,40 @@ describe('実際のPagesScreenの工程構成', () => {
     }), null);
   });
 
-  it('開始状態を自動入力より前に保存し保存失敗では自動入力を送信しない', async () => {
+  it('開始状態UIを表示せず既存値を書き換えずに自動入力確認へ進む', async () => {
     startingAvailable = true;
     startingEpisode = { id: 'episode', chapter_id: 'chapter', updated_at: 'episode-revision', starting_entity_states: [] };
-    updateStartingStates.mockResolvedValue({ ...startingEpisode, starting_entity_states: [{ entity_id: 'hero', state_id: null }] });
     await act(async () => { root = create(<PagesScreen />); });
-    await act(async () => root!.root.findByType('starting-states').props.onChange([{ entity_id: 'hero', state_id: null }]));
-    updateStartingStates.mockRejectedValue(new Error('save rejected'));
+    expect(root!.root.findAllByType('starting-states')).toHaveLength(0);
     const autofill = root!.root.findAllByType('button').find((node) => node.props.testID === 'page-story-autofill-primary');
     expect(autofill).toBeDefined();
     await act(async () => { autofill!.props.onPress(); await Promise.resolve(); });
-    expect(updateStartingStates).toHaveBeenCalledWith('episode', { starting_entity_states: [{ entity_id: 'hero', state_id: null }], expected_updated_at: 'episode-revision' }, null);
-    expect(generatePageSkeleton).not.toHaveBeenCalled();
-    expect(autofillStory).not.toHaveBeenCalled();
-    expect(root!.root.findByType('starting-states').props.value).toEqual([{ entity_id: 'hero', state_id: null }]);
+    expect(updateStartingStates).not.toHaveBeenCalled();
+    const confirm = confirmAction.mock.lastCall?.[0] as { onConfirm: () => void };
+    await act(async () => { confirm.onConfirm(); await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(generatePageSkeleton).toHaveBeenCalledOnce();
+  });
+  it('保存済みの非既定開始状態は自動入力の受付前に空配列へ戻す', async () => {
+    startingAvailable = true;
+    startingEpisode = {
+      id: 'episode',
+      chapter_id: 'chapter',
+      updated_at: 'episode-revision',
+      starting_entity_states: [{ entity_id: 'hero', state_id: 'injured' }]
+    };
+    updateStartingStates.mockResolvedValue({ ...startingEpisode, starting_entity_states: [] });
+    await act(async () => { root = create(<PagesScreen />); });
+
+    const autofill = root!.root.findByProps({ testID: 'page-story-autofill-primary' });
+    await act(async () => { autofill.props.onPress(); await Promise.resolve(); });
+    const confirm = confirmAction.mock.lastCall?.[0] as { onConfirm: () => void };
+    await act(async () => { confirm.onConfirm(); await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+    expect(updateStartingStates).toHaveBeenCalledWith('episode', {
+      expected_updated_at: 'episode-revision',
+      starting_entity_states: []
+    }, null);
+    expect(generatePageSkeleton).toHaveBeenCalledOnce();
   });
   it('ページ未選択で開くと最初のページとコマを編集対象にする', async () => {
     screenSelection = { ...screenSelection, pageId: null };
@@ -335,16 +355,30 @@ describe('実際のPagesScreenの工程構成', () => {
     expect(style().props.value).toBe('');
     expect(action).not.toHaveBeenCalled();
   });
-  it('上部CTAを一本化し番号選択を省いてcolorとmonochrome入口を維持する', async () => {
+  it('上部CTAを一本化し番号選択を省いて単ページ見積もりへ進む', async () => {
     await act(async () => { root = create(<PagesScreen />); });
     expect(root!.root.findAllByType('button').filter((node) => node.props.testID === 'page-story-autofill-primary')).toHaveLength(1);
     expect(root!.root.findAllByType('StoryGenerationControls')).toHaveLength(0);
     const picker = root!.root.findAllByType('picker').find((node) => node.props.items?.some((item: { id: string }) => item.id === 'page'));
     expect(picker).toBeUndefined();
-    const generation = root!.root.findByProps({ testID: 'page-monochrome-generation-action' });
+    const generation = root!.root.findByProps({ testID: 'page-generation-action' });
     await act(async () => generation.props.onPress());
-    expect(quoteOpen).toHaveBeenCalledWith({ pageId: 'page', pageNumber: 1, renderStyle: 'monochrome' });
+    expect(quoteOpen).toHaveBeenCalledWith({ pageId: 'page', pageNumber: 1, renderStyle: 'color' });
     expect(action).not.toHaveBeenCalled();
+  });
+
+  it('クレジット不足だけがreadiness blockerの場合も単ページ見積もりを開ける', async () => {
+    queryData.readiness = {
+      ...queryData.readiness,
+      ready: false,
+      blockers: [{ code: 'INSUFFICIENT_CREDITS', message: 'insufficient credits' }]
+    };
+    await act(async () => { root = create(<PagesScreen />); });
+
+    const generation = root!.root.findByProps({ testID: 'page-generation-action' });
+    expect(generation.props.disabled).toBe(false);
+    await act(async () => generation.props.onPress());
+    expect(quoteOpen).toHaveBeenCalledWith({ pageId: 'page', pageNumber: 1, renderStyle: 'color' });
   });
 
   it('未保存入力の保存反映が次の描画まで遅れても一度の画像生成tapで見積作成へ進む', async () => {

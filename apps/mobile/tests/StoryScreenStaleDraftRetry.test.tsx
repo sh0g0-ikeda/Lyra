@@ -47,6 +47,7 @@ vi.mock('@/components/PrimaryButton', () => ({ PrimaryButton: (props: Record<str
 vi.mock('@/components/FormField', () => ({ FormField: (props: Record<string, unknown>) => React.createElement('field', props) }));
 vi.mock('@/components/EpisodeStartingStatesEditor', () => ({ EpisodeStartingStatesEditor: (props: Record<string, unknown>) => React.createElement('starting-states', props) }));
 vi.mock('@/components/RecordPicker', () => ({ RecordPicker: (props: Record<string, unknown>) => React.createElement('picker', props) }));
+vi.mock('@/components/ScenariiPromo', () => ({ ScenariiPromo: (props: Record<string, unknown>) => React.createElement('scenarii-promo', props) }));
 vi.mock('@/components/EpisodeImprovementPanel', () => ({ EpisodeImprovementPanel: (props: Record<string, unknown>) => React.createElement('episode-improvement', props) }));
 vi.mock('@/components/StoryCollaborationPanel', () => ({ StoryCollaborationPanel: () => null }));
 vi.mock('@/components/WorkspaceHierarchyNavigator', () => ({ WorkspaceHierarchyNavigator: () => null }));
@@ -209,25 +210,10 @@ describe('Story stale draft retry', () => {
     }), null, true);
   });
 
-  it('本人が選んだ演出提案だけを本文へ追加してopt-in保存する', async () => {
-    productionNotesEnabled = true;
-    const authoredNote = '「Saved story」と「次の場面」は別のコマにする。';
-    episode = { ...episode, story_full_draft: `Saved story\n# ${authoredNote}` };
+  it('ストーリー編集ではシナリィ導線を表示し改善パネルを出さない', async () => {
     await render();
-    const panel = () => root!.root.findByType('episode-improvement');
-    await act(async () => panel().props.onImprove());
-    await act(async () => confirmAction.mock.calls[0]?.[0].onConfirm());
-    expect(body().props.value).toBe(`Saved story\n# ${authoredNote}`);
-    expect(panel().props.productionNotes).toEqual(['「扉を押す」と「のぞく」は同じコマにする。']);
-
-    await act(async () => panel().props.onToggleProductionNote('「扉を押す」と「のぞく」は同じコマにする。'));
-    await act(async () => panel().props.onApply());
-    expect(body().props.value).toBe(`改善後の本文\n# ${authoredNote}\n# 「扉を押す」と「のぞく」は同じコマにする。`);
-    await act(async () => registration.save());
-    expect(updateEpisode).toHaveBeenCalledWith('episode', expect.objectContaining({
-      production_notes_enabled: true,
-      production_notes: [authoredNote, '「扉を押す」と「のぞく」は同じコマにする。'],
-    }), null, true);
+    expect(root!.root.findAllByType('episode-improvement')).toHaveLength(0);
+    expect(root!.root.findByType('scenarii-promo')).toBeDefined();
   });
 
   it('既存25ページの話を26ページへ増やす場合は保存しない', async () => {

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
+import { ScenariiPromo } from '@/components/ScenariiPromo';
+import { persistStoryPageEstimate } from '@/domain/storyEstimatePersistence';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { editableEpisodePageLimit } from '@/domain/episodePageLimits';
 
@@ -57,6 +59,8 @@ import { useResetOnScopeChange } from '@/hooks/useResetOnScopeChange';
 import { navigationRef } from '@/navigation/navigationRef';
 import { useAppState } from '@/state/appState';
 import { useDirtyEditorRegistration, useDirtyState } from '@/state/dirtyState';
+
+const storyAdvancedUiVisible = false;
 
 const nullable = (value: string): string | null => {
   const trimmed = value.trim();
@@ -279,7 +283,7 @@ export function StoryScreen({ onOpenCharacters }: { onOpenCharacters?: () => voi
 
   useEffect(() => () => collaborationAbortRef.current?.abort(), []);
 
-  // Page estimates never save a draft. The submitted scope/revision protects edits and navigation while AI is responding.
+  // Save the submitted draft immediately; subsequent writes remain bound to the same editor revision.
   const estimatePagesFromStory = async (): Promise<void> => {
     if (selectedEpisode === null || !canEdit || episodeDraft.trim().length === 0 || estimatingPages) return;
     const submitted = { scope: episodeScopeKey, revision: storyEditorRevision };
@@ -287,7 +291,18 @@ export function StoryScreen({ onOpenCharacters }: { onOpenCharacters?: () => voi
     setPageEstimateError(null);
     setPageEstimateSummary(null);
     try {
-      const result = await api.estimateStoryPages({
+      let estimateResult: Awaited<ReturnType<typeof api.estimateStoryPages>> | null = null;
+      const persisted = await persistStoryPageEstimate({
+        episode: selectedEpisode, initialPages: parseIntInRange(estimatedPages, 1, maxEstimatedPages) ?? 4, maxPages: maxEstimatedPages,
+        isCurrent: () => mayApplyStoryPageEstimate(submitted, currentStoryDraftRef.current),
+        save: async (episode, pages) => {
+          const payload = buildEpisodeMobileUpdatePayload({ draft: separatedProductionNotes.body, episode, estimatedPages: pages, title: episodeTitle });
+          const updated = await api.updateEpisode(episode.id, productionNotesV2 ? { ...payload, production_notes_enabled: productionNotesEnabled, production_notes: productionNotesForSave } : payload, organizationId, productionNotesV2);
+          queryClient.setQueryData<{ episodes: EpisodeRecord[] }>([...episodesQueryKey(sessionKey, selectedChapter?.id ?? null, organizationId), productionNotesV2 ? 'v2' : 'v1'], current => replaceEpisodeInResponse(current, updated));
+          return updated;
+        },
+        estimate: async () => {
+          const result = await api.estimateStoryPages({
         episode_id: selectedEpisode.id,
         production_notes_enabled: productionNotesEnabled,
         language,
@@ -302,8 +317,13 @@ export function StoryScreen({ onOpenCharacters }: { onOpenCharacters?: () => voi
           ending_hook: null,
         },
       }, organizationId);
-      if (!mayApplyStoryPageEstimate(submitted, currentStoryDraftRef.current)) return;
-      const nextPages = result.explicit_page_count ?? result.estimated_pages;
+          estimateResult = result;
+          return result.explicit_page_count ?? result.estimated_pages;
+        },
+      });
+      if (persisted === null || estimateResult === null || !mayApplyStoryPageEstimate(submitted, currentStoryDraftRef.current)) return;
+      const result = estimateResult as Awaited<ReturnType<typeof api.estimateStoryPages>>;
+      const nextPages = persisted.pages;
       if (nextPages > editableEpisodePageLimit(selectedEpisode.estimated_pages)) {
         const limit = editableEpisodePageLimit(selectedEpisode.estimated_pages);
         setPageEstimateError(formatEditorMessage(language, 'pageEstimateOverLimit', { pages: nextPages, limit }));
@@ -1028,12 +1048,14 @@ export function StoryScreen({ onOpenCharacters }: { onOpenCharacters?: () => voi
             {pageEstimateError === null ? null : <Notice message={pageEstimateError} tone="warning" />}
             {pageEstimateSummary === null ? null : <Notice message={pageEstimateSummary} tone="info" />}
             <View style={styles.buttonRow}>
-              <PrimaryButton disabled={!canEdit || activeStaleResource === 'episode' || estimatedPagesInvalid || episodeTitle.trim().length === 0} label={t(language, 'save')} loading={updateEpisodeMutation.isPending} onPress={() => updateEpisodeMutation.mutate()} variant="secondary" />
+              <PrimaryButton disabled={!canEdit || activeStaleResource === 'episode' || estimatedPagesInvalid || episodeTitle.trim().length === 0} label={t(language, 'save')} loading={updateEpisodeMutation.isPending} onPress={() => updateEpisodeMutation.mutate()} />
             </View>
           </>
         )}
       </Section>
 
+      <ScenariiPromo language={language} onError={setPageEstimateError} />
+      {storyAdvancedUiVisible ? <>
       <Section collapsible mobileDefaultCollapsed persistKey="story:story-ai" subtitle={editorMessage(language, 'storyAiHelp')} title={editorMessage(language, 'storyAi')}>
         <EpisodeImprovementPanel
           canEdit={canEdit}
@@ -1117,7 +1139,7 @@ export function StoryScreen({ onOpenCharacters }: { onOpenCharacters?: () => voi
           <PrimaryButton disabled={!canEdit || selectedScene === null} disabledReason={!canEdit ? t(language, "generated.screens.StoryScreen.editing.permission.is.required.6d3b86ee") : selectedScene === null ? t(language, "generated.screens.StoryScreen.select.a.scene.to.delete.ec3b0582") : undefined} label={t(language, "generated.screens.StoryScreen.delete.scene.19681cb7")} loading={deleteSceneMutation.isPending} onPress={confirmDeleteScene} variant="danger" />
         </View>
       </Section>
-
+      </> : null}
     </Screen>
   );
 }

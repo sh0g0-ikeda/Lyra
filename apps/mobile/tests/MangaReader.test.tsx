@@ -34,6 +34,7 @@ const setQueryData = vi.fn((queryKey: readonly unknown[], value: unknown) => {
   if (queryKey[0] === 'manga-reader-image-refresh-budget' && value === true) readerRefreshBudgets.add(JSON.stringify(queryKey));
 });
 
+vi.mock('@/components/ReaderPdfExport', () => ({ ReaderPdfExport: () => React.createElement('pdf-export') }));
 vi.mock('react-native', () => ({
   ActivityIndicator: 'activity', FlatList: React.forwardRef(function MockFlatList(props: Record<string, unknown>, ref: React.ForwardedRef<{ scrollToIndex: typeof scrollToIndex; scrollToOffset: typeof scrollToOffset }>) {
     React.useImperativeHandle(ref, () => ({ scrollToIndex, scrollToOffset }), []);
@@ -59,6 +60,7 @@ vi.mock('@tanstack/react-query', () => ({
     isFetchingNextPage: false, isFetchNextPageError: nextPageFailed, fetchNextPage, refetch: vi.fn(),
   }),
   useQuery: (input: { enabled?: boolean; queryKey: readonly string[] }) => {
+    if (input.queryKey[0] === 'reader-work-creation-metadata') return { data: { metadata: [] } };
     if (input.queryKey[0] === 'chapters') return { data: { chapters }, isPending: false, isError: false, isSuccess: true, isFetching: false, refetch: vi.fn() };
     if (input.queryKey[0] === 'manga-reader-image-refresh-budget') return { data: readerRefreshBudgets.has(JSON.stringify(input.queryKey)) };
     const requestKey = JSON.stringify(input.queryKey);
@@ -126,12 +128,15 @@ describe('MangaReader', () => {
     expect(text()).toContain('始まり');
     act(() => { renderer!.root.findByProps({ accessibilityLabel: '1話 始まり' }).props.onPress(); });
     expect(renderer!.root.findByProps({ testID: 'manga-episode-reader-shell' })).toBeDefined();
-    expect(text()).toContain('1章 脱獄');
+    expect(text()).toContain('作品A / 脱獄 / 始まり');
     expect(text()).toContain('このページはまだ生成されていません。');
+    const readerActions = renderer!.root.findAllByType('button').map((node) => node.props.accessibilityLabel);
+    expect(readerActions.indexOf('前話')).toBeLessThan(readerActions.indexOf('縦読み'));
+    expect(readerActions.indexOf('縦読み')).toBeLessThan(readerActions.indexOf('次話'));
     act(() => { renderer!.root.findByProps({ accessibilityLabel: '縦読み' }).props.onPress(); });
     expect(renderer!.root.findAllByType('list').some((node) => node.props.initialScrollIndex === 0)).toBe(true);
     act(() => { renderer!.root.findByProps({ accessibilityLabel: '次話' }).props.onPress(); });
-    expect(text()).toContain('2話');
+    expect(text()).toContain('作品A / 完結 / 続き');
     act(() => { renderer!.root.findByProps({ accessibilityLabel: '閉じる' }).props.onPress(); });
     expect(renderer!.root.findByProps({ testID: 'manga-reader-episodes' })).toBeDefined();
   });
@@ -147,7 +152,7 @@ describe('MangaReader', () => {
     expect(renderer!.root.findAllByType('screen')).toHaveLength(0);
     act(() => { renderer!.root.findByProps({ testID: 'manga-reader-viewport' }).props.onLayout({ nativeEvent: { layout: { width: 390, height: 600 } } }); });
     const rtlList = renderer!.root.findAllByType('list').find((node) => node.props.horizontal === true);
-    expect(renderedText(renderer!)).toContain('左右にスワイプで移動');
+    expect(renderedText(renderer!)).not.toContain('左右にスワイプで移動');
     expect(renderer!.root.findAllByProps({ accessibilityLabel: '前のページ' })).toHaveLength(0);
     expect(renderer!.root.findAllByProps({ accessibilityLabel: '次のページ' })).toHaveLength(0);
     expect(rtlList?.props.inverted).toBe(true);

@@ -31,6 +31,7 @@ vi.mock('@/components/PrimaryButton', () => ({
 vi.mock('@/components/Notice', () => ({
   Notice: ({ message }: { message: string }) => React.createElement('notice', null, message),
 }));
+vi.mock('@/components/CreditPurchaseActions', () => ({ CreditPurchaseActions: () => React.createElement('purchase-actions') }));
 
 const batchId = '11111111-1111-4111-8111-111111111111';
 const workId = '22222222-2222-4222-8222-222222222222';
@@ -58,6 +59,7 @@ describe('GenerationBatchControls', () => {
 
   it('二重押下でもquoteを1回だけ作り、確認前にはacceptしない', async () => {
     const api = {
+      getBalance: vi.fn().mockResolvedValue({ total_credits: 100 }),
       getGenerationBatchCapabilities: vi.fn().mockResolvedValue({ enabled: true, image_model: 'gpt-image-2.5-sunburst', selections: ['missing_only'], render_styles: ['color'], max_items: 10, quote_ttl_seconds: 600 }),
       listGenerationBatches: vi.fn().mockResolvedValue([]),
       createGenerationBatchQuote: vi.fn().mockResolvedValue(makeBatch('quoted', null)),
@@ -72,8 +74,8 @@ describe('GenerationBatchControls', () => {
         onCompleted={vi.fn()} renderStyles={['color']} sessionKey="session" workId={workId}
       /></QueryClientProvider>);
     });
-    await vi.waitFor(() => expect(renderer.root.findByProps({ label: '未生成の画像を一括生成（カラー）' })).toBeDefined());
-    const press = renderer.root.findByProps({ label: '未生成の画像を一括生成（カラー）' }).props.onPress as () => void;
+    await vi.waitFor(() => expect(renderer.root.findByProps({ label: '未生成の画像を一括生成' })).toBeDefined());
+    const press = renderer.root.findByProps({ label: '未生成の画像を一括生成' }).props.onPress as () => void;
     await act(async () => { press(); press(); });
 
     expect(beforeQuote).toHaveBeenCalledTimes(1);
@@ -81,6 +83,73 @@ describe('GenerationBatchControls', () => {
     expect(api.acceptGenerationBatch).not.toHaveBeenCalled();
     expect(mocks.alert).toHaveBeenCalledTimes(1);
     expect(mocks.setItem).toHaveBeenCalledWith(expect.stringContaining(batchId), mocks.randomUUID());
+    act(() => renderer.unmount());
+  });
+
+  it('一括生成の最大料金に残高が足りない場合に確認の代わりに購入操作を出す', async () => {
+    const api = {
+      getBalance: vi.fn().mockResolvedValue({ total_credits: 1 }),
+      getGenerationBatchCapabilities: vi.fn().mockResolvedValue({ enabled: true }),
+      listGenerationBatches: vi.fn().mockResolvedValue([]),
+      createGenerationBatchQuote: vi.fn().mockResolvedValue(makeBatch('quoted', null)),
+      acceptGenerationBatch: vi.fn(),
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let renderer: ReactTestRenderer;
+    await act(async () => { renderer = create(<QueryClientProvider client={client}><GenerationBatchControls api={api as never} beforeQuote={async () => true} canGenerate episodeId={episodeId} kind="pages" language="ja" onCompleted={vi.fn()} renderStyles={['color']} sessionKey="session" workId={workId} /></QueryClientProvider>); });
+    await vi.waitFor(() => expect(renderer.root.findAllByType('button')).toHaveLength(1));
+    await act(async () => renderer.root.findByType('button').props.onPress());
+    expect(mocks.alert).not.toHaveBeenCalled();
+    expect(renderer!.root.findByType('purchase-actions')).toBeDefined();
+    expect(api.acceptGenerationBatch).not.toHaveBeenCalled();
+    act(() => renderer!.unmount());
+  });
+
+  it('確認表示後に作品を切り替えた場合に古い確認から有料生成を開始しない', async () => {
+    const api = {
+      getBalance: vi.fn().mockResolvedValue({ total_credits: 100 }),
+      getGenerationBatchCapabilities: vi.fn().mockResolvedValue({ enabled: true }),
+      listGenerationBatches: vi.fn().mockResolvedValue([]),
+      createGenerationBatchQuote: vi.fn().mockResolvedValue(makeBatch('quoted', null)),
+      acceptGenerationBatch: vi.fn().mockResolvedValue(makeBatch('running', '2026-11-22T00:01:00.000Z')),
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const element = (id: string): React.JSX.Element => <QueryClientProvider client={client}><GenerationBatchControls api={api as never} beforeQuote={async () => true} canGenerate episodeId={episodeId} kind="pages" language="ja" onCompleted={vi.fn()} renderStyles={['color']} sessionKey="session" workId={id} /></QueryClientProvider>;
+    let renderer: ReactTestRenderer;
+    await act(async () => { renderer = create(element(workId)); });
+    await vi.waitFor(() => expect(renderer.root.findAllByType('button')).toHaveLength(1));
+    await act(async () => renderer.root.findByType('button').props.onPress());
+    const oldAccept = mocks.alert.mock.calls[0][2][1].onPress as () => void;
+    await act(async () => renderer.update(element('different-work')));
+    await act(async () => oldAccept());
+    expect(api.acceptGenerationBatch).not.toHaveBeenCalled();
+    act(() => renderer.unmount());
+  });
+
+  it('継続提案がある場合は自動開始指定でも承認前や拒否後に有料受付しない', async () => {
+    const api = {
+      getBalance: vi.fn().mockResolvedValue({ total_credits: 100 }),
+      getGenerationBatchCapabilities: vi.fn().mockResolvedValue({ enabled: true }),
+      listGenerationBatches: vi.fn().mockResolvedValue([]),
+      createGenerationBatchQuote: vi.fn().mockResolvedValue(makeBatch('quoted', null)),
+      acceptGenerationBatch: vi.fn().mockResolvedValue(makeBatch('running', '2026-11-22T00:01:00.000Z')),
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const element = (trigger: number): React.JSX.Element => <QueryClientProvider client={client}><GenerationBatchControls api={api as never} beforeQuote={async () => true} canGenerate episodeId={episodeId} kind="pages" language="ja" onCompleted={vi.fn()} renderStyles={['color']} sessionKey="session" workId={workId} triggerRequest={trigger} autoStart continuationPrompt="各ページの画像まで一気に作る" hideAction /></QueryClientProvider>;
+    let renderer: ReactTestRenderer;
+    await act(async () => { renderer = create(element(1)); });
+    await vi.waitFor(() => expect(mocks.alert).toHaveBeenCalledOnce());
+    expect(api.acceptGenerationBatch).not.toHaveBeenCalled();
+    await act(async () => mocks.alert.mock.calls[0][2][0].onPress());
+    expect(api.acceptGenerationBatch).not.toHaveBeenCalled();
+    await act(async () => renderer.update(element(2)));
+    await vi.waitFor(() => expect(mocks.alert).toHaveBeenCalledTimes(2));
+    await act(async () => mocks.alert.mock.calls[1][3].onDismiss());
+    expect(api.acceptGenerationBatch).not.toHaveBeenCalled();
+    await act(async () => renderer.update(element(3)));
+    await vi.waitFor(() => expect(mocks.alert).toHaveBeenCalledTimes(3));
+    await act(async () => { const accept = mocks.alert.mock.calls[2][2][1].onPress as () => void; accept(); accept(); });
+    expect(api.acceptGenerationBatch).toHaveBeenCalledOnce();
     act(() => renderer.unmount());
   });
 });

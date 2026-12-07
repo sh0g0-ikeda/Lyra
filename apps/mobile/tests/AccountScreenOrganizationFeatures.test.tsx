@@ -224,48 +224,14 @@ describe('AccountScreen organization feature guard', () => {
     expect(replay).not.toHaveBeenCalled();
   });
 
-  it('updates the session and opens the new workspace with an empty production selection after creation', async () => {
-    const api = {
-      createOrganization: vi.fn().mockResolvedValue(createdWorkspace),
-      getCurrentSession: vi.fn().mockResolvedValue(refreshedSession)
-    };
-    mocks.useAppState.mockReturnValue({
-      api,
-      language: 'en',
-      logout: vi.fn(),
-      selection: { organizationId: null },
-      session: { ...refreshedSession, organizations: [] },
-      sessionKey: 'user-1',
-      setLanguage: vi.fn(),
-      setSession: mocks.setSession,
-      updateSelection: mocks.updateSelection
-    });
+  it('法人機能が有効でも作業場所の作成・切替を表示しない', async () => {
+    const api = { createOrganization: vi.fn(), getCurrentSession: vi.fn() };
+    mocks.useAppState.mockReturnValue({ api, language: 'en', logout: vi.fn(), selection: { organizationId: null }, session: { ...refreshedSession, organizations: [] }, sessionKey: 'user-1', setLanguage: vi.fn(), setSession: mocks.setSession, updateSelection: mocks.updateSelection });
     let renderer: ReturnType<typeof create>;
-    await act(async () => {
-      renderer = create(React.createElement(AccountScreen));
-    });
-    const input = renderer!.root.findAllByType('input').find((node) => node.props['aria-label'] === 'Organization name');
-    expect(input).toBeDefined();
-    expect(input?.props.maxLength).toBe(120);
-    act(() => input?.props.onChange({ target: { value: 'Created organization' } }));
-    const button = renderer!.root.findAllByType('button').find((node) => node.children.includes('Create organization'));
-    expect(button).toBeDefined();
-    await act(async () => {
-      button?.props.onClick();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(api.createOrganization).toHaveBeenCalledWith({ name: 'Created organization' });
-    expect(api.getCurrentSession).toHaveBeenCalledOnce();
-    expect(mocks.setSession).toHaveBeenCalledWith(refreshedSession);
-    expect(mocks.updateSelection).toHaveBeenCalledWith({
-      organizationId: createdWorkspace.organization.id,
-      workId: null,
-      chapterId: null,
-      episodeId: null,
-      pageId: null,
-      entityId: null
-    });
+    await act(async () => { renderer = create(React.createElement(AccountScreen)); });
+    expect(renderer!.root.findAllByType('input').some(node => node.props['aria-label'] === 'Organization name')).toBe(false);
+    expect(api.createOrganization).not.toHaveBeenCalled();
+    expect(mocks.updateSelection).not.toHaveBeenCalled();
   });
 
   it('clears stale organization selection and renders no organization management consumer when disabled', async () => {
@@ -302,34 +268,12 @@ describe('AccountScreen organization feature guard', () => {
     }, { skipDirtyCheck: true });
   });
 
-  it('organization管理ではnative外部決済actionを必ず無効化する', async () => {
-    mocks.useAppState.mockReturnValue({
-      api: {},
-      language: 'ja',
-      logout: vi.fn(),
-      selection: { organizationId: organization.id },
-      session: { ...refreshedSession, organizations: [organization] },
-      sessionKey: 'user-1',
-      setLanguage: vi.fn(),
-      setSession: vi.fn(),
-      tokens: null,
-      updateSelection: mocks.updateSelection,
-    });
-
+  it('組織の選択を保持しても通常の組織管理UIを表示しない', async () => {
+    mocks.useAppState.mockReturnValue({ api: {}, language: 'ja', logout: vi.fn(), selection: { organizationId: organization.id }, session: { ...refreshedSession, organizations: [organization] }, sessionKey: 'user-1', setLanguage: vi.fn(), setSession: vi.fn(), tokens: null, updateSelection: mocks.updateSelection });
     let renderer: ReturnType<typeof create>;
-    await act(async () => {
-      renderer = create(React.createElement(AccountScreen));
-    });
-    const openManagement = renderer!.root
-      .findAllByType('button')
-      .find((button) => button.children.includes(
-        'generated.screens.AccountScreen.open.organization.management.ea1b51b0'
-      ));
-    act(() => openManagement?.props.onClick());
-
-    expect(mocks.organizationPanel).toHaveBeenCalledWith(
-      expect.objectContaining({ allowExternalBillingActions: false })
-    );
+    await act(async () => { renderer = create(React.createElement(AccountScreen)); });
+    expect(renderer!.root.findAllByType('button').some(button => button.children.includes('generated.screens.AccountScreen.open.organization.management.ea1b51b0'))).toBe(false);
+    expect(mocks.organizationPanel).not.toHaveBeenCalled();
   });
 
   it('課金とアカウント削除のflagがOFFならcatalogを取得せず削除UIを露出しない', async () => {

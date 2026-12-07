@@ -39,6 +39,7 @@ vi.mock('@/components/PrimaryButton', () => ({ PrimaryButton: (props: Record<str
 vi.mock('@/components/FormField', () => ({ FormField: (props: Record<string, unknown>) => React.createElement('field', props) }));
 vi.mock('@/components/EpisodeStartingStatesEditor', () => ({ EpisodeStartingStatesEditor: (props: Record<string, unknown>) => React.createElement('starting-states', props) }));
 vi.mock('@/components/RecordPicker', () => ({ RecordPicker: (props: Record<string, unknown>) => React.createElement('picker', props) }));
+vi.mock('@/components/ScenariiPromo', () => ({ ScenariiPromo: () => null }));
 vi.mock('@/components/EpisodeImprovementPanel', () => ({ EpisodeImprovementPanel: () => null }));
 vi.mock('@/components/StoryCollaborationPanel', () => ({ StoryCollaborationPanel: () => null }));
 vi.mock('@/components/WorkspaceHierarchyNavigator', () => ({ WorkspaceHierarchyNavigator: () => null }));
@@ -179,25 +180,23 @@ describe('Storyの非表示関連と表示専用の入力help', () => {
     updateEpisode.mockReset().mockImplementation(async (_id, payload) => ({ ...episode, ...payload }));
   });
   afterEach(async () => { await act(async () => root?.unmount()); root = undefined; });
-  it('sceneキャラchipsを表示せず場所だけ保存しても既存関連IDを全て保持する', async () => {
+  it('非表示の場面設定は操作も保存も行わず関連IDを維持する', async () => {
     scenes = [{id:'scene',episode_id:'episode',order:1,location:'old',time:null,atmosphere:null,involved_entity_ids:['entity','unloaded-entity'],status:'draft',created_at:'',updated_at:''}];
-    updateScene.mockResolvedValue(scenes[0]);
     await render();
-    await act(async () => root!.root.findAllByType('picker').find(node=>node.props.items?.[0]?.id==='scene')!.props.onSelect('scene'));
-    await act(async () => field('場所').props.onChangeText('new location'));
-    await act(async () => { await registration.save(); });
-    expect(updateScene.mock.lastCall?.[1]).toMatchObject({location:'new location',involved_entity_ids:['entity','unloaded-entity']});
-    expect(root!.root.findAllByType('button').some(node=>node.props.children==='Hero')).toBe(false);
+    expect(root!.root.findAllByType('field').some(node => node.props.label === '場所')).toBe(false);
+    expect(root!.root.findAllByType('picker')).toHaveLength(0);
+    expect(updateScene).not.toHaveBeenCalled();
+    expect(scenes[0].involved_entity_ids).toEqual(['entity','unloaded-entity']);
   });
   it('例と開閉helpは保存値へ入れず既存ページ数と本文を保持する', async () => {
     scenes=[]; episode={...episode,estimated_pages:7,story_full_draft:'既存本文',story_input_mode:'full'};
     await render();
     const fields=root!.root.findAllByType('field');
-    expect(fields.filter(node=>node.props.helpDisclosureLabel==='入力のヒント')).toHaveLength(7);
+    expect(fields.filter(node=>node.props.helpDisclosureLabel==='入力のヒント')).toHaveLength(3);
     expect(fields.find(node=>node.props.keyboardType==='numeric' && node.props.value==='7')).toBeDefined();
     expect(fields.find(node=>node.props.value==='既存本文')?.props.placeholder).toContain('例：');
     expect(fields.find(node=>node.props.help?.includes('今回この話から作成するページの枚数'))).toBeDefined();
-    expect(fields.find(node=>node.props.help?.includes('シーンの位置'))).toBeDefined();
+    expect(fields.find(node=>node.props.help?.includes('シーンの位置'))).toBeUndefined();
     expect(registration.dirty).toBe(false);
   });
 });

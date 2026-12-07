@@ -205,17 +205,13 @@ export function JobStatusCard({
     );
   }
 
-  const displayJobId = job?.id ?? jobId ?? '';
   const progressPercent = job?.progress_percent ?? null;
-  const elapsed = job === undefined ? null : formatElapsed(job.started_at ?? job.created_at, nowMs, language);
   const errorMessage = job === undefined ? null : safeJobErrorMessage(job, language);
   const canCancel = job?.actions.cancel.available ?? false;
   const cancelReason = job === undefined ? null : actionReason(job.actions.cancel.reason_key, language);
   const canHide = job?.actions.hide.available ?? false;
   const hideReason = job === undefined ? null : actionReason(job.actions.hide.reason_key, language);
-  const durationEstimate = isActive
-    ? jobDurationEstimate(job?.job_type, language)
-    : null;
+
 
   const confirmCancel = (): void => {
     if (canonicalJob === null || onCancel === undefined || !canCancel) {
@@ -255,7 +251,6 @@ export function JobStatusCard({
       <View style={styles.header}>
         <View style={styles.titleGroup}>
           <Text style={styles.title}>{formatJobType(job?.job_type, language)}</Text>
-          <Text style={styles.idText}>#{displayJobId.slice(0, 8)}</Text>
         </View>
         <Text style={[styles.status, statusStyle(status, queryFailed)]}>{formatStatus(status, queryFailed, language)}</Text>
       </View>
@@ -270,19 +265,9 @@ export function JobStatusCard({
         </View>
       ) : isActive || status === 'loading' ? (
         <>
-          {status === 'loading' ? <Text style={styles.text}>{copy.statusChecking}</Text> : null}
-          <View style={styles.runningRow}>
-            <ActivityIndicator color={colors.primary} size="small" />
-            <View style={styles.runningTextGroup}>
-              <Text style={styles.text}>{progressLabel(job?.progress_stage ?? null, language)}</Text>
-              {elapsed === null ? null : <Text style={styles.elapsed}>{elapsed}</Text>}
-            </View>
-          </View>
-          {durationEstimate === null ? null : (
-            <Text style={styles.estimate}>{durationEstimate}</Text>
-          )}
+          <ActivityIndicator color={colors.primary} size="small" />
           {progressPercent === null ? (
-            <Text style={styles.indeterminate}>{t(language, "generated.components.JobStatusCard.checking.progress.8749129a")}</Text>
+            null
           ) : (
             <>
               <View style={styles.progressTrack}>
@@ -306,7 +291,7 @@ export function JobStatusCard({
 
       {job === undefined || queryFailed ? null : (
         <>
-          <Text style={styles.text}>{jobStatusMessage(job, language)}</Text>
+          {isActive ? null : <Text style={styles.text}>{jobStatusMessage(job, language)}</Text>}
           {job.credit_settlement === null ? <Text style={styles.text}>{copy.settlementUnknown}</Text> : (
             <JobCreditSettlement
               language={language}
@@ -370,19 +355,6 @@ function formatJobType(jobType: string | undefined, language: 'ja' | 'en'): stri
   return label === undefined ? jobType ?? t(language, "generated.components.JobStatusCard.job.a047f3b5") : t(language, label);
 }
 
-function jobDurationEstimate(
-  jobType: string | undefined,
-  language: 'ja' | 'en'
-): string | null {
-  if (jobType === 'page_generate' || jobType === 'entity_generate') {
-    return t(language, 'component.jobStatusCard.imageDurationEstimate');
-  }
-  if (jobType === 'episode_story_autofill') {
-    return t(language, 'component.jobStatusCard.storyAutofillDurationEstimate');
-  }
-  return null;
-}
-
 function formatStatus(status: string, queryFailed: boolean, language: 'ja' | 'en'): string {
   if (queryFailed) {
     return t(language, "generated.components.JobStatusCard.load.failed.94fa0ba4");
@@ -397,33 +369,6 @@ function formatStatus(status: string, queryFailed: boolean, language: 'ja' | 'en
   };
   const label = labels[status] ?? labels.loading;
   return t(language, label);
-}
-
-function progressLabel(
-  stage: CompatibleGenerationJobRecord['progress_stage'],
-  language: 'ja' | 'en',
-): string {
-  const labels: Record<NonNullable<CompatibleGenerationJobRecord['progress_stage']>, ComponentTranslationKey> = {
-    queued: 'component.jobStatusCard.progress.queued',
-    started: 'component.jobStatusCard.progress.started',
-    compiling: 'component.jobStatusCard.progress.compiling',
-    preparing_references: 'component.jobStatusCard.progress.preparingReferences',
-    generating: 'component.jobStatusCard.progress.generating',
-    saving: 'component.jobStatusCard.progress.saving',
-    applying_story_plan: 'component.jobStatusCard.progress.applyingStoryPlan',
-    planning_episode: 'component.jobStatusCard.progress.planningEpisode',
-    compiling_chunk: 'component.jobStatusCard.progress.compilingChunk',
-    compiled_chunk: 'component.jobStatusCard.progress.compiledChunk',
-    auditing_episode: 'component.jobStatusCard.progress.auditingEpisode',
-    repairing_chunk: 'component.jobStatusCard.progress.repairingChunk',
-    applying: 'component.jobStatusCard.progress.applying',
-    cancellation_requested: 'component.jobStatusCard.progress.cancellationRequested',
-    completed: 'component.jobStatusCard.progress.completed',
-    failed: 'component.jobStatusCard.status.failed',
-    canceled: 'component.jobStatusCard.status.canceled'
-  };
-  const label = stage === null ? undefined : labels[stage];
-  return label === undefined ? t(language, "generated.components.JobStatusCard.checking.status.243ad6bb") : t(language, label);
 }
 
 function jobStatusMessage(job: CompatibleGenerationJobRecord, language: 'ja' | 'en'): string {
@@ -469,17 +414,6 @@ function actionReason(reasonKey: string | null, language: 'ja' | 'en'): string |
     return t(language, "generated.components.JobStatusCard.only.terminal.jobs.can.be.hidden.fe31978b");
   }
   return null;
-}
-
-function formatElapsed(startedAt: string, nowMs: number, language: 'ja' | 'en'): string {
-  const startedMs = new Date(startedAt).getTime();
-  if (Number.isNaN(startedMs)) {
-    return '';
-  }
-  const totalSeconds = Math.max(0, Math.floor((nowMs - startedMs) / 1000));
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return t(language, 'component.jobStatusCard.elapsed', { minutes, seconds });
 }
 
 function isTerminal(status: GenerationJobRecord['status']): boolean {

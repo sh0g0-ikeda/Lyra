@@ -52,6 +52,8 @@ import type {
   OrganizationMemberRecord
 } from '@/domain/types';
 
+const accountWorkspaceUiVisible = false;
+
 const nativeMobileStore: 'apple' | 'google' | null =
   Platform.OS === 'ios' ? 'apple' : Platform.OS === 'android' ? 'google' : null;
 const nativeSubscriptionManagementUrl =
@@ -413,16 +415,13 @@ export function AccountScreen(): React.JSX.Element {
     <Screen
       onRefresh={() => void refresh()}
       refreshing={balanceQuery.isFetching || deletionPreviewQuery.isFetching || jobsQuery.isFetching}
-      subtitle={t(language, "generated.screens.AccountScreen.review.login.credits.and.language.994784d4")}
       title={t(language, 'account')}
     >
-      <Section collapsible persistKey="account:profile" title={t(language, 'profile')}>
-        <Text style={styles.metric}>{session?.user.email ?? '-'}</Text>
-      </Section>
+      <Text style={styles.metric}>{session?.user.email ?? '-'}</Text>
 
       <GoogleIdentityLinkPanel key={session?.user.id ?? sessionKey} onSignInAgain={confirmLogout} />
 
-      {organizationFeaturesEnabled ? (
+      {accountWorkspaceUiVisible && organizationFeaturesEnabled ? (
         <Section
           collapsible
           persistKey="account:workspace"
@@ -481,14 +480,9 @@ export function AccountScreen(): React.JSX.Element {
             />
           </Section>
         </Section>
-      ) : (
-        <Notice
-          message={t(language, "generated.screens.AccountScreen.organization.features.are.coming.soon.86e59d19")}
-          tone="info"
-        />
-      )}
+      ) : null}
 
-      {activeOrganization === null ? null : (
+      {!accountWorkspaceUiVisible || activeOrganization === null ? null : (
         <Section
           collapsible
           persistKey="account:organization-management"
@@ -512,7 +506,7 @@ export function AccountScreen(): React.JSX.Element {
         language={language}
         onClose={() => setOrganizationManagementId(null)}
         restoreFocusRef={organizationManagementTriggerRef}
-        visible={activeOrganization !== null && organizationManagementId === activeOrganization.id}
+        visible={accountWorkspaceUiVisible && activeOrganization !== null && organizationManagementId === activeOrganization.id}
       >
         {activeOrganization === null ? null : (
           <OrganizationManagementPanel
@@ -543,13 +537,9 @@ export function AccountScreen(): React.JSX.Element {
         collapsible
         defaultCollapsed={false}
         persistKey="account:billing:open-default-v2"
-        subtitle={t(language, "generated.screens.AccountScreen.personal.purchases.and.restores.use.your.9bf34678")}
         title={t(language, 'billing')}
         tone="highlight"
       >
-        <Notice
-          message={t(language, "generated.screens.AccountScreen.this.is.your.personal.workspace.balance.28f10173")}
-        />
         <View style={styles.metricsGrid}>
           <View style={styles.metricCard}>
             <Text style={styles.caption}>{t(language, 'plan')}</Text>
@@ -568,9 +558,6 @@ export function AccountScreen(): React.JSX.Element {
             <Text style={styles.metric}>{purchasedCredits}</Text>
           </View>
         </View>
-        <View style={styles.usage}>
-          <Text style={styles.caption}>{billingPlanMessage(language, 'prices')}</Text>
-        </View>
         <PersonalBillingSummary
           cancelAtPeriodEnd={balanceQuery.data?.cancel_at_period_end ?? false}
           currentPeriodEnd={balanceQuery.data?.current_period_end ?? null}
@@ -584,13 +571,6 @@ export function AccountScreen(): React.JSX.Element {
             }
           }}
         />
-        {nativeSubscriptionManagementUrl === null ? null : (
-          <PrimaryButton
-            label={billingPlanMessage(language, 'managePlans')}
-            onPress={() => void openExternalHttpsUrl(nativeSubscriptionManagementUrl)}
-            variant="secondary"
-          />
-        )}
         {!config.mobileStoreBillingEnabled ? (
           <UnavailableStorePurchases language={language} reason={billingPlanMessage(language, 'disabled')} />
         ) : nativeMobileStore === null ? (
@@ -671,7 +651,7 @@ export function AccountScreen(): React.JSX.Element {
         ) : null}
       </Section>
 
-      <Section collapsible defaultCollapsed persistKey="account:language" title={t(language, 'language')}>
+      <Section title={t(language, 'language')}>
         <SegmentedControl
           onChange={(value) => void setLanguage(value)}
           options={[
@@ -1049,7 +1029,7 @@ const styles = StyleSheet.create({
     flexShrink: 1,
     fontWeight: '700'
   },
-  metricCard: {
+  metricCard: { alignItems: 'center',
     backgroundColor: 'rgba(16, 16, 16, 0.82)',
     borderColor: colors.border,
     borderRadius: 8,

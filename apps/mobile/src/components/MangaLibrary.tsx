@@ -2,7 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { ActionableErrorNotice } from '@/components/ActionableErrorNotice';
-import { MangaTutorial } from '@/components/MangaTutorial';
+import { useQuery } from '@tanstack/react-query';
+import { resolveOneShotEntry } from '@/domain/workCreation';
+import { workCreationMetadataQueryKey } from '@/lib/queryKeys';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { Screen } from '@/components/Screen';
 import { StoryHierarchySheet } from '@/components/StoryHierarchySheet';
@@ -12,6 +14,7 @@ import { colors, radius, spacing, textStyles } from '@/constants/theme';
 import type { MangaCreationStep } from '@/domain/mangaWorkflow';
 import type { WorkDeletionRecord } from '@/domain/workDeletion';
 import { t } from '@/lib/i18n';
+import { refreshMessage } from '@/lib/i18nRefreshMessages';
 import { useAppState } from '@/state/appState';
 import { useDirtyState } from '@/state/dirtyState';
 
@@ -28,7 +31,7 @@ interface MangaLibraryProps {
 // Reuse the established hierarchy CRUD and its authorization/dirty selection path.
 // The library only chooses context; opening a work never generates or saves it.
 export function MangaLibrary({
-  context, onCreatedEpisode, onResume, resumeStep, loadingProgress, progressError, onRetryProgress
+  context, onCreatedEpisode, onResume, loadingProgress, progressError, onRetryProgress
 }: MangaLibraryProps): React.JSX.Element {
   const { api, hasCapability, language, logout, selection, session, sessionKey, updateSelection } = useAppState();
   const { resolveDirtyEditors } = useDirtyState();
@@ -47,53 +50,42 @@ export function MangaLibrary({
   const episode = context.episodes.find((item) => item.id === context.selectedEpisodeId);
   const work = context.works.find((item) => item.id === context.selectedWorkId);
   const chapter = context.chapters.find((item) => item.id === context.selectedChapterId);
+  const workIds = context.works.map(item => item.id);
+  const metadataQuery = useQuery({ queryKey: workCreationMetadataQueryKey(sessionKey, selection.organizationId, workIds), enabled: workIds.length > 0, queryFn: () => api.getWorkCreationMetadata(workIds, selection.organizationId) });
+  const [opening, setOpening] = useState(false);
+  const openingRef = useRef(false);
+  const mounted = useRef(true);
+  useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const [openError, setOpenError] = useState<unknown>(null);
   const selectWork = async (workId: string): Promise<void> => {
+    if (openingRef.current) return;
+    openingRef.current = true; setOpening(true); setOpenError(null);
+    const origin = deletionScope;
+    try {
+      const metadata = (metadataQuery.data ?? await api.getWorkCreationMetadata([workId], selection.organizationId)).metadata.find(item => item.work_id === workId);
+      if (!mounted.current || liveDeletionContext.current.scope !== origin) return;
+      if (metadata?.mode === 'one_shot' && metadata.entry_chapter_id !== null) {
+        const chapters = await api.getChapters(workId, selection.organizationId);
+        const episodes = chapters.chapters.length === 1 ? await api.getEpisodes(metadata.entry_chapter_id, selection.organizationId) : { episodes: [] };
+        if (!mounted.current || liveDeletionContext.current.scope !== origin) return;
+        const entry = resolveOneShotEntry(metadata, chapters.chapters, episodes.episodes);
+        if (entry !== null) {
+          await updateSelection({ workId, chapterId: entry.chapterId, episodeId: entry.episodeId, pageId: null, entityId: null });
+          return;
+        }
+      }
+
     if (workId === selection.workId || await updateSelection({ workId, chapterId: null, episodeId: null, pageId: null, entityId: null })) {
       setHierarchyEntry('browse');
     }
+    } catch (error) { if (liveDeletionContext.current.scope === origin) setOpenError(error); }
+    finally { openingRef.current = false; if (liveDeletionContext.current.scope === origin) setOpening(false); }
   };
 
   return (
-    <Screen chrome="language" showHeader={false} title={t(language, 'navigation.library')} testID="manga-library">
-      {context.error === null ? null : (
-        <ActionableErrorNotice context={{ operation: 'loadHierarchy' }} retryMode="refresh" error={context.error} language={language} actions={{ retry: context.retry, login: () => void logout() }} />
-      )}
-      {canCreateWork ? (
-        <View style={styles.creationActions}>
-          <PrimaryButton label={t(language, 'navigation.createOneShot')} onPress={() => setHierarchyEntry('create-one-shot')} testID="manga-create-one-shot" />
-          <PrimaryButton label={t(language, 'navigation.createSeries')} onPress={() => setHierarchyEntry('create-series')} testID="manga-create-series" variant="secondary" />
-        </View>
-      ) : (
-        <PrimaryButton label={t(language, 'navigation.chooseWork')} onPress={() => setHierarchyEntry('browse')} testID="manga-create" />
-      )}
-      <MangaTutorial firstRun />
-      <View>
-        <Text accessibilityRole="header" style={styles.title}>{t(language, 'navigation.library')}</Text>
-        <Text style={styles.help}>{t(language, 'navigation.libraryHelp')}</Text>
-      </View>
-      {context.works.length === 0 && !context.isLoadingWorks && context.error === null ? <Text style={styles.help}>{t(language, 'emptyWorks')}</Text> : null}
-      {context.works.map((item) => (
-        <Pressable
-          accessibilityLabel={t(language, 'navigation.openWork', { title: item.title })}
-          accessibilityRole="button"
-          accessibilityState={{ selected: item.id === context.selectedWorkId }}
-          key={item.id}
-          onPress={() => void selectWork(item.id)}
-          style={[styles.work, item.id === context.selectedWorkId ? styles.selectedWork : null]}
-          testID={`manga-work-${item.id}`}
-        >
-          <Text style={[styles.title, item.id === context.selectedWorkId ? styles.selectedText : null]}>{item.title}</Text>
-          <Text style={[styles.help, item.id === context.selectedWorkId ? styles.selectedText : null]}>{t(language, 'navigation.chooseWork')}</Text>
-        </Pressable>
-      ))}
-      <WorkDeletionStatusList api={api} language={language} organizationId={selection.organizationId} sessionKey={sessionKey} />
-      {context.hasMoreWorks ? (
-        <PrimaryButton label={t(language, 'navigation.moreWorks')} onPress={context.loadMoreWorks} loading={context.isFetchingMoreWorks} variant="secondary" />
-      ) : null}
-      {episode === undefined ? null : (
+    <Screen chrome="language" showHeader={false} title={t(language, 'navigation.library')} testID="manga-library" footer={episode === undefined ? null : (
         <View style={styles.resume}>
-          <Text style={styles.title}>{work?.title} / {chapter?.title ?? t(language, 'chapter')} / {episode.title ?? t(language, 'episode')}</Text>
-          <Text style={styles.help}>{t(language, 'navigation.resumeAt', { step: t(language, resumeStep) })}</Text>
+          <Text numberOfLines={1} style={styles.title}>{metadataQuery.data?.metadata.find(item => item.work_id === work?.id)?.mode === 'one_shot' ? work?.title : `${work?.title} / ${chapter?.title ?? t(language, 'chapter')} / ${episode.title ?? t(language, 'episode')}`}</Text>
           {progressError === null ? null : (
             <ActionableErrorNotice context={{ operation: 'loadProgress' }} retryMode="refresh" error={progressError} language={language} actions={{ retry: onRetryProgress, login: () => void logout() }} />
           )}
@@ -105,7 +97,42 @@ export function MangaLibrary({
             testID="manga-resume"
           />
         </View>
+      )}>
+      {context.error === null ? null : (
+        <ActionableErrorNotice context={{ operation: 'loadHierarchy' }} retryMode="refresh" error={context.error} language={language} actions={{ retry: context.retry, login: () => void logout() }} />
       )}
+      {canCreateWork ? (
+        <View style={styles.creationActions}>
+          <PrimaryButton label={t(language, 'navigation.createOneShot')} onPress={() => setHierarchyEntry('create-one-shot')} testID="manga-create-one-shot" />
+          <PrimaryButton label={t(language, 'navigation.createSeries')} onPress={() => setHierarchyEntry('create-series')} testID="manga-create-series" variant="secondary" />
+        </View>
+      ) : (
+        <PrimaryButton label={t(language, 'navigation.chooseWork')} onPress={() => setHierarchyEntry('browse')} testID="manga-create" />
+      )}
+      <View>
+        <Text accessibilityRole="header" style={styles.title}>{t(language, 'navigation.library')}</Text>
+      </View>
+      {context.works.length === 0 && !context.isLoadingWorks && context.error === null ? <Text style={styles.help}>{t(language, 'emptyWorks')}</Text> : null}
+      {context.works.map((item) => (
+        <Pressable
+          accessibilityLabel={t(language, 'navigation.openWork', { title: item.title })}
+          accessibilityRole="button"
+          disabled={opening}
+          accessibilityState={{ selected: item.id === context.selectedWorkId }}
+          key={item.id}
+          onPress={() => void selectWork(item.id)}
+          style={[styles.work, item.id === context.selectedWorkId ? styles.selectedWork : null]}
+          testID={`manga-work-${item.id}`}
+        >
+          <Text style={[styles.title, item.id === context.selectedWorkId ? styles.selectedText : null]}>{item.title}</Text>
+          <Text style={[styles.help, { alignSelf: 'flex-start', borderRadius: 6, paddingHorizontal: spacing.sm, backgroundColor: metadataQuery.data?.metadata.find(meta => meta.work_id === item.id)?.mode === 'one_shot' ? colors.secondarySurface : colors.warningSurface }, item.id === context.selectedWorkId ? styles.selectedText : null]}>{metadataQuery.data?.metadata.find(meta => meta.work_id === item.id)?.mode === 'one_shot' ? refreshMessage(language, 'oneShot') : refreshMessage(language, 'series')}</Text>
+        </Pressable>
+      ))}
+      {openError === null ? null : <ActionableErrorNotice context={{ operation: 'loadHierarchy' }} retryMode="refresh" error={openError} language={language} actions={{ retry: context.retry, login: () => void logout() }} />}
+      <WorkDeletionStatusList api={api} language={language} organizationId={selection.organizationId} sessionKey={sessionKey} />
+      {context.hasMoreWorks ? (
+        <PrimaryButton label={t(language, 'navigation.moreWorks')} onPress={context.loadMoreWorks} loading={context.isFetchingMoreWorks} variant="secondary" />
+      ) : null}
       <StoryHierarchySheet
         api={api}
         canCreateWork={canCreateWork}
@@ -173,7 +200,7 @@ export function MangaLibrary({
 const styles = StyleSheet.create({
   creationActions: { gap: spacing.sm },
   help: { ...textStyles.body, color: colors.muted },
-  resume: { gap: spacing.sm, paddingVertical: spacing.md },
+  resume: { gap: spacing.sm, paddingVertical: spacing.xs },
   selectedWork: { borderColor: colors.primary, backgroundColor: colors.primary },
   selectedText: { color: colors.primaryText },
   title: { ...textStyles.sectionTitle },

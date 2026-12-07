@@ -1,0 +1,177 @@
+{
+  "source": "6dc75a53562a2d5ec29d2e12602c26ef3955fd0d",
+  "change": "Web Scenarii banner foreground colors only",
+  "colors": {
+    "heading": "#241b05",
+    "description": "#5c4a1c"
+  },
+  "contrast": {
+    "source": "6dc75a53562a2d5ec29d2e12602c26ef3955fd0d",
+    "preChange": "3680f025d0c71dc4beab8c98205b8f5bdc2b326f",
+    "cssSha": "8b3d6f4d5f84fa1b6bc9537e2644afdb94e612ed8cc3eca13719004cb1be56e2",
+    "results": [
+      {
+        "kind": "before",
+        "width": 1280,
+        "state": "normal",
+        "minContrast": 1.24
+      },
+      {
+        "kind": "before",
+        "width": 1280,
+        "state": "hover",
+        "minContrast": 1.24
+      },
+      {
+        "kind": "before",
+        "width": 1280,
+        "state": "focus",
+        "minContrast": 1.24
+      },
+      {
+        "kind": "before",
+        "width": 360,
+        "state": "normal",
+        "minContrast": 1.24
+      },
+      {
+        "kind": "before",
+        "width": 360,
+        "state": "hover",
+        "minContrast": 1.24
+      },
+      {
+        "kind": "before",
+        "width": 360,
+        "state": "focus",
+        "minContrast": 1.24
+      },
+      {
+        "kind": "after",
+        "width": 1280,
+        "state": "normal",
+        "minContrast": 8.02
+      },
+      {
+        "kind": "after",
+        "width": 1280,
+        "state": "hover",
+        "minContrast": 8.02
+      },
+      {
+        "kind": "after",
+        "width": 1280,
+        "state": "focus",
+        "minContrast": 8.02
+      },
+      {
+        "kind": "after",
+        "width": 360,
+        "state": "normal",
+        "minContrast": 8.02
+      },
+      {
+        "kind": "after",
+        "width": 360,
+        "state": "hover",
+        "minContrast": 8.02
+      },
+      {
+        "kind": "after",
+        "width": 360,
+        "state": "focus",
+        "minContrast": 8.02
+      }
+    ],
+    "screenshots": {
+      "after-1280.png": "b72a4dd2a35b78ac851cae4dc4b1f990838c13f2de651930f3f2cb48c85fd45b",
+      "after-360.png": "4f9e2cba7c7c1b7f63e5d388e30dd59b1486e20c63cec68b6d13be4ce848b2b8"
+    }
+  },
+  "baseImage": "452284481392.dkr.ecr.ap-northeast-1.amazonaws.com/lyra-prod-api@sha256:8fb3f987a75f32289d1b05dc771965ccd8aa2eaa95858c89d2db517289f48877",
+  "backendDistManifestSha": "b9e4460f65e3a74f0af0761b8d59d0026dfb1814d01e9fdfca353509b0bce08d",
+  "backendUnchanged": true,
+  "phases": {
+    "assets": {
+      "ok": true,
+      "source": "6dc75a53562a2d5ec29d2e12602c26ef3955fd0d",
+      "phase": "assets",
+      "definition": "arn:aws:ecs:ap-northeast-1:452284481392:task-definition/lyra-prod-api:185",
+      "image": "452284481392.dkr.ecr.ap-northeast-1.amazonaws.com/lyra-prod-api@sha256:8b94621ee2664a4dbcce9d06cc08ca63b7b0b38996aac074ff2cc9bf893312b8",
+      "apiRunning": 2,
+      "oldTasksStopped": true,
+      "publicAssetsChecked": 7,
+      "backendManifestSha": "b9e4460f65e3a74f0af0761b8d59d0026dfb1814d01e9fdfca353509b0bce08d",
+      "backendUnchanged": true,
+      "workerDefinition": "arn:aws:ecs:ap-northeast-1:452284481392:task-definition/lyra-prod-worker:116",
+      "workerDesired": 1,
+      "scaling": [
+        {
+          "ResourceId": "service/lyra-prod/lyra-prod-worker",
+          "ScalableDimension": "ecs:service:DesiredCount",
+          "MinCapacity": 1,
+          "MaxCapacity": 8,
+          "SuspendedState": {
+            "DynamicScalingInSuspended": false,
+            "DynamicScalingOutSuspended": false,
+            "ScheduledScalingSuspended": true
+          }
+        }
+      ],
+      "apiErrorCount": 0,
+      "health": {
+        "/healthz": 200,
+        "/readyz": 200,
+        "/api/works": 401
+      },
+      "at": "2026-12-07T04:32:01.398Z"
+    },
+    "web": {
+      "ok": true,
+      "source": "6dc75a53562a2d5ec29d2e12602c26ef3955fd0d",
+      "phase": "web",
+      "definition": "arn:aws:ecs:ap-northeast-1:452284481392:task-definition/lyra-prod-api:186",
+      "image": "452284481392.dkr.ecr.ap-northeast-1.amazonaws.com/lyra-prod-api@sha256:e34b5c719b862d53c4133969aa962f903142f2269a5678c9ea2a03eba4640e34",
+      "apiRunning": 2,
+      "oldTasksStopped": true,
+      "publicAssetsChecked": 7,
+      "backendManifestSha": "b9e4460f65e3a74f0af0761b8d59d0026dfb1814d01e9fdfca353509b0bce08d",
+      "backendUnchanged": true,
+      "workerDefinition": "arn:aws:ecs:ap-northeast-1:452284481392:task-definition/lyra-prod-worker:116",
+      "workerDesired": 1,
+      "scaling": [
+        {
+          "ResourceId": "service/lyra-prod/lyra-prod-worker",
+          "ScalableDimension": "ecs:service:DesiredCount",
+          "MinCapacity": 1,
+          "MaxCapacity": 8,
+          "SuspendedState": {
+            "DynamicScalingInSuspended": false,
+            "DynamicScalingOutSuspended": false,
+            "ScheduledScalingSuspended": true
+          }
+        }
+      ],
+      "apiErrorCount": 0,
+      "health": {
+        "/healthz": 200,
+        "/readyz": 200,
+        "/api/works": 401
+      },
+      "at": "2026-12-07T04:40:44.522Z"
+    }
+  },
+  "build": {
+    "command": "npm run web:build:deploy",
+    "builtAt": "2026-12-07T04:14:27.138Z",
+    "manifestSha": "90f979fabd8195e578813d0996050ca72cb665041dd8f1ca5c39a230efeb2f4d",
+    "buildLogSha": "e5d064fcb24bd4c4a3dd2d8a8ec370fccd30c75ff6ced7692a9b38a3dc986486"
+  },
+  "ci": {
+    "url": "https://github.com/sh0g0-ikeda/Lyra/actions/runs/47748330373",
+    "headSha": "6dc75a53562a2d5ec29d2e12602c26ef3955fd0d",
+    "conclusion": "success"
+  },
+  "mobileUnchanged": true,
+  "apkBuild": "https://expo.dev/accounts/sh0g0/projects/lyra-mobile/builds/f9c27212-99e9-41c9-a429-2d8217849cbe"
+}

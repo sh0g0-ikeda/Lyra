@@ -70,6 +70,34 @@ export class ApiError extends Error {
   }
 }
 
+export type PreferredGenerationOperation = 'page_generate' | 'page_regenerate' | 'entity_preview';
+export interface PreferredGenerationQuote {
+  quote_id: string;
+  quote_token: string;
+  operation: PreferredGenerationOperation;
+  target_id: string;
+  billing_scope: { kind: 'personal' | 'organization'; organization_id: string | null };
+  image_model: 'gpt-image-2' | 'gpt-image-2.5-sunburst' | null;
+  quality: 'medium' | null;
+  render_style: 'color' | 'monochrome' | null;
+  reference_count: number;
+  amount_credits: number;
+  pricing_version: string;
+  input_revision: string;
+  expires_at: string;
+  blockers: string[];
+}
+export interface PreferredGenerationReceipt {
+  quote_id: string;
+  job_id: string | null;
+  status: 'queued' | 'processing' | 'completed' | 'failed' | 'cancelled' | null;
+  amount_credits: number;
+  charged_credits: number;
+  refunded_credits: number;
+  accepted_at: string | null;
+  expires_at: string;
+}
+
 export interface PageGenerationWarmupGate {
   request(
     input: { eligible: boolean; pageId: string | null; organizationId?: string | null },
@@ -585,20 +613,10 @@ export class LyraApiClient {
     });
   }
 
-  public async generatePreferredEntityReference(
-    entityId: string,
-    sourceCandidateToken: string | undefined,
-    organizationId?: string | null,
-  ): Promise<{ job_id: string }> {
-    const quoted = await this.generateSunburstIfAvailable('entity_preview', entityId, organizationId,
-      sourceCandidateToken === undefined ? {} : { source_candidate_token: sourceCandidateToken });
-    return quoted ?? this.generateEntityReference(
-      entityId, sourceCandidateToken === undefined ? undefined : { source_candidate_token: sourceCandidateToken }, organizationId,
-    );
-  }
-
   public getEntityReferenceSet(entityId: string, organizationId?: string | null): Promise<EntityReferenceSetRecord> {
-    return this.request(`/api/entities/${entityId}/reference-set${organizationQuery(organizationId)}`);
+    const params = new URLSearchParams(organizationQuery(organizationId));
+    params.set('latest_confirmed_only', 'true');
+    return this.request(`/api/entities/${entityId}/reference-set?${params.toString()}`);
   }
 
   public confirmEntityReference(
@@ -610,11 +628,24 @@ export class LyraApiClient {
   }
 
   public deleteEntityReference(entityId: string, refId: string, organizationId?: string | null): Promise<EntityReferenceSetRecord> {
-    return this.request(`/api/entities/${entityId}/reference/${refId}${organizationQuery(organizationId)}`, { method: 'DELETE' });
+    const params = new URLSearchParams(organizationQuery(organizationId));
+    params.set('latest_confirmed_only', 'true');
+    return this.request(`/api/entities/${entityId}/reference/${encodeURIComponent(refId)}?${params.toString()}`, { method: 'DELETE' });
   }
 
   public getEntityStates(entityId: string, organizationId?: string | null): Promise<{ entity_states: EntityStateEditorRecord[] }> {
     return this.request(`/api/entities/${entityId}/states${organizationQuery(organizationId)}`);
+  }
+
+  public appendPagePanel(
+    pageId: string,
+    expectedPanelIds: readonly string[],
+    organizationId?: string | null,
+  ): Promise<{ panel_ids: string[]; created_panel_id: string | null }> {
+    return this.request(`/api/pages/${pageId}/panel-structure${organizationQuery(organizationId)}`, {
+      method: 'PUT',
+      body: { expected_panel_ids: expectedPanelIds, operation: { type: 'append' } },
+    });
   }
 
   public saveNamedEntityState(
@@ -748,49 +779,56 @@ export class LyraApiClient {
     });
   }
 
-  public async generatePreferredPage(
-    pageId: string,
-    regenerate: boolean,
-    organizationId?: string | null,
-    renderStyle?: 'monochrome',
-  ): Promise<{ job_id: string }> {
-    const quoted = await this.generateSunburstIfAvailable(
-      regenerate ? 'page_regenerate' : 'page_generate', pageId, organizationId, { render_style: renderStyle ?? 'color' },
-    );
-    return quoted ?? this.generatePage(pageId, organizationId, renderStyle);
-  }
-
-  private async generateSunburstIfAvailable(
-    operation: 'page_generate' | 'page_regenerate' | 'entity_preview',
+  public async createPreferredGenerationQuote(
+    operation: PreferredGenerationOperation,
     targetId: string,
     organizationId: string | null | undefined,
     options: { source_candidate_token?: string; render_style?: 'color' | 'monochrome' },
-  ): Promise<{ job_id: string } | null> {
+  ): Promise<PreferredGenerationQuote> {
     const scope = organizationQuery(organizationId);
-    let capability: { image_model: string };
+    let imageModel: 'gpt-image-2' | 'gpt-image-2.5-sunburst' = 'gpt-image-2';
     try {
-      capability = await this.request(`/api/generation-quote-capabilities${scope}`);
+      const capability = await this.request<{ image_model: 'gpt-image-2' | 'gpt-image-2.5-sunburst' }>(
+        `/api/generation-quote-capabilities${scope}`,
+      );
+      imageModel = capability.image_model;
     } catch (error) {
-      if (error instanceof ApiError && error.status === 404) return null;
-      throw error;
+      if (!(error instanceof ApiError) || error.status !== 404) throw error;
     }
-    if (capability.image_model !== 'gpt-image-2.5-sunburst') return null;
-
-    const quote = await this.request<{
-      quote_id: string; quote_token: string; operation: string; target_id: string; image_model: string;
-      billing_scope: { organization_id: string | null };
-    }>(`/api/generation-quotes${scope}`, {
+    const quote = await this.request<PreferredGenerationQuote>(`/api/generation-quotes${scope}`, {
       method: 'POST',
-      body: { operation, target_id: targetId, image_model: capability.image_model, ...options },
+      body: { operation, target_id: targetId, image_model: imageModel, ...options },
     });
-    if (quote.image_model !== capability.image_model || quote.operation !== operation || quote.target_id !== targetId ||
+    if (quote.image_model !== imageModel || quote.operation !== operation || quote.target_id !== targetId ||
       quote.billing_scope.organization_id !== (organizationId ?? null)) {
       throw new ApiError('The image quote changed before generation.', 409, 'QUOTE_CHANGED');
     }
-    const receipt = await this.request<{ job_id: string | null }>(
+    return quote;
+  }
+
+  public async acceptPreferredGenerationQuote(
+    quote: PreferredGenerationQuote,
+    requestKey: string,
+    organizationId?: string | null,
+  ): Promise<{ job_id: string }> {
+    const scope = organizationQuery(organizationId);
+    let receipt: PreferredGenerationReceipt;
+    try {
+      receipt = await this.request<PreferredGenerationReceipt>(
       `/api/generation-quotes/${encodeURIComponent(quote.quote_id)}/accept${scope}`,
-      { method: 'POST', body: { quote_token: quote.quote_token, request_key: crypto.randomUUID() } },
-    );
+        { method: 'POST', body: { quote_token: quote.quote_token, request_key: requestKey } },
+      );
+    } catch (acceptError) {
+      try {
+        const reconciled = await this.request<PreferredGenerationReceipt>(
+          `/api/generation-quotes/${encodeURIComponent(quote.quote_id)}${scope}`,
+        );
+        if (reconciled.accepted_at !== null && reconciled.job_id !== null) receipt = reconciled;
+        else throw acceptError;
+      } catch {
+        throw acceptError;
+      }
+    }
     if (receipt.job_id === null) throw new ApiError('The image generation was not queued.', 409, 'QUOTE_NOT_ACCEPTED');
     return { job_id: receipt.job_id };
   }

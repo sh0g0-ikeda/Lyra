@@ -54,7 +54,7 @@ describe('PersonalBillingSummary', () => {
     expect(output).toContain('次回更新日');
     expect(output).toContain('2026年8月1日');
     expect(output).toContain('期間終了時に解約予定');
-    expect(output).toContain('有料プランの変更・解約は「サブスク・請求を管理」で行ってください');
+    expect(output).toContain('請求を管理');
   });
 
   it('管理操作をstoreのsubscription管理導線へ渡す', () => {

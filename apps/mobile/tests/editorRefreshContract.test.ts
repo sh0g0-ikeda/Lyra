@@ -24,9 +24,9 @@ describe('U20–23 明示された編集UI整理', () => {
     expect(source).toContain('characterIdentity.aliases'); expect(source).toContain("assignArrayOrDelete(characterIdentity, 'aliases', draft.aliases ?? '', 12)");
     expect(source).toContain("gender_expression: readString(record, 'gender_expression')"); expect(source).toContain("age_range: readString(record, 'age_range')");
   });
-  it('候補ダウンロード専用ボタンを減らしても明示confirmとimportを保持する', () => {
+  it('候補ダウンロード専用ボタンを減らしても生成後の自動確定とimportを保持する', () => {
     const ui = render('CharactersScreen'); const source = read('screens/CharactersScreen.tsx');
-    expect(ui).not.toContain('save.candidate.image'); expect(ui).toContain('<QuotedEntityImport'); expect(ui).toContain('confirmReferenceMutation.mutate()');
+    expect(ui).not.toContain('save.candidate.image'); expect(ui).toContain('<QuotedEntityImport'); expect(source).toContain('confirmReferenceMutation.mutate()');
     expect(source).toContain('api.confirmEntityReference('); expect(source).toContain('buildSingleCandidateConfirmation(');
     expect(ui).not.toContain('creating.a.new.character.existing.charac'); expect(ui).not.toContain('imported.generated.and.confirmed.referen');
   });

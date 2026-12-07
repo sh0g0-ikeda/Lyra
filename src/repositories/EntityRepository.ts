@@ -134,6 +134,7 @@ export interface EntityReferenceRepository {
     userId: string;
     organizationId?: string | null;
     refId: string;
+    latestConfirmedOnly?: boolean;
   }): Promise<EntityReferenceSet | null>;
   countEntityStateUsageByReferenceId(
     entityId: string,
@@ -801,6 +802,7 @@ export class PostgresEntityRepository
     userId: string;
     organizationId?: string | null;
     refId: string;
+    latestConfirmedOnly?: boolean;
   }): Promise<EntityReferenceSet | null> {
     const runner = this.transactionRunner?.transaction.bind(this.transactionRunner)
       ?? this.client.transaction?.bind(this.client);
@@ -853,12 +855,18 @@ export class PostgresEntityRepository
       const nextImages = parseReferenceImages(currentRow.reference_images).filter(
         (image) => image.refId !== input.refId,
       );
-      const primaryRefId = currentRow.primary_ref_id === input.refId
-        ? (nextImages[0]?.refId ?? null)
-        : nextImages.some((image) => image.refId === currentRow.primary_ref_id)
-          ? currentRow.primary_ref_id
-          : (nextImages[0]?.refId ?? null);
-      const referenceSetStatus = deriveReferenceSetStatus(nextImages.length);
+      const retainedPrimaryRefId = nextImages.some((image) => image.refId === currentRow.primary_ref_id)
+        ? currentRow.primary_ref_id
+        : null;
+      // Released clients omit latestConfirmedOnly and retain the historical
+      // fallback contract. New clients opt in so deleting the current primary
+      // never revives an older appearance; gallery history remains available.
+      const primaryRefId = input.latestConfirmedOnly === true
+        ? retainedPrimaryRefId
+        : retainedPrimaryRefId ?? nextImages[0]?.refId ?? null;
+      const referenceSetStatus = input.latestConfirmedOnly === true && primaryRefId === null && nextImages.length > 0
+        ? 'partial'
+        : deriveReferenceSetStatus(nextImages.length);
 
       const updatedReferenceSet = await transactionClient.query<EntityReferenceSetRow>(
         `
@@ -927,7 +935,14 @@ export class PostgresEntityRepository
             ))
           )
         `,
-        [input.entityId, input.userId, nextImages.length === 0 ? 'draft' : 'ready', input.organizationId ?? null],
+        [
+          input.entityId,
+          input.userId,
+          input.latestConfirmedOnly === true
+            ? (primaryRefId === null ? 'draft' : 'ready')
+            : (nextImages.length === 0 ? 'draft' : 'ready'),
+          input.organizationId ?? null,
+        ],
       );
 
       const updatedRow = updatedReferenceSet.rows[0];

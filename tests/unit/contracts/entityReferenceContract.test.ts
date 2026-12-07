@@ -41,6 +41,20 @@ describe('Entity reference response contract', () => {
     expect(entityReferenceGenerationResponseSchema.safeParse({ job_id: 'job-1' }).success).toBe(true);
   });
 
+  it('primaryなしの履歴gallery付きpartialを受理する', () => {
+    const sharedLatestOnlyState = {
+      ...validReferenceSet,
+      status: 'partial',
+      reference_images: [{
+        ref_id: 'historical-ref',
+        source: 'generated',
+        created_at: '2026-07-30T00:00:00.000Z',
+      }],
+    };
+
+    expect(entityReferenceSetSchema.safeParse(sharedLatestOnlyState).success).toBe(true);
+  });
+
   it('内部S3 key・未知status/source・objectでないsuggestion・空job IDを拒否する', () => {
     expect(
       entityReferenceSetSchema.strict().safeParse({

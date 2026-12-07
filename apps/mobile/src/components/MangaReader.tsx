@@ -14,6 +14,8 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useInfiniteQuery, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 
+import { resolveOneShotEntry } from '@/domain/workCreation';
+import { ReaderPdfExport } from '@/components/ReaderPdfExport';
 import { ResilientImage } from '@/components/ResilientImage';
 import { Screen } from '@/components/Screen';
 import { colors, radius, spacing, textStyles } from '@/constants/theme';
@@ -122,9 +124,11 @@ interface MangaEpisodeReaderProps {
   onClose: () => void;
   onOpenEpisode: (episodeId: string) => void;
   readingOrder: readonly MangaReadingEpisode[];
+  workTitle: string;
+  oneShot: boolean;
 }
 
-function MangaEpisodeReader({ episode, onClose, onOpenEpisode, readingOrder }: MangaEpisodeReaderProps): React.JSX.Element {
+function MangaEpisodeReader({ episode, onClose, onOpenEpisode, readingOrder, workTitle, oneShot }: MangaEpisodeReaderProps): React.JSX.Element {
   const { api, language, selection, sessionKey } = useAppState();
   const organizationId = selection.organizationId;
   const window = useWindowDimensions();
@@ -215,12 +219,10 @@ function MangaEpisodeReader({ episode, onClose, onOpenEpisode, readingOrder }: M
       <View style={styles.readerHeader}>
         <View style={styles.readerControls}>
           <ReaderButton large primary label={readerMessage(language, 'close')} onPress={onClose} />
-          <ReaderButton large label={mode === 'rtl' ? readerMessage(language, 'vertical') : readerMessage(language, 'horizontalRtl')} onPress={() => setMode((current) => current === 'rtl' ? 'vertical' : 'rtl')} />
+          <ReaderPdfExport episodeId={episode.episodeId} />
         </View>
-        <Text accessibilityRole="header" style={styles.readerTitle}>{readerMessage(language, 'workTotalEpisode', { number: episode.displayOrdinal })}</Text>
+        <Text accessibilityRole="header" numberOfLines={1} style={styles.readerTitle}>{oneShot ? workTitle : `${workTitle} / ${episode.chapterTitle ?? chapterHeading(language, episode.chapterOrdinal, null)} / ${episode.episode.title?.trim() || readerMessage(language, 'episodeFallback')}`}</Text>
       </View>
-      <Text style={styles.chapterTitle}>{chapterHeading(language, episode.chapterOrdinal, episode.chapterTitle)}</Text>
-      <Text style={styles.episodeTitle}>{episode.episode.title?.trim() || readerMessage(language, 'episodeFallback')}</Text>
       {pagesQuery.isPending ? <ActivityIndicator color={colors.primary} /> : null}
       {pagesQuery.isError ? <ReaderButton label={readerMessage(language, 'retry')} onPress={() => { void pagesQuery.refetch(); }} /> : null}
       {pages.length === 0 && pagesQuery.isSuccess ? <Text style={styles.empty}>{readerMessage(language, 'emptyPages')}</Text> : null}
@@ -257,7 +259,6 @@ function MangaEpisodeReader({ episode, onClose, onOpenEpisode, readingOrder }: M
         />
         )}
       </View>
-      {mode === 'rtl' ? <Text style={styles.swipeHint}>{readerMessage(language, 'swipeHint')}</Text> : null}
       {pagesQuery.isFetchingNextPage ? <Text style={styles.loadingText}>{readerMessage(language, 'loadingMorePages')}</Text> : null}
       {pagesQuery.isFetchNextPageError ? (
         <View style={styles.inlineError}>
@@ -265,7 +266,7 @@ function MangaEpisodeReader({ episode, onClose, onOpenEpisode, readingOrder }: M
           <ReaderButton label={readerMessage(language, 'retryMorePages')} onPress={() => { void fetchNextPage(); }} />
         </View>
       ) : null}
-      <View style={styles.pageActions}><ReaderButton large fill disabled={adjacentPrevious === null} label={readerMessage(language, 'previousEpisode')} onPress={() => { if (adjacentPrevious !== null) onOpenEpisode(adjacentPrevious.episodeId); }} /><ReaderButton large fill disabled={adjacentNext === null} label={readerMessage(language, 'nextEpisode')} onPress={() => { if (adjacentNext !== null) onOpenEpisode(adjacentNext.episodeId); }} /></View>
+      <View style={styles.pageActions}><ReaderButton fill disabled={adjacentPrevious === null} label={readerMessage(language, 'previousEpisode')} onPress={() => { if (adjacentPrevious !== null) onOpenEpisode(adjacentPrevious.episodeId); }} /><ReaderButton label={mode === 'rtl' ? readerMessage(language, 'vertical') : readerMessage(language, 'horizontalRtl')} onPress={() => setMode((current) => current === 'rtl' ? 'vertical' : 'rtl')} /><ReaderButton fill disabled={adjacentNext === null} label={readerMessage(language, 'nextEpisode')} onPress={() => { if (adjacentNext !== null) onOpenEpisode(adjacentNext.episodeId); }} /></View>
       </View>
     </SafeAreaView>
   );
@@ -308,6 +309,8 @@ export function MangaReader(): React.JSX.Element {
   const readingOrder = useMemo(() => episodeQueriesReady
     ? buildMangaReadingOrder(chapters, episodesByChapter)
     : [], [chapters, episodeQueriesReady, episodesByChapter]);
+  const metadataQuery = useQuery({ queryKey: ['reader-work-creation-metadata', sessionKey, organizationId, selectedWorkId], enabled: selectedWork !== null, queryFn: () => api.getWorkCreationMetadata(selectedWorkId === null ? [] : [selectedWorkId], organizationId) });
+  const oneShot = resolveOneShotEntry(metadataQuery.data?.metadata[0], chapters, readingOrder.map(entry => entry.episode)) !== null;
   const selectedEpisode = readingOrder.find((entry) => entry.episodeId === selectedEpisodeId) ?? null;
   const retryFailedEpisodeQueries = useCallback((): void => {
     for (const query of episodeQueries) {
@@ -315,7 +318,7 @@ export function MangaReader(): React.JSX.Element {
     }
   }, [episodeQueries]);
 
-  if (selectedEpisode !== null) return <MangaEpisodeReader key={selectedEpisode.episodeId} episode={selectedEpisode} onClose={() => setSelectedEpisodeId(null)} onOpenEpisode={setSelectedEpisodeId} readingOrder={readingOrder} />;
+  if (selectedEpisode !== null) return <MangaEpisodeReader key={selectedEpisode.episodeId} episode={selectedEpisode} onClose={() => setSelectedEpisodeId(null)} onOpenEpisode={setSelectedEpisodeId} readingOrder={readingOrder} workTitle={selectedWork?.title ?? ''} oneShot={oneShot} />;
   if (selectedWork !== null) return (
     <Screen chrome="language" title={selectedWork.title} testID="manga-reader-episodes">
       <ReaderButton large primary label={readerMessage(language, 'close')} onPress={() => setSelectedWorkId(null)} />
@@ -350,7 +353,7 @@ export function MangaReader(): React.JSX.Element {
 const styles = StyleSheet.create({
   button: { backgroundColor: colors.surface, borderColor: colors.controlBorder, borderRadius: radius.sm, borderWidth: 1, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs },
   buttonText: { ...textStyles.caption, color: colors.inkStrong, fontWeight: '700' },
-  largeButton: { minHeight: 52, minWidth: 110, maxWidth: '100%', alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
+  largeButton: { minHeight: 44, minWidth: 90, maxWidth: '100%', alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
   largeButtonText: { ...textStyles.body, fontSize: 16, lineHeight: 22, fontWeight: '700', textAlign: 'center' },
   fillButton: { flex: 1, minWidth: 0 },
   primaryButton: { backgroundColor: colors.primary, borderColor: colors.primary },
@@ -358,5 +361,5 @@ const styles = StyleSheet.create({
   swipeHint: { ...textStyles.caption, color: colors.muted, textAlign: 'center' },
   chapter: { gap: spacing.xs, marginBottom: spacing.lg }, chapterTitle: { ...textStyles.sectionTitle, color: colors.inkStrong },
   disabledButton: { opacity: 0.4 }, empty: { ...textStyles.body, color: colors.muted }, episodeCard: { backgroundColor: colors.surface, borderColor: colors.controlBorder, borderRadius: radius.md, borderWidth: 1, gap: spacing.xs, padding: spacing.md },
-  episodeName: { ...textStyles.body, color: colors.inkStrong, fontWeight: '700' }, episodeOrdinal: { ...textStyles.caption, color: colors.primary }, episodeTitle: { ...textStyles.sectionTitle, color: colors.inkStrong }, horizontalPages: { flex: 1 }, inlineError: { alignItems: 'center', gap: spacing.xs }, loadingText: { ...textStyles.caption, color: colors.muted, textAlign: 'center' }, pageActions: { flexDirection: 'row', gap: spacing.sm, justifyContent: 'space-between' }, pageImage: { backgroundColor: colors.canvas }, pageImageFrame: { alignItems: 'center', justifyContent: 'center' }, placeholder: { alignItems: 'center', borderColor: colors.controlBorder, borderRadius: radius.md, borderWidth: 1, flex: 1, gap: spacing.sm, justifyContent: 'center', padding: spacing.md }, placeholderText: { ...textStyles.body, color: colors.muted, textAlign: 'center' }, read: { ...textStyles.caption, color: colors.primary, fontWeight: '700' }, readerHeader: { gap: spacing.xs }, readerControls: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, justifyContent: 'space-between' }, readerSafeArea: { backgroundColor: colors.canvas, flex: 1 }, readerShell: { flex: 1, gap: spacing.xs, padding: spacing.sm }, readerTitle: { ...textStyles.caption, flexShrink: 1, color: colors.primary, fontWeight: '700' }, readerViewport: { flex: 1, minHeight: 1, minWidth: 1, overflow: 'hidden' }, refreshing: { position: 'absolute', right: spacing.sm, top: spacing.sm }, verticalPages: { flex: 1 }, workCard: { backgroundColor: colors.surface, borderColor: colors.controlBorder, borderRadius: radius.md, borderWidth: 1, marginBottom: spacing.sm, padding: spacing.md }, workTitle: { ...textStyles.sectionTitle, color: colors.inkStrong },
+  episodeName: { ...textStyles.body, color: colors.inkStrong, fontWeight: '700' }, episodeOrdinal: { ...textStyles.caption, color: colors.primary }, episodeTitle: { ...textStyles.sectionTitle, color: colors.inkStrong }, horizontalPages: { flex: 1 }, inlineError: { alignItems: 'center', gap: spacing.xs }, loadingText: { ...textStyles.caption, color: colors.muted, textAlign: 'center' }, pageActions: { flexDirection: 'row', gap: spacing.sm, justifyContent: 'space-between' }, pageImage: { backgroundColor: colors.canvas }, pageImageFrame: { alignItems: 'center', justifyContent: 'center' }, placeholder: { alignItems: 'center', borderColor: colors.controlBorder, borderRadius: radius.md, borderWidth: 1, flex: 1, gap: spacing.sm, justifyContent: 'center', padding: spacing.md }, placeholderText: { ...textStyles.body, color: colors.muted, textAlign: 'center' }, read: { ...textStyles.caption, color: colors.primary, fontWeight: '700' }, readerHeader: { gap: spacing.xs }, readerControls: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, justifyContent: 'space-between' }, readerSafeArea: { backgroundColor: colors.canvas, flex: 1 }, readerShell: { flex: 1, gap: spacing.xs, paddingHorizontal: 0, paddingVertical: spacing.xs }, readerTitle: { ...textStyles.caption, flexShrink: 1, color: colors.primary, fontWeight: '700' }, readerViewport: { flex: 1, minHeight: 1, minWidth: 1, overflow: 'hidden' }, refreshing: { position: 'absolute', right: spacing.sm, top: spacing.sm }, verticalPages: { flex: 1 }, workCard: { backgroundColor: colors.surface, borderColor: colors.controlBorder, borderRadius: radius.md, borderWidth: 1, marginBottom: spacing.sm, padding: spacing.md }, workTitle: { ...textStyles.sectionTitle, color: colors.inkStrong },
 });

@@ -4,6 +4,7 @@ import { PrimaryButton } from '@/components/PrimaryButton';
 import { spacing } from '@/constants/theme';
 import type { UiLanguage } from '@/domain/types';
 import { t } from '@/lib/i18n';
+import { refreshMessage } from '@/lib/i18nRefreshMessages';
 
 interface PageGenerationActionsProps {
   canConfirm: boolean;
@@ -13,11 +14,9 @@ interface PageGenerationActionsProps {
   generateDisabled: boolean;
   generateDisabledReason?: string;
   generateLoading: boolean;
-  generateMonochromeLoading: boolean;
   language: UiLanguage;
   onConfirm: () => void;
   onGenerate: () => void;
-  onGenerateMonochrome: () => void;
   onReopen: () => void;
   reopenLoading: boolean;
 }
@@ -30,11 +29,9 @@ export function PageGenerationActions({
   generateDisabled,
   generateDisabledReason,
   generateLoading,
-  generateMonochromeLoading,
   language,
   onConfirm,
   onGenerate,
-  onGenerateMonochrome,
   onReopen,
   reopenLoading
 }: PageGenerationActionsProps): React.JSX.Element {
@@ -43,19 +40,10 @@ export function PageGenerationActions({
       <PrimaryButton
         disabled={generateDisabled}
         disabledReason={generateDisabledReason}
-        label={t(language, 'screen.pages.generate.colorRecommended')}
+        label={refreshMessage(language, 'defaultPageGenerate')}
         loading={generateLoading}
         onPress={onGenerate}
         testID="page-generation-action"
-      />
-      <PrimaryButton
-        disabled={generateDisabled}
-        disabledReason={generateDisabledReason}
-        label={t(language, 'screen.pages.generate.monochromeRecommended')}
-        loading={generateMonochromeLoading}
-        onPress={onGenerateMonochrome}
-        testID="page-monochrome-generation-action"
-        variant="secondary"
       />
       {confirmed ? (
         <PrimaryButton

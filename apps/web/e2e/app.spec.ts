@@ -82,6 +82,7 @@ const uiLanguageStorageKey = 'lyra:web:ui-language';
 const workspaceViewStorageKey = 'lyra:web:workspace-view:email:session';
 const mangaTutorialStorageKey = 'lyra:web:manga-tutorial:v1:email:session';
 const legacyTrackedJobsStorageKey = 'lyra:web:tracked-jobs:email:session';
+const validFixturePng = 'iVBORw0KGgoAAAANSUhEUgAAAAoAAAAPCAYAAADd/14OAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAGUlEQVQokWNQSDjwnxjMMKpQYTR4EshMFADq+FD6KvaDMAAAAABJRU5ErkJggg==';
 
 // Unified Spec §2/§10: additive bootstrap creates the complete editing target;
 // retries reuse the request ID and one-shots hide only their validated graph.
@@ -192,7 +193,161 @@ test('キャラ画面を開くと写真と空枠が並び、拡大と人物選�
   await expect(roster.getByRole('button', { name: 'Actor 1 Character', exact: true })).toHaveAttribute('aria-pressed', 'true');
 });
 
-test('話の名前付きキャラを一括保存し、保存済み選択肢を通常の編集画面で再読込できる', async ({ page }, testInfo) => {
+// Unified Spec §2/§6/§7/§8/§10: Web only changes this editor UI. Keep the
+// authenticated standard preview/confirm API flow intact and reachable.
+test('キャラ編集は生成した新規画像だけを自動確定できる', async ({ page }, testInfo) => {
+  const previewJobId = 'entity-preview-job';
+  let confirmed = false;
+  let quoteRequests = 0;
+  let acceptRequests = 0;
+  let confirmRequests = 0;
+  await seedEnglishUi(page);
+  await seedAuthenticatedSession(page);
+  await page.route('https://cdn.example.test/preview-token.png', async (route) => {
+    await route.fulfill({ contentType: 'image/png', body: Buffer.from(validFixturePng, 'base64') });
+  });
+  await page.route('**/api/**', async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === '/api/me') {
+      await route.fulfill({ json: { ...currentSession, capabilities: { web_image_delivery: true } } });
+      return;
+    }
+    if (pathname === `/api/entities/${entity.id}/reference-set`) {
+      await route.fulfill({ json: confirmed ? {
+        entity_id: entity.id, primary_ref_id: 'confirmed-ref', status: 'ready', updated_at: entity.updated_at,
+        reference_images: [{ ref_id: 'confirmed-ref', source: 'generated', created_at: entity.updated_at }],
+      } : { entity_id: entity.id, primary_ref_id: null, status: 'empty', updated_at: entity.updated_at, reference_images: [] } });
+      return;
+    }
+    if (pathname === '/api/generation-quote-capabilities') {
+      await route.fulfill({ json: { image_model: 'gpt-image-2.5-sunburst' } });
+      return;
+    }
+    if (pathname === '/api/generation-quotes' && request.method() === 'POST') {
+      quoteRequests += 1;
+      await route.fulfill({ json: {
+        quote_id: 'preview-quote', quote_token: 'preview-token-secret', operation: 'entity_preview', target_id: entity.id,
+        billing_scope: { kind: 'personal', organization_id: null }, image_model: 'gpt-image-2.5-sunburst', quality: 'medium',
+        render_style: 'color', reference_count: 0, amount_credits: 1, pricing_version: 'v1', input_revision: 'a'.repeat(64),
+        expires_at: '2099-01-01T00:00:00.000Z', blockers: [],
+      } });
+      return;
+    }
+    if (pathname === '/api/generation-quotes/preview-quote/accept' && request.method() === 'POST') {
+      acceptRequests += 1;
+      const payload = request.postDataJSON() as Record<string, unknown>;
+      expect(payload.quote_token).toBe('preview-token-secret');
+      expect(typeof payload.request_key).toBe('string');
+      await route.fulfill({ json: { quote_id: 'preview-quote', job_id: previewJobId, status: 'queued', amount_credits: 1,
+        charged_credits: 1, refunded_credits: 0, accepted_at: '2026-12-07T00:00:00.000Z', expires_at: '2099-01-01T00:00:00.000Z' } });
+      return;
+    }
+    if (pathname === `/api/jobs/${previewJobId}`) {
+      await route.fulfill({ json: {
+        id: previewJobId, job_type: 'entity_generate', status: 'completed', generation_mode: 'standard', credit_cost: 1,
+        params: { entity_id: entity.id }, result: { candidates: [{ candidate_token: 'preview-token', cdn_url: 'https://cdn.example.test/preview-token.png' }] }, error_message: null,
+        retry_count: 0, created_at: entity.created_at, started_at: entity.created_at, completed_at: entity.updated_at,
+        expires_at: null, cancel_requested_at: null, cancelled_at: null, commit_started_at: null,
+      } });
+      return;
+    }
+    if (pathname === `/api/entities/${entity.id}/reference-candidate/preview-token/image`) {
+      await route.fulfill({ contentType: 'image/png', body: Buffer.from(validFixturePng, 'base64') });
+      return;
+    }
+    if (pathname === `/api/entities/${entity.id}/reference/confirmed-ref/image`) {
+      await route.fulfill({ contentType: 'image/png', body: Buffer.from(validFixturePng, 'base64') });
+      return;
+    }
+    if (pathname === `/api/entities/${entity.id}/reference/confirm` && request.method() === 'POST') {
+      confirmRequests += 1;
+      expect(request.postDataJSON()).toMatchObject({ selected_candidate_tokens: ['preview-token'], primary_candidate_token: 'preview-token' });
+      confirmed = true;
+      await route.fulfill({ json: { entity_id: entity.id, primary_ref_id: 'confirmed-ref', status: 'ready', updated_at: entity.updated_at, reference_images: [] } });
+      return;
+    }
+    await mockApi(route);
+  });
+
+  await page.goto('/');
+  await openMangaStep(page, '2. Characters');
+  const editor = page.getByRole('heading', { name: 'Character editor', exact: true }).locator('xpath=ancestor::section[1]');
+  const name = editor.getByRole('textbox', { name: 'Name', exact: true });
+  const type = editor.getByRole('combobox', { name: 'Type', exact: true });
+  await expect(name).toBeVisible();
+  await expect(type).toBeVisible();
+  expect((await name.boundingBox())!.x).toBeLessThan((await type.boundingBox())!.x);
+
+  await page.getByRole('button', { name: 'Generate character image', exact: true }).click();
+  await expect.poll(() => quoteRequests).toBe(1);
+  await expect(page.getByRole('dialog', { name: 'Confirm image generation', exact: true })).toBeVisible();
+  expect(acceptRequests).toBe(0);
+  await page.getByRole('dialog', { name: 'Confirm image generation', exact: true }).getByRole('button', { name: 'Generate character image', exact: true }).click();
+  await expect.poll(() => acceptRequests).toBe(1);
+  await expect.poll(() => confirmRequests).toBe(1);
+  await expect(page.getByText('Confirmed references', { exact: true })).toBeVisible();
+  await page.locator('.preview-confirm-grid').screenshot({ path: testInfo.outputPath('character-preview-auto-confirm-desktop.png') });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: testInfo.outputPath('character-preview-confirm-mobile.png') });
+});
+
+test('単一画像の残高不足ではacceptせず購入・プラン導線を表示する', async ({ page }) => {
+  let acceptRequests = 0;
+  await seedEnglishUi(page);
+  await seedAuthenticatedSession(page);
+  await page.route('**/api/**', async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === '/api/generation-quote-capabilities') {
+      await route.fulfill({ json: { image_model: 'gpt-image-2.5-sunburst' } });
+      return;
+    }
+    if (pathname === '/api/generation-quotes' && request.method() === 'POST') {
+      await route.fulfill({ json: {
+        quote_id: 'insufficient-quote', quote_token: 'opaque', operation: 'entity_preview', target_id: entity.id,
+        billing_scope: { kind: 'personal', organization_id: null }, image_model: 'gpt-image-2.5-sunburst', quality: 'medium',
+        render_style: 'color', reference_count: 0, amount_credits: 5, pricing_version: 'v1', input_revision: 'a'.repeat(64),
+        expires_at: '2099-01-01T00:00:00.000Z', blockers: [],
+      } });
+      return;
+    }
+    if (pathname === '/api/billing/balance') {
+      await route.fulfill({ json: { monthly_credits: 2, purchased_credits: 0, total_credits: 2, monthly_expires_at: null, plan_code: 'free', subscription_plans: [] } });
+      return;
+    }
+    if (pathname.includes('/generation-quotes/insufficient-quote/accept')) {
+      acceptRequests += 1;
+    }
+    await mockApi(route);
+  });
+
+  await page.goto('/');
+  await openMangaStep(page, '2. Characters');
+  await page.getByRole('button', { name: 'Generate character image', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Confirm image generation', exact: true });
+  await expect(dialog.getByRole('alert')).toContainText('You need 5 credits, but the current balance is 2.');
+  expect(acceptRequests).toBe(0);
+  await dialog.getByRole('button', { name: 'View credits and plans', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Account', exact: true })).toBeVisible();
+  expect(acceptRequests).toBe(0);
+});
+
+test('新規キャラ下書きは生成を無効化し、画像追加を一つのラベルで案内する', async ({ page }) => {
+  await seedEnglishUi(page);
+  await seedAuthenticatedSession(page);
+  await page.route('**/api/**', (route) => mockApi(route));
+  await page.goto('/');
+  await openMangaStep(page, '2. Characters');
+  await page.getByRole('button', { name: 'New character', exact: true }).first().click();
+  await expect(page.getByRole('button', { name: 'Generate character image', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Confirm', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Account menu', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('ja');
+  await expect(page.getByText('画像をアップロードしてキャラクターを追加', { exact: true })).toBeVisible();
+});
+
+test('話の名前付きキャラを一括保存し、保存済み選択肢を通常の編集画面で再読込できる', async ({ page }) => {
   await seedEnglishUi(page);
   await seedAuthenticatedSession(page);
   const rin = {
@@ -275,10 +430,10 @@ test('話の名前付きキャラを一括保存し、保存済み選択肢を�
   await openMangaStep(page, '2. Characters');
   await page.getByLabel('Free description', { exact: true }).first().fill('Keep this unsaved edit');
   page.once('dialog', dialog => dialog.dismiss());
-  await page.getByRole('button', { name: 'Autofill and save character details', exact: true }).click();
+  await page.getByRole('button', { name: 'Extract characters from script', exact: true }).click();
   await expect.poll(() => autofillRequests).toBe(0);
   page.once('dialog', dialog => dialog.accept());
-  await page.getByRole('button', { name: 'Autofill and save character details', exact: true }).click();
+  await page.getByRole('button', { name: 'Extract characters from script', exact: true }).click();
   await expect.poll(() => autofillRequests).toBe(1);
   await expect(page.getByText('2 saved characters are available in the character portraits above.', { exact: true })).toBeVisible();
   await expect(page.getByText('Unknown twin', { exact: true })).not.toBeVisible();
@@ -291,10 +446,13 @@ test('話の名前付きキャラを一括保存し、保存済み選択肢を�
   await page.getByRole('button', { name: 'アカウントメニュー', exact: true }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   const autofillPanel = page
-    .getByRole('button', { name: 'キャラ情報を自動入力して保存', exact: true })
+    .getByRole('heading', { name: 'キャラ情報の自動入力', exact: true })
     .locator('xpath=ancestor::section[1]');
-  await autofillPanel.evaluate((element) => window.scrollBy(0, element.getBoundingClientRect().top - 230));
-  await page.screenshot({ path: testInfo.outputPath('character-autofill-default-mobile-ja.png') });
+  const extractCharacters = page.getByRole('button', { name: '脚本からキャラ情報を抽出', exact: true });
+  await expect(extractCharacters).toBeVisible();
+  await expect(autofillPanel.getByRole('button', { name: '脚本からキャラ情報を抽出', exact: true })).toHaveCount(0);
+  await extractCharacters.evaluate((element) => window.scrollBy(0, element.getBoundingClientRect().top - 230));
+  await page.screenshot({ path: '../../.tmp/web-final-characters-mobile.png' });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole('button', { name: 'アカウントメニュー', exact: true }).click();
   await page.getByRole('combobox', { name: '言語', exact: true }).selectOption('en');
@@ -332,7 +490,7 @@ test('話の名前付きキャラを一括保存し、保存済み選択肢を�
   await expect(page.getByRole('combobox', { name: 'Hair color', exact: true })).toBeVisible();
   await expect(page.getByRole('combobox', { name: 'Hair color', exact: true })).toHaveValue('black');
   unresolvedOnly = true;
-  await page.getByRole('button', { name: 'Autofill and save character details', exact: true }).click();
+  await page.getByRole('button', { name: 'Extract characters from script', exact: true }).click();
   await expect.poll(() => autofillRequests).toBe(2);
   await expect(page.getByText('2 saved characters are available in the character portraits above.', { exact: true })).toBeVisible();
   await expect(reviewDetails).toHaveCount(0);
@@ -416,7 +574,7 @@ const chapter = {
 };
 
 const episode = {
-  id: 'episode-1',
+  id: '33333333-3333-4333-8333-333333333333',
   chapter_id: chapter.id,
   order: 1,
   title: 'Arrival',
@@ -457,7 +615,7 @@ const entity = {
 };
 
 const pageRecord = {
-  id: 'page-1',
+  id: '44444444-4444-4444-8444-444444444444',
   episode_id: episode.id,
   page_number: 1,
   layout_config: { type: 'template', template_id: '3-panel-standard' },
@@ -593,6 +751,31 @@ async function mockApi(
 
   if (pathname === '/api/story/page-skeleton-capabilities') {
     return json({ preserve_generated_images: true });
+  }
+
+  if (pathname === '/api/generation-quote-capabilities') {
+    return json({ image_model: 'gpt-image-2' });
+  }
+
+  if (pathname === '/api/generation-quotes' && route.request().method() === 'POST') {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    return json({
+      quote_id: 'generic-quote', quote_token: 'generic-token', operation: body.operation, target_id: body.target_id,
+      billing_scope: { kind: 'personal', organization_id: null }, image_model: body.image_model, quality: 'medium',
+      render_style: body.render_style ?? 'color', reference_count: 0,
+      amount_credits: body.operation === 'entity_preview' ? 1 : 3, pricing_version: 'v1', input_revision: 'a'.repeat(64),
+      expires_at: '2099-01-01T00:00:00.000Z', blockers: [],
+    });
+  }
+
+  if (pathname === '/api/generation-quotes/generic-quote/accept' && route.request().method() === 'POST') {
+    return json({ quote_id: 'generic-quote', job_id: 'job-1', status: 'queued', amount_credits: 3,
+      charged_credits: 3, refunded_credits: 0, accepted_at: '2026-12-07T00:00:00.000Z', expires_at: '2099-01-01T00:00:00.000Z' });
+  }
+
+  if (pathname === '/api/generation-quotes/generic-quote' && route.request().method() === 'GET') {
+    return json({ quote_id: 'generic-quote', job_id: null, status: null, amount_credits: 3,
+      charged_credits: 0, refunded_credits: 0, accepted_at: null, expires_at: '2099-01-01T00:00:00.000Z' });
   }
 
   if (pathname === '/api/works') {
@@ -1000,7 +1183,7 @@ test('shows auth screen without token', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Use token' })).toBeVisible();
 });
 
-test('renders the console with mocked api responses', async ({ page }, testInfo) => {
+test('renders the console with mocked api responses', async ({ page }) => {
   await seedEnglishUi(page);
   await seedAuthenticatedSession(page);
   await page.route('**/api/**', (route) => {
@@ -1043,26 +1226,26 @@ test('renders the console with mocked api responses', async ({ page }, testInfo)
 
   await openMangaStep(page, '2. Characters');
   await expect(page.getByRole('button', { name: 'Mizuki Character', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Generate full-body preview' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Generate character image' })).toBeVisible();
 
   await openMangaStep(page, '3. Pages');
   const pageList = page.locator('.page-section-pages');
   const pageGeneration = page.locator('.page-section-generate');
+  const pagePlanning = page.locator('.page-section-planning');
   await expect(pageList.getByTestId('generation-batch-pages')).toHaveCount(0);
   await expect(pageGeneration.getByTestId('generation-batch-pages')).toContainText('Batch: running · 1/3');
-  await expect(page.getByRole('heading', { name: 'Page 1' })).toBeVisible();
   await expect(page.getByRole('textbox', { name: 'Situation' })).toHaveValue('Mizuki enters the fort.');
   await page.screenshot({ path: '../../.tmp/web-generation-batch-progress.png', fullPage: true });
   await page.getByRole('button', { name: 'Account menu', exact: true }).click();
   await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('ja');
-  await expect(pageGeneration.getByRole('button', { name: 'このページを生成（推奨）（カラー）', exact: true })).toBeVisible();
-  await expect(pageGeneration.getByRole('button', { name: 'このページを生成（推奨）（モノクロ）', exact: true })).toBeVisible();
-  await expect(pageGeneration.getByRole('button', { name: '未生成の画像を一括生成（カラー）', exact: true })).toBeVisible();
-  await expect(pageGeneration.getByRole('button', { name: '未生成の画像を一括生成（モノクロ）', exact: true })).toBeVisible();
+  await expect(pageGeneration.getByRole('button', { name: 'このページのみ生成（推奨）', exact: true })).toBeVisible();
+  await expect(pageGeneration.getByRole('button', { name: '未生成の画像を一括生成', exact: true })).toBeVisible();
+  await expect(pageGeneration.getByRole('button', { name: /このページのみ生成（.*カラー|モノクロ/ })).toHaveCount(0);
+  await expect(pagePlanning.getByTestId('generation-batch-pages')).toHaveCount(0);
   await page.getByRole('button', { name: 'アカウントメニュー', exact: true }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   await pageGeneration.evaluate((element) => window.scrollBy(0, element.getBoundingClientRect().top - 230));
-  await page.screenshot({ path: testInfo.outputPath('page-generation-mobile.png') });
+  await page.screenshot({ path: '../../.tmp/web-final-pages-mobile.png' });
 });
 
 test('古い停止バッチが更新されても、新しい一括生成と停止後の部分進捗を表示する', async ({ page }) => {
@@ -1143,9 +1326,9 @@ test('回収保留の場合に有料画像生成を止めて無料の話編集�
   await draft.fill('Editing remains available during recovery');
   await expect(draft).toHaveValue('Editing remains available during recovery');
   await openMangaStep(page, '2. Characters');
-  await expect(page.getByRole('button', { name: 'Generate full-body preview' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Generate character image' })).toBeDisabled();
   await openMangaStep(page, '3. Pages');
-  await expect(page.getByRole('button', { name: 'Generate in color', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Generate this page only (recommended)', exact: true })).toBeDisabled();
 });
 
 test('未保存の話から別の話を選ぶ場合にCancelすると入力と選択を保持しPUTしない', async ({ page }) => {
@@ -1233,15 +1416,18 @@ test('未保存の想定ページ数は章と作品の変更をCancelしても�
   expect(episodePutCount).toBe(0);
 });
 
-test('未保存本文からページ数を推定し、古い推定結果では編集中のページ数を上書きしない', async ({ page }, testInfo) => {
+test('見積前に同じ本文を保存し、古い推定結果では編集中のページ数を上書きしない', async ({ page }, testInfo) => {
   const fixtures = storyNavigationFixtures();
   const requests: Record<string, unknown>[] = [];
+  const savedDrafts: string[] = [];
+  const requestOrder: string[] = [];
   let releaseStaleEstimate: (() => void) | null = null;
   await seedEnglishUi(page);
   await seedAuthenticatedSession(page);
   await page.route('**/api/**', async (route) => {
     const request = route.request();
     if (new URL(request.url()).pathname === '/api/story/estimate-pages' && request.method() === 'POST') {
+      requestOrder.push('estimate');
       requests.push(request.postDataJSON() as Record<string, unknown>);
       if (requests.length === 2) {
         await new Promise<void>((resolve) => { releaseStaleEstimate = resolve; });
@@ -1251,7 +1437,12 @@ test('未保存本文からページ数を推定し、古い推定結果では�
       await route.fulfill({ json: { panel_count: 6, calculated_pages: 2, estimated_pages: 6, explicit_page_count: 6 } });
       return;
     }
-    await mockStoryNavigationApi(route, fixtures);
+    await mockStoryNavigationApi(route, fixtures, async (pendingRoute) => {
+      const payload = pendingRoute.request().postDataJSON() as Record<string, unknown>;
+      requestOrder.push('save');
+      savedDrafts.push(String(payload.story_full_draft ?? ''));
+      await pendingRoute.fulfill({ json: { ...episode, ...payload } });
+    });
   });
   await page.goto('/');
 
@@ -1262,6 +1453,8 @@ test('未保存本文からページ数を推定し、古い推定結果では�
   await draft.fill(manualDraft);
   await estimate.click();
   await expect.poll(() => requests.length).toBe(1);
+  expect(savedDrafts).toEqual([manualDraft]);
+  expect(requestOrder.slice(0, 2)).toEqual(['save', 'estimate']);
   expect((requests[0].base_draft as Record<string, unknown>).story_full_draft).toBe(manualDraft);
   await expect(pages).toHaveValue('6');
   await expect(page.getByRole('status').filter({ hasText: '6 pages from manual page boundaries' })).toBeVisible();
@@ -1287,6 +1480,8 @@ test('未保存本文からページ数を推定し、古い推定結果では�
   await draft.fill('Changed while the next estimate is waiting.');
   await estimate.click();
   await expect.poll(() => requests.length).toBe(2);
+  expect(savedDrafts.at(-1)).toBe('Changed while the next estimate is waiting.');
+  expect((requests[1].base_draft as Record<string, unknown>).story_full_draft).toBe('Changed while the next estimate is waiting.');
   await draft.fill('Newest unsaved story must keep the current page count.');
   releaseStaleEstimate?.();
   await expect(estimate).toBeEnabled();
@@ -1394,43 +1589,36 @@ test('空の作品を経由して破棄後に戻る場合はサーバー本文�
   await expect(draft).toHaveValue('Fresh edit after empty work roundtrip');
 });
 
-test('desktop Scope と Account Current workspace は未保存話をCancelで保持し、破棄後の同一ID往復もguardする', async ({ page }) => {
+test('workspace UIを隠しても作品切替Cancelは未保存話を保持し、破棄後の往復もguardする', async ({ page }) => {
   const fixtures = storyNavigationFixtures();
+  let episodePutCount = 0;
   await page.setViewportSize({ width: 1440, height: 900 });
   await seedEnglishUi(page);
   await seedAuthenticatedSession(page);
-  await page.route('**/api/**', (route) => mockStoryNavigationWithOrganizationApi(route, fixtures));
+  await page.route('**/api/**', (route) => {
+    if (route.request().method() === 'PUT' && new URL(route.request().url()).pathname.startsWith('/api/episodes/')) {
+      episodePutCount += 1;
+    }
+    return mockStoryNavigationWithOrganizationApi(route, fixtures);
+  });
   await page.goto('/');
 
   const draft = page.getByRole('textbox', { name: 'Whole story draft', exact: true });
-  const desktopScope = page.locator('aside.sidebar').getByRole('combobox', { name: 'Scope', exact: true });
-  await draft.fill('Keep through desktop scope cancel');
+  await expect(page.getByRole('combobox', { name: 'Scope', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Workspace', exact: true })).toHaveCount(0);
+  await draft.fill('Keep through work switch cancel');
   page.once('dialog', (dialog) => dialog.dismiss());
-  await desktopScope.selectOption(organizationWorkspace.organization.id);
-  await expect(desktopScope).toHaveValue('');
-  await expect(draft).toHaveValue('Keep through desktop scope cancel');
-
-  await page.getByRole('button', { name: 'Account menu', exact: true }).click();
-  await page.getByRole('button', { name: 'Workspace settings', exact: true }).click();
-  const accountWorkspace = page.getByRole('heading', { name: 'Workspace', exact: true }).locator('xpath=ancestor::section[1]');
-  const currentWorkspace = accountWorkspace.getByRole('combobox', { name: 'Current workspace', exact: true });
-  page.once('dialog', (dialog) => dialog.dismiss());
-  await currentWorkspace.selectOption(organizationWorkspace.organization.id);
-  await expect(currentWorkspace).toHaveValue('');
-  await openMangaStep(page, '1. Story');
-  await expect(draft).toHaveValue('Keep through desktop scope cancel');
-  await page.getByRole('button', { name: 'Account menu', exact: true }).click();
-  await page.getByRole('button', { name: 'Workspace settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Sunward Company', exact: true }).click();
+  await expect(draft).toHaveValue('Keep through work switch cancel');
   page.once('dialog', (dialog) => dialog.accept());
-  await currentWorkspace.selectOption(organizationWorkspace.organization.id);
-  await expect(currentWorkspace).toHaveValue(organizationWorkspace.organization.id);
-  await desktopScope.selectOption('');
-  await openMangaStep(page, '1. Story');
+  await page.getByRole('button', { name: 'Sunward Company', exact: true }).click();
+  await page.getByRole('button', { name: 'Moonlit Regiment', exact: true }).click();
   await expect(draft).toHaveValue('Arrival at the fort.\n\nA suspicious briefing.\n\nA duel in the rain.\n\nAn unseen observer.');
-  await draft.fill('Guard after workspace roundtrip');
+  await draft.fill('Guard after work roundtrip');
   page.once('dialog', (dialog) => dialog.dismiss());
-  await desktopScope.selectOption(organizationWorkspace.organization.id);
-  await expect(draft).toHaveValue('Guard after workspace roundtrip');
+  await page.getByRole('button', { name: 'Sunward Company', exact: true }).click();
+  await expect(draft).toHaveValue('Guard after work roundtrip');
+  expect(episodePutCount).toBe(0);
 });
 
 test('失敗した話の保存は本文を保持して再編集できる', async ({ page }) => {
@@ -1899,7 +2087,7 @@ test('キャラ保存済みの入力を変えず切替える場合は確認せ�
   await expect(description).toHaveValue('Clean saved character');
 });
 
-test('キャラの未保存入力がある場合にworkspaceと別作品の切替Cancelは入力を保持する', async ({ page }) => {
+test('workspace UIを隠しても別作品の切替Cancelは未保存キャラ入力を保持する', async ({ page }) => {
   const fixtures = storyNavigationFixtures();
   await page.setViewportSize({ width: 1440, height: 900 });
   await seedEnglishUi(page);
@@ -1916,10 +2104,8 @@ test('キャラの未保存入力がある場合にworkspaceと別作品の切�
   const description = page.getByRole('textbox', { name: 'Free description', exact: true });
   await expect(description).toHaveValue(entity.free_description);
   await description.fill('Keep character through context cancellation');
-  const scope = page.locator('aside.sidebar').getByRole('combobox', { name: 'Scope', exact: true });
-  page.once('dialog', (dialog) => dialog.dismiss());
-  await scope.selectOption(organizationWorkspace.organization.id);
-  await expect(scope).toHaveValue('');
+  await expect(page.getByRole('combobox', { name: 'Scope', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Workspace', exact: true })).toHaveCount(0);
   await expect(description).toHaveValue('Keep character through context cancellation');
   page.once('dialog', (dialog) => dialog.dismiss());
   await page.getByRole('button', { name: fixtures.works[1].title, exact: true }).click();
@@ -2004,7 +2190,7 @@ test('キャラ編集では画像取り込みを自由記述の前に置き不�
     .getByRole('heading', { name: 'Character editor', exact: true })
     .locator('xpath=ancestor::section[1]');
 
-  await expect(editorSection.getByText('Import reference', { exact: true })).toBeVisible();
+  await expect(editorSection.getByText('Upload an image to add a character', { exact: true })).toBeVisible();
   await expect(editorSection.locator('input[type="file"]')).toHaveAttribute(
     'accept',
     'image/png,image/jpeg,image/webp',
@@ -2035,7 +2221,7 @@ test('キャラ編集では画像取り込みを自由記述の前に置き不�
   await page.keyboard.press('Escape');
 
   const localizedEditorSection = page.locator('.character-editor-section');
-  await expect(localizedEditorSection.getByText('レファレンス取り込み', { exact: true })).toBeVisible();
+  await expect(localizedEditorSection.getByText('画像をアップロードしてキャラクターを追加', { exact: true })).toBeVisible();
   await expect(localizedEditorSection.getByRole('textbox', { name: '自由記述', exact: true })).toBeVisible();
   await expect(localizedEditorSection.getByRole('textbox', { name: '服装の詳細', exact: true })).toHaveAttribute(
     'placeholder',
@@ -2095,12 +2281,7 @@ test('初心者向け案内とページ編集の情報境界を明確にする',
   await openMangaStep(page, '2. Characters');
 
   const characterEditor = page.locator('.character-editor-section');
-  await expect(
-    characterEditor.getByText(
-      'Upload a character image you already have. Lyra will use its appearance as a reference when creating your manga.',
-      { exact: true },
-    ),
-  ).toBeVisible();
+  await expect(characterEditor.getByText('Upload an image to add a character', { exact: true })).toBeVisible();
   await expect(
     characterEditor.getByText(
       'Use this box for details not covered by the choices, or for special instructions you want Lyra to follow.',
@@ -2125,12 +2306,12 @@ test('初心者向け案内とページ編集の情報境界を明確にする',
   await expect(artDirection.getByRole('textbox', { name: 'Visual direction notes', exact: true })).toBeVisible();
   expect(
     await pageStack.evaluate((stack) => {
-      const generationSection = stack.querySelector('.page-section-generate');
+      const planningSection = stack.querySelector('.page-section-planning');
       const artSection = stack.querySelector('.page-section-style-constraints');
-      if (generationSection === null || artSection === null) {
+      if (planningSection === null || artSection === null) {
         return false;
       }
-      return Boolean(generationSection.compareDocumentPosition(artSection) & Node.DOCUMENT_POSITION_FOLLOWING);
+      return Boolean(artSection.compareDocumentPosition(planningSection) & Node.DOCUMENT_POSITION_FOLLOWING);
     }),
   ).toBe(true);
 
@@ -2170,11 +2351,7 @@ test('初心者向け案内とページ編集の情報境界を明確にする',
   await page.keyboard.press('Escape');
 
   await page.getByRole('navigation', { name: '漫画の制作工程' }).getByRole('button', { name: '2. キャラクター', exact: true }).click();
-  await expect(
-    page.getByText('手元のキャラクター画像をアップロードすると、その見た目を参考にLyraの漫画へ登場させられます。', {
-      exact: true,
-    }),
-  ).toBeVisible();
+  await expect(page.getByText('画像をアップロードしてキャラクターを追加', { exact: true })).toBeVisible();
   await expect(
     page.getByText('選択肢にない特徴や、特別に反映したい設定があればここに書いてください。', {
       exact: true,
@@ -2184,30 +2361,12 @@ test('初心者向け案内とページ編集の情報境界を明確にする',
     .getByRole('button', { name: 'Mizuki キャラクター', exact: true });
   await expect(localizedEntityCard).toContainText('キャラクター');
   await expect(localizedEntityCard.getByText('character', { exact: true })).toHaveCount(0);
-  for (const localizedCharacterLabel of [
-    '眉の形',
-    '鼻の形',
-    '口の形',
-    'まぶたの種類',
-    '目の大きさ',
-    '目尻の向き',
-    '瞳孔の表現',
-    '目元の特徴',
-    '通常時の口元',
-    '前髪の形',
-    '横髪',
-    '後ろ髪の形',
-    '服装カテゴリ',
-    'メインカラー',
-    '服装の印象',
-    '襟の形',
-    '袖の長さ',
-    'ボトムス',
-    '靴',
-    '靴下・脚まわり',
-  ]) {
-    await expect(page.getByRole('combobox', { name: localizedCharacterLabel, exact: true })).toBeVisible();
+  for (const group of ['基本', '目', '顔', '髪', '服装']) {
+    await expect(page.getByText(group, { exact: true })).toBeVisible();
   }
+  await expect(page.getByRole('textbox', { name: '服装の詳細', exact: true })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: '通常時の口元', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('combobox', { name: '服装カテゴリ', exact: true })).toHaveCount(0);
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('navigation', { name: '漫画の制作工程' }).getByRole('button', { name: '3. ページ', exact: true }).click();
@@ -2220,43 +2379,30 @@ test('初心者向け案内とページ編集の情報境界を明確にする',
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
 
-test('ストーリー画面でストーリーAIとシーンが任意であることを説明する', async ({ page }) => {
+test('ストーリー画面ではStory AIとシーンUIを非表示にし、閲覧だけでは書き込まない', async ({ page }) => {
+  let writes = 0;
   await seedEnglishUi(page);
   await seedAuthenticatedSession(page);
-  await page.route('**/api/**', (route) => mockApi(route));
+  await page.route('**/api/**', (route) => {
+    if (route.request().method() !== 'GET') writes += 1;
+    return mockApi(route);
+  });
 
   await page.goto('/');
 
   await expect(page.getByRole('heading', { name: 'Page planning', exact: true })).toHaveCount(0);
-  await expect(
-    page.getByText(
-      'Story AI follows your instruction to improve the episode and rewrites it for reliable page and panel planning. Recommended before planning pages.',
-      { exact: true },
-    ),
-  ).toBeVisible();
-  await expect(
-    page.getByText(
-      'Set the location, time, and mood to keep backgrounds and atmosphere consistent across the episode. Scenes are optional; generation works without them.',
-      { exact: true },
-    ),
-  ).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Story AI', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Scenes', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('textbox', { name: 'Location', exact: true })).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Account menu', exact: true }).click();
   await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('ja');
 
   await expect(page.getByRole('heading', { name: 'ページ設計', exact: true })).toHaveCount(0);
-  await expect(
-    page.getByText(
-      '指示に沿って話を改善し、ページやコマへ分けやすい文章に整えます。ページ設計の前に使うのがおすすめです。',
-      { exact: true },
-    ),
-  ).toBeVisible();
-  await expect(
-    page.getByText(
-      '話全体の場所・時間帯・雰囲気をそろえ、ページをまたいだ背景の一貫性を高めます。未設定でも生成できます。',
-      { exact: true },
-    ),
-  ).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'ストーリーAI', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'シーン', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('textbox', { name: '場所', exact: true })).toHaveCount(0);
+  expect(writes).toBe(0);
 
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
@@ -2276,136 +2422,30 @@ test('ページ設計とページ生成の操作をページ編集の保存導�
   const pagePlanningSection = page
     .getByRole('heading', { name: 'Page planning', exact: true })
     .locator('xpath=ancestor::section[1]');
-  await expect(pagePlanningSection.getByRole('button', { name: 'Design pages and autofill from story', exact: true })).toBeVisible();
+  await expect(pagePlanningSection.getByRole('button', { name: 'Autofill manga settings', exact: true })).toBeVisible();
   await expect(pagePlanningSection.getByRole('button', { name: 'Regenerate page plan', exact: true })).toHaveCount(0);
   await expect(pagePlanningSection.getByRole('button', { name: 'Autofill page settings from story', exact: true })).toHaveCount(0);
 
   const pageStack = page.locator('.page-sections-stack');
+  await expect(pageStack.locator('.page-section-style-constraints + .page-section-planning')).toHaveCount(1);
+  const artDirection = pageStack.locator('.page-section-style-constraints');
+  expect((await artDirection.boundingBox())!.y).toBeLessThan((await pagePlanningSection.boundingBox())!.y);
   await expect(pageStack.locator('.page-section-frames-panels + .page-section-generate')).toHaveCount(1);
-  await expect(pageStack.locator('.page-section-generate + .page-section-style-constraints')).toHaveCount(1);
-  await expect(pageStack.locator('.page-section-generate').getByRole('button', { name: 'Generate in color', exact: true })).toBeVisible();
-  await expect(pageStack.locator('.page-section-generate').getByRole('button', { name: 'Generate monochrome page', exact: true })).toBeVisible();
+  await expect(pageStack.locator('.page-section-generate').getByRole('button', { name: 'Generate this page only (recommended)', exact: true })).toBeVisible();
   await expect(pageStack.locator('.page-section-generate .generated-image')).toHaveCount(1);
-  // Hy4 has no verified image API contract: preparation must never start a job.
-  const flexibleGeneration = page.getByRole('region', { name: 'More flexible generation', exact: true });
-  await expect(flexibleGeneration.getByRole('button', { name: 'Generate in color (Hy4 Preview)', exact: true })).toBeDisabled();
-  await expect(flexibleGeneration.getByRole('button', { name: 'Generate in black and white (Hy4 Preview)', exact: true })).toBeDisabled();
-  await expect(flexibleGeneration.getByText('We are checking the Hy4 Preview image generation and reference-image editing API. It is not available yet.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'More flexible generation', exact: true })).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Account menu', exact: true }).click();
   await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('ja');
   await expect(page.getByRole('heading', { name: 'ページ設計', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'ページを設計してストーリーから自動入力', exact: true })).toBeVisible();
-  await expect(pageStack.locator('.page-section-generate').getByRole('button', { name: 'このページを生成（推奨）（カラー）', exact: true })).toBeVisible();
-  await expect(pageStack.locator('.page-section-generate').getByRole('button', { name: 'このページを生成（推奨）（モノクロ）', exact: true })).toBeVisible();
-  const flexibleGenerationJa = page.getByRole('region', { name: 'より自由な生成', exact: true });
-  await expect(flexibleGenerationJa.getByRole('button', { name: 'カラー生成（Hy4 Preview）', exact: true })).toBeDisabled();
-  await expect(flexibleGenerationJa.getByRole('button', { name: '白黒で生成（Hy4 Preview）', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: '漫画の設定を自動入力', exact: true })).toBeVisible();
+  await expect(pageStack.locator('.page-section-generate').getByRole('button', { name: 'このページのみ生成（推奨）', exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'より自由な生成', exact: true })).toHaveCount(0);
 
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
-  await expect(pageStack.locator('.page-section-generate').getByRole('button', { name: 'このページを生成（推奨）（モノクロ）', exact: true })).toBeVisible();
+  await expect(pageStack.locator('.page-section-generate').getByRole('button', { name: 'このページのみ生成（推奨）', exact: true })).toBeVisible();
 });
-
-for (const initiallyEnabled of [false, true]) {
-  // Unified Spec §6: suggestions are requested under v2, but sidecar notes change only through explicit add/apply/save actions.
-  test(`Story AIの演出提案は明示的な追加と保存まで適用せず既存sidecarを保つ（初期有効=${initiallyEnabled}）`, async ({ page }) => {
-    await seedEnglishUi(page);
-    await seedAuthenticatedSession(page);
-    const existingNote = '「Arrival at the fort.」と「A suspicious briefing.」は同じコマにする';
-    const suggestedNote = '「A suspicious briefing.」と「A duel in the rain.」は別のコマにする';
-    const savedEpisode = {
-      ...episode,
-      story_input_mode: 'full',
-      story_full_draft: 'Arrival at the fort.\nA suspicious briefing.\nA duel in the rain.',
-      production_notes_enabled: initiallyEnabled,
-      production_notes: [existingNote],
-    };
-    const episodeSaves: Array<Record<string, unknown>> = [];
-    let improveRequests = 0;
-    await page.route('**/api/**', async (route) => {
-      const request = route.request();
-      const pathname = new URL(request.url()).pathname;
-      if (pathname === '/api/story/production-notes-capabilities') {
-        await route.fulfill({ json: { enabled: true } });
-        return;
-      }
-      if (pathname === `/api/chapters/${chapter.id}/episodes` && request.method() === 'GET') {
-        await route.fulfill({ json: { episodes: [savedEpisode] } });
-        return;
-      }
-      if (pathname === `/api/episodes/${episode.id}` && request.method() === 'PUT') {
-        const body = request.postDataJSON() as Record<string, unknown>;
-        episodeSaves.push(body);
-        await route.fulfill({ json: { ...savedEpisode, ...body } });
-        return;
-      }
-      if (pathname === '/api/story/improve-episode-draft' && request.method() === 'POST') {
-        improveRequests += 1;
-        const body = request.postDataJSON() as Record<string, unknown>;
-        expect(body.include_production_notes).toBe(true);
-        expect(body.episode_id).toBe(episode.id);
-        await route.fulfill({ json: {
-          production_notes: [suggestedNote],
-          draft: {
-            title: savedEpisode.title,
-            purpose: savedEpisode.purpose,
-            story_input_mode: 'full',
-            story_full_draft: 'Arrival at the fort.\nA suspicious briefing.\nA duel in the rain.',
-            introduction: null,
-            middle: null,
-            climax: null,
-            ending_hook: null,
-          },
-          compiler_provider: 'openai',
-          compiler_model: 'gpt-6-luna',
-          compiler_prompt_version: 'test-v1',
-          compiler_error: null,
-        } });
-        return;
-      }
-      await mockApi(route);
-    });
-
-    await page.goto('/');
-    await openMangaStep(page, '1. Story');
-    const storyAiSection = page.getByRole('heading', { name: 'Story AI', exact: true }).locator('xpath=ancestor::section[1]');
-    await storyAiSection.getByRole('textbox', { name: 'Instruction', exact: true }).fill('Improve the scene direction.');
-    await storyAiSection.getByRole('button', { name: 'Improve draft', exact: true }).click();
-
-    await expect.poll(() => improveRequests).toBe(1);
-    await expect.poll(() => episodeSaves).toHaveLength(1);
-    expect(episodeSaves[0]?.production_notes_enabled).toBe(initiallyEnabled);
-    expect(episodeSaves[0]?.production_notes).toEqual([existingNote]);
-    await expect(storyAiSection.getByText(`# ${suggestedNote}`, { exact: true })).toBeVisible();
-    await expect(storyAiSection.getByRole('textbox', { name: 'Improved full story', exact: true })).not.toHaveValue(new RegExp(suggestedNote));
-
-    await storyAiSection.getByRole('button', { name: 'Add to improved draft', exact: true }).click();
-    await expect(storyAiSection.getByRole('textbox', { name: 'Improved full story', exact: true })).toHaveValue(new RegExp(suggestedNote));
-    await page.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect.poll(() => episodeSaves).toHaveLength(2);
-    expect(episodeSaves[1]?.production_notes_enabled).toBe(initiallyEnabled);
-    expect(episodeSaves[1]?.production_notes).toEqual([existingNote]);
-
-    if (!initiallyEnabled) {
-      const preview = storyAiSection.getByRole('textbox', { name: 'Improved full story', exact: true });
-      await preview.fill((await preview.inputValue()).replace(`\n# ${suggestedNote}`, ''));
-      await storyAiSection.getByRole('button', { name: 'Apply all', exact: true }).click();
-      await page.getByRole('button', { name: 'Save', exact: true }).click();
-      await expect.poll(() => episodeSaves).toHaveLength(3);
-      expect(episodeSaves[2]?.production_notes_enabled).toBe(false);
-      expect(episodeSaves[2]?.production_notes).toEqual([existingNote]);
-      await storyAiSection.getByRole('button', { name: 'Add to improved draft', exact: true }).click();
-    }
-
-    await storyAiSection.getByRole('button', { name: 'Apply all', exact: true }).click();
-    await page.getByRole('button', { name: 'Save', exact: true }).click();
-
-    await expect.poll(() => episodeSaves).toHaveLength(initiallyEnabled ? 3 : 4);
-    expect(episodeSaves.at(-1)?.production_notes_enabled).toBe(true);
-    expect(episodeSaves.at(-1)?.production_notes).toEqual([existingNote, suggestedNote]);
-  });
-}
 
 for (const inlineCommands of [false, true]) {
 test(`単一のページ設計操作は骨格完了後にだけ自動入力を一度開始し生成画像を保護する（本文コマンド=${inlineCommands}）`, async ({ page }) => {
@@ -2477,7 +2517,7 @@ test(`単一のページ設計操作は骨格完了後にだけ自動入力を�
   }
   await openMangaStep(page, '3. Pages');
   page.once('dialog', (dialog) => dialog.accept());
-  const designPages = page.getByRole('button', { name: 'Design pages and autofill from story', exact: true });
+  const designPages = page.getByRole('button', { name: 'Autofill manga settings', exact: true });
   await designPages.evaluate((button) => { (button as HTMLButtonElement).click(); (button as HTMLButtonElement).click(); });
 
   await expect.poll(() => skeletonRequests).toBe(1);
@@ -2528,7 +2568,7 @@ test('骨格jobが失敗した場合は自動入力せず単一操作から再�
   await page.goto('/');
   await openMangaStep(page, '3. Pages');
   page.on('dialog', (dialog) => dialog.accept());
-  const designPages = page.getByRole('button', { name: 'Design pages and autofill from story', exact: true });
+  const designPages = page.getByRole('button', { name: 'Autofill manga settings', exact: true });
   await designPages.click();
   await expect.poll(() => skeletonRequests).toBe(1);
   await expect.poll(() => skeletonJobReads).toBeGreaterThanOrEqual(1);
@@ -2560,11 +2600,11 @@ test('既存画像を保護できない環境ではページ再設計を開始�
   await page.goto('/');
   await openMangaStep(page, '3. Pages');
 
-  await expect(page.getByRole('button', { name: 'Design pages and autofill from story', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Autofill manga settings', exact: true })).toBeDisabled();
   expect(skeletonRequests).toBe(0);
 });
 
-test('キャラ画面ではHy4 PreviewをWeb限定の自由生成として案内し、未設定時に受付しない', async ({ page }) => {
+test('キャラ画面ではHy4 Previewを非表示にして通常生成だけを案内する', async ({ page }) => {
   await seedEnglishUi(page);
   await seedAuthenticatedSession(page);
   let providerOrAdmissionPosts = 0;
@@ -2580,18 +2620,14 @@ test('キャラ画面ではHy4 PreviewをWeb限定の自由生成として案内
   await page.goto('/');
   await openMangaStep(page, '2. Characters');
 
-  const flexibleGeneration = page.getByRole('region', { name: 'More flexible generation', exact: true });
-  await expect(flexibleGeneration.getByText('More flexible generation: Hy4 Preview (Tencent). Requests and references are not sent to OpenAI image models. Images are available only on the web.', { exact: true })).toBeVisible();
-  await expect(flexibleGeneration.getByRole('button', { name: 'Generate in color (Hy4 Preview)', exact: true })).toBeDisabled();
-  await expect(flexibleGeneration.getByRole('button', { name: 'Generate in black and white (Hy4 Preview)', exact: true })).toBeDisabled();
-  await expect(page.getByText('Standard generation: GPT Image 2 (OpenAI)', { exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'More flexible generation', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Generate character image', exact: true })).toBeVisible();
   expect(providerOrAdmissionPosts).toBe(0);
 
   await page.getByRole('button', { name: 'Account menu', exact: true }).click();
   await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('ja');
-  const flexibleGenerationJa = page.getByRole('region', { name: 'より自由な生成', exact: true });
-  await expect(flexibleGenerationJa.getByText('自由生成：Hy4 Preview（Tencent）。依頼と参照画像はOpenAIの画像モデルへ送らず、作成した画像はweb版でのみ利用できます。', { exact: true })).toBeVisible();
-  await expect(page.getByText('通常生成：GPT Image 2（OpenAI）', { exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'より自由な生成', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'キャラクター画像を生成', exact: true })).toBeVisible();
 });
 
 test('Hy4確定キャラを使うページ生成は通常CTAを止め、キャラ設定へ案内する', async ({ page }) => {
@@ -2630,8 +2666,7 @@ test('Hy4確定キャラを使うページ生成は通常CTAを止め、キャ�
   await page.goto('/');
   await openMangaStep(page, '3. Pages');
 
-  await expect(page.getByRole('button', { name: 'Generate in color', exact: true })).toBeDisabled();
-  await expect(page.getByRole('button', { name: 'Generate monochrome page', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Generate this page only (recommended)', exact: true })).toBeDisabled();
   await expect(page.getByText('Characters confirmed with flexible generation cannot be used for standard page generation. Generate and confirm a standard preview to use standard page generation again.', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Open characters', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Character editor', exact: true })).toBeVisible();
@@ -2744,30 +2779,122 @@ test('Hy4生成候補はWeb配信権限なしでは通常候補画像口とCDN�
   expect(rawCdnRequests).toBe(0);
 });
 
-test('白黒で生成は保存後に白黒指定のページjobを送る', async ({ page }) => {
+test('単一ページは見積内で白黒を選び直し、旧見積をacceptせず新見積確認後にだけ生成する', async ({ page }) => {
   await seedEnglishUi(page);
   await seedAuthenticatedSession(page);
+  const quoteStyles: unknown[] = [];
+  const acceptedStyles: unknown[] = [];
   await page.route('**/api/**', async (route) => {
-    if (new URL(route.request().url()).pathname === `/api/pages/${pageRecord.id}/generate`) {
-      await route.fulfill({
-        status: 202,
-        contentType: 'application/json',
-        body: JSON.stringify({ job_id: 'job-monochrome' }),
-      });
-      return;
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname === '/api/generation-quotes' && route.request().method() === 'POST') {
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      quoteStyles.push(body.render_style);
+      const style = body.render_style === 'monochrome' ? 'monochrome' : 'color';
+      return route.fulfill({ json: {
+        quote_id: `${style}-quote`, quote_token: `${style}-token`, operation: body.operation, target_id: body.target_id,
+        billing_scope: { kind: 'personal', organization_id: null }, amount_credits: 3, image_model: body.image_model,
+        quality: 'medium', render_style: style, reference_count: 0, pricing_version: 'v1', input_revision: 'a'.repeat(64),
+        expires_at: '2099-01-01T00:00:00.000Z', blockers: [],
+      } });
+    }
+    if (pathname.endsWith('-quote/accept')) {
+      acceptedStyles.push(pathname.includes('monochrome') ? 'monochrome' : 'color');
+      return route.fulfill({ json: { quote_id: pathname.includes('monochrome') ? 'monochrome-quote' : 'color-quote', job_id: 'job-1', status: 'queued', amount_credits: 3,
+        charged_credits: 3, refunded_credits: 0, accepted_at: '2026-12-07T00:00:00.000Z', expires_at: '2099-01-01T00:00:00.000Z' } });
     }
     await mockApi(route);
   });
 
   await page.goto('/');
   await openMangaStep(page, '3. Pages');
-  const generationRequest = page.waitForRequest((request) =>
-    request.method() === 'POST' && new URL(request.url()).pathname === `/api/pages/${pageRecord.id}/generate`,
-  );
-  await page.getByRole('button', { name: 'Generate monochrome page', exact: true }).click();
-  const request = await generationRequest;
+  await page.getByRole('button', { name: 'Generate this page only (recommended)', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Confirm image generation', exact: true });
+  await expect(dialog).toContainText('Page 1');
+  await expect(dialog).toContainText('Images 1');
+  await expect(dialog).toContainText('3 credits');
+  await expect(dialog).toContainText('Generation may take a few minutes.');
+  await expect(dialog.getByRole('button', { name: 'Generate in color', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Generate in black and white', exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Generate in black and white', exact: true }).click();
+  await expect.poll(() => quoteStyles).toEqual(['color', 'monochrome']);
+  expect(acceptedStyles).toEqual([]);
+  await expect(dialog.getByRole('button', { name: 'Generate in black and white', exact: true })).toHaveClass(/primary-button/);
+  await dialog.getByRole('button', { name: 'Generate in black and white', exact: true }).click();
+  await expect.poll(() => acceptedStyles).toEqual(['monochrome']);
+});
 
-  expect(request.postDataJSON()).toEqual({ render_style: 'monochrome' });
+test('未生成ページ一括生成も色選択の変更では課金せず、新見積確認後にだけacceptする', async ({ page }) => {
+  await seedEnglishUi(page);
+  await seedAuthenticatedSession(page);
+  const quoteStyles: string[] = [];
+  const acceptedStyles: string[] = [];
+  const acceptRequestKeys: string[] = [];
+  let balanceRequests = 0;
+  let failFirstAccept = true;
+  const makeBatch = (style: 'color' | 'monochrome', status: 'quoted' | 'running') => ({
+    batch_id: style === 'color' ? '41111111-1111-4111-8111-111111111111' : '51111111-1111-4111-8111-111111111111',
+    work_id: work.id, kind: 'pages', episode_id: episode.id, status, selection: 'missing_only', render_style: style,
+    image_model: 'gpt-image-2.5-sunburst', pricing_version: 'v1', maximum_credits: 3, auto_confirm: true,
+    expires_at: '2099-01-01T00:10:00.000Z', accepted_at: status === 'running' ? '2026-12-07T00:01:00.000Z' : null,
+    created_at: '2026-12-07T00:00:00.000Z', updated_at: '2026-12-07T00:00:00.000Z',
+    progress: { total: 1, completed: 0, skipped: 0, failed: 0, active: status === 'running' ? 1 : 0, pending: status === 'running' ? 0 : 1 },
+    items: [{ item_id: '61111111-1111-4111-8111-111111111111', kind: 'page', label: 'Page 1', status: status === 'running' ? 'active' : 'pending',
+      target_id: pageRecord.id, entity_id: null, depends_on_item_id: null, job_id: null, input_revision: 'revision-1', operation: 'page_generate',
+      image_model: 'gpt-image-2.5-sunburst', provider_model_id: 'gpt-image-2.5-sunburst', render_style: style, amount_credits: 3, pricing_version: 'v1' }],
+    blockers: [], active_job_ids: [],
+  });
+  await page.route('**/api/**', async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === '/api/generation-batch-capabilities') return route.fulfill({ json: {
+      enabled: true, image_model: 'gpt-image-2.5-sunburst', selections: ['missing_only'], render_styles: ['color', 'monochrome'], max_items: 20, quote_ttl_seconds: 600,
+    } });
+    if (pathname === '/api/generation-batches' && request.method() === 'GET') return route.fulfill({ json: { batches: [] } });
+    if (pathname === '/api/generation-batch-quotes' && request.method() === 'POST') {
+      const style = (request.postDataJSON() as { render_style: 'color' | 'monochrome' }).render_style;
+      quoteStyles.push(style);
+      return route.fulfill({ json: makeBatch(style, 'quoted') });
+    }
+    if (pathname === '/api/billing/balance') balanceRequests += 1;
+    if (pathname.endsWith('/accept') && pathname.includes('/api/generation-batches/')) {
+      const style = pathname.includes('51111111') ? 'monochrome' : 'color';
+      acceptedStyles.push(style);
+      acceptRequestKeys.push((request.postDataJSON() as { request_key: string }).request_key);
+      if (failFirstAccept) {
+        failFirstAccept = false;
+        return route.fulfill({ status: 503, json: { error: { code: 'GENERATION_UNAVAILABLE', message: 'Admission result is unknown.' } } });
+      }
+      return route.fulfill({ json: makeBatch(style, 'running') });
+    }
+    if (pathname.includes('/api/generation-batches/') && request.method() === 'GET') {
+      return route.fulfill({ status: 503, json: { error: { code: 'GENERATION_UNAVAILABLE', message: 'Admission result is unknown.' } } });
+    }
+    await mockApi(route);
+  });
+
+  await page.goto('/');
+  await openMangaStep(page, '3. Pages');
+  const balanceRequestsBeforeQuote = balanceRequests;
+  await page.getByRole('button', { name: 'Generate all missing images', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Confirm batch image generation', exact: true });
+  await expect(dialog).toContainText('Page 1');
+  await expect(dialog).toContainText('Images 1');
+  await dialog.getByRole('button', { name: 'Generate in black and white', exact: true }).click();
+  await expect.poll(() => quoteStyles).toEqual(['color', 'monochrome']);
+  await expect.poll(() => balanceRequests - balanceRequestsBeforeQuote).toBe(2);
+  expect(acceptedStyles).toEqual([]);
+  await expect(dialog.getByRole('button', { name: 'Generate in black and white', exact: true })).toHaveClass(/primary-button/);
+  await dialog.getByRole('button', { name: 'Generate in black and white', exact: true }).click();
+  await expect(dialog.getByRole('alert')).toContainText('Admission result is unknown.');
+  await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeDisabled();
+  const persistedRequestKey = await page.evaluate(() => window.localStorage.getItem('lyra:web:generation-batch:51111111-1111-4111-8111-111111111111:request-key'));
+  expect(persistedRequestKey).not.toBeNull();
+  await page.locator('.batch-quote-overlay').click({ position: { x: 2, y: 2 } });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Check start result again', exact: true }).click();
+  await expect.poll(() => acceptedStyles).toEqual(['monochrome', 'monochrome']);
+  expect(acceptRequestKeys).toHaveLength(2);
+  expect(acceptRequestKeys[1]).toBe(acceptRequestKeys[0]);
 });
 
 test('サイドバーからシリーズを作る場合に作品設定画面を経由しない', async ({ page }) => {
@@ -2807,7 +2934,7 @@ test('サイドバーからシリーズを作る場合に作品設定画面を�
   await expect(page.getByRole('textbox', { name: 'Genre', exact: true })).toHaveCount(0);
 });
 
-test('スマホWebの初回表示は4ナビとストーリー編集から安全に始まる', async ({ page }) => {
+test('スマホWebの初回表示は3ナビとストーリー編集から安全に始まる', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await seedEnglishUi(page);
   await seedAuthenticatedSession(page, { fresh: true });
@@ -2822,36 +2949,19 @@ test('スマホWebの初回表示は4ナビとストーリー編集から安全�
   await page.goto('/');
 
   const mobileNavigation = page.getByRole('navigation', { name: 'Mobile navigation' });
-  await expect(mobileNavigation.getByRole('button')).toHaveCount(4);
+  await expect(mobileNavigation.getByRole('button')).toHaveCount(3);
   await expect(mobileNavigation.getByRole('button', { name: 'Edit', exact: true })).toBeVisible();
   await expect(mobileNavigation.getByRole('button', { name: 'Assets', exact: true })).toBeVisible();
   await expect(mobileNavigation.getByRole('button', { name: 'My Page', exact: true })).toBeVisible();
-  await expect(mobileNavigation.getByRole('button', { name: 'Guide', exact: true })).toBeVisible();
+  await expect(mobileNavigation.getByRole('button', { name: 'Guide', exact: true })).toHaveCount(0);
   await expect(page.locator('.manga-library')).toHaveCount(0);
   await expect(page.getByRole('textbox', { name: 'Whole story draft', exact: true })).toBeVisible();
-  const tutorial = page.getByRole('dialog', { name: 'Welcome to Lyra', exact: true });
-  await expect(tutorial).toBeVisible();
-  await expect(tutorial.getByRole('heading', { name: '1. Story', exact: true })).toBeFocused();
-  await tutorial.getByRole('button', { name: 'Next', exact: true }).click();
-  await expect(tutorial.getByRole('heading', { name: '2. Characters', exact: true })).toBeFocused();
-  await tutorial.getByRole('button', { name: 'Back', exact: true }).click();
-  await expect(tutorial.getByRole('heading', { name: '1. Story', exact: true })).toBeFocused();
-  await tutorial.getByRole('button', { name: 'Skip tutorial', exact: true }).click();
-  await expect(tutorial).toHaveCount(0);
-  await expect.poll(() => page.evaluate((key) => window.localStorage.getItem(key), mangaTutorialStorageKey)).toBe('seen');
-
-  await page.reload();
   await expect(page.getByRole('dialog', { name: 'Welcome to Lyra', exact: true })).toHaveCount(0);
-  const replayTutorial = page.getByRole('button', { name: 'View tutorial', exact: true });
-  await replayTutorial.click();
-  await expect(tutorial).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(tutorial).toHaveCount(0);
-  await expect(replayTutorial).toBeFocused();
+  await expect(page.getByRole('button', { name: 'View tutorial', exact: true })).toHaveCount(0);
   expect(writeRequests).toBe(0);
 });
 
-test('制作工程とガイドを往復しても未保存ストーリーを保持し書込まない', async ({ page }) => {
+test('制作工程と主要ナビを往復しても未保存ストーリーを保持し書込まない', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await seedEnglishUi(page);
   await seedAuthenticatedSession(page);
@@ -2874,11 +2984,10 @@ test('制作工程とガイドを往復しても未保存ストーリーを保�
   await expect(draft).toHaveValue('Keep this draft across the unified navigation');
 
   const primaryNavigation = page.getByRole('navigation', { name: 'Primary navigation' });
-  await primaryNavigation.getByRole('button', { name: 'Guide', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Open Story', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Open Characters', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Open Pages', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Open Story', exact: true }).click();
+  await expect(primaryNavigation.getByRole('button', { name: 'Guide', exact: true })).toHaveCount(0);
+  await primaryNavigation.getByRole('button', { name: 'My Page', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Account', exact: true })).toBeVisible();
+  await primaryNavigation.getByRole('button', { name: 'Edit', exact: true }).click();
   await expect(draft).toHaveValue('Keep this draft across the unified navigation');
   expect(writeRequests).toBe(0);
 });
@@ -2904,7 +3013,6 @@ test('アセットは現在の話の生成済みページを認証済み経路�
   await page.getByRole('navigation', { name: 'Mobile navigation' }).getByRole('button', { name: 'Assets', exact: true }).click();
 
   await expect(page.getByRole('region', { name: 'Manga reader', exact: true })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Assets', exact: true })).toBeVisible();
   await expect(page.getByRole('img', { name: 'Page 1', exact: true })).toBeVisible();
   expect(authenticatedImageRequests).toBe(1);
   expect(rawCdnRequests).toBe(0);
@@ -2925,11 +3033,11 @@ test('アセットに生成済み画像がない場合は空状態からペー�
   await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('button', { name: 'Assets', exact: true }).click();
 
   await expect(page.getByRole('heading', { name: 'No generated pages yet', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Open Pages', exact: true }).click();
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(mangaCreationSteps(page).getByRole('button', { name: '3. Pages', exact: true })).toHaveAttribute('aria-current', 'step');
 });
 
-test('320px幅でも主要4ナビとストーリー編集が横にはみ出さない', async ({ page }) => {
+test('320px幅でも主要3ナビとストーリー編集が横にはみ出さない', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
   await seedEnglishUi(page);
   await seedAuthenticatedSession(page);
@@ -2941,7 +3049,7 @@ test('320px幅でも主要4ナビとストーリー編集が横にはみ出さ�
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
 
-test('作品閲覧権限がない組織ではマイページとガイドだけを表示する', async ({ page }) => {
+test('作品閲覧権限がない組織ではマイページだけを表示する', async ({ page }) => {
   await seedEnglishUi(page);
   await seedAuthenticatedSession(page);
   await page.addInitScript((organizationId) => {
@@ -2962,9 +3070,9 @@ test('作品閲覧権限がない組織ではマイページとガイドだけ�
   await page.goto('/');
 
   const primaryNavigation = page.getByRole('navigation', { name: 'Primary navigation' });
-  await expect(primaryNavigation.getByRole('button')).toHaveCount(2);
+  await expect(primaryNavigation.getByRole('button')).toHaveCount(1);
   await expect(primaryNavigation.getByRole('button', { name: 'My Page', exact: true })).toBeVisible();
-  await expect(primaryNavigation.getByRole('button', { name: 'Guide', exact: true })).toBeVisible();
+  await expect(primaryNavigation.getByRole('button', { name: 'Guide', exact: true })).toHaveCount(0);
   await expect(primaryNavigation.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0);
   await expect(primaryNavigation.getByRole('button', { name: 'Assets', exact: true })).toHaveCount(0);
 });
@@ -2979,15 +3087,15 @@ test('PCヘッダーで制作ナビと設定メニューを階層分離する', 
 
   const primaryNavigation = page.getByRole('navigation', { name: 'Primary navigation' });
   await expect(primaryNavigation).toBeVisible();
-  await expect(primaryNavigation.getByRole('button')).toHaveCount(4);
+  await expect(primaryNavigation.getByRole('button')).toHaveCount(3);
   await expect(primaryNavigation.getByRole('button', { name: 'Edit', exact: true })).toBeVisible();
   await expect(primaryNavigation.getByRole('button', { name: 'Assets', exact: true })).toBeVisible();
   await expect(primaryNavigation.getByRole('button', { name: 'My Page', exact: true })).toBeVisible();
-  await expect(primaryNavigation.getByRole('button', { name: 'Guide', exact: true })).toBeVisible();
+  await expect(primaryNavigation.getByRole('button', { name: 'Guide', exact: true })).toHaveCount(0);
   await expect(primaryNavigation.getByRole('button', { name: 'Workspace', exact: true })).toHaveCount(0);
 
   const sidebar = page.locator('aside.sidebar');
-  await expect(sidebar.locator('.sidebar-workspace-switcher')).toContainText('Workspace');
+  await expect(sidebar.locator('.sidebar-workspace-switcher')).toBeHidden();
 
   const accountMenuButton = page.getByRole('button', { name: 'Account menu', exact: true });
   await expect(accountMenuButton).toBeVisible();
@@ -2995,7 +3103,7 @@ test('PCヘッダーで制作ナビと設定メニューを階層分離する', 
 
   const accountMenu = page.locator('.account-menu-popover');
   await expect(accountMenu).toBeVisible();
-  await expect(accountMenu.getByRole('button', { name: 'Workspace settings', exact: true })).toBeVisible();
+  await expect(accountMenu.getByRole('button', { name: 'Workspace settings', exact: true })).toHaveCount(0);
   const languageSelect = accountMenu.getByRole('combobox', { name: 'Language', exact: true });
   await expect(languageSelect).toBeVisible();
   await expect(accountMenu.getByRole('button', { name: 'Log out', exact: true })).toBeVisible();
@@ -3126,32 +3234,28 @@ test('スマホWebで作品一覧と編集操作を作業導線に合わせて�
 
   const mobileNavigation = page.getByRole('navigation', { name: 'Mobile navigation' });
   await mobileNavigation.getByRole('button', { name: 'My Page', exact: true }).click();
-  const accountWorkspace = page
-    .getByRole('heading', { name: 'Workspace', exact: true })
-    .locator('xpath=ancestor::section[1]');
-  await expect(accountWorkspace).toBeVisible();
-  await expect(accountWorkspace.getByRole('combobox')).toHaveValue('');
-  await expect(accountWorkspace.getByRole('combobox').locator('option:checked')).toHaveText('Personal');
-  await expect(accountWorkspace.getByRole('button', { name: 'Create organization', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Account', exact: true })).toBeVisible();
+  await expect(page.getByText('fixture@example.test', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Credits', exact: true })).toBeVisible();
+  await expect(page.getByText('Current plan', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Manage billing', exact: true })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: '日本語', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'English', exact: true })).toBeVisible();
+  await expect(page.getByText('Buy and manage credits', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Personal use', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('No renewal', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Character preview / import: 1 credit', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Workspace', exact: true })).toHaveCount(0);
 
   await mobileNavigation.getByRole('button', { name: 'Edit', exact: true }).click();
   await openMangaStep(page, '1. Story');
   const episodeSection = page
     .getByRole('heading', { name: 'Episode draft', exact: true })
     .locator('xpath=ancestor::section[1]');
-  const storyAiSection = page
-    .getByRole('heading', { name: 'Story AI', exact: true })
-    .locator('xpath=ancestor::section[1]');
   const mobileEpisodeSave = episodeSection.locator('.episode-save-mobile');
-  await expect(storyAiSection).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Story AI', exact: true })).toHaveCount(0);
   await expect(episodeSection.locator('.episode-save-desktop')).toBeHidden();
   await expect(mobileEpisodeSave).toBeVisible();
-  expect(
-    await mobileEpisodeSave.evaluate((save) => {
-      const storyAi = document.querySelector('.story-ai-section');
-      return storyAi !== null && Boolean(save.compareDocumentPosition(storyAi) & Node.DOCUMENT_POSITION_FOLLOWING);
-    }),
-  ).toBe(true);
 
   await openMangaStep(page, '2. Characters');
   const characterList = page
@@ -3161,44 +3265,18 @@ test('スマホWebで作品一覧と編集操作を作業導線に合わせて�
     .getByRole('heading', { name: 'Character editor', exact: true })
     .locator('xpath=ancestor::section[1]');
   await expect(characterList.locator('.desktop-character-list-new-action')).toBeHidden();
-  await expect(
-    characterEditor.locator('.mobile-character-editor-new-action').getByText('New character', { exact: true }),
-  ).toBeVisible();
+  await expect(characterEditor.locator('.mobile-character-editor-new-action').getByText('New character', { exact: true })).toBeVisible();
   await expect(characterEditor.getByRole('button', { name: 'Reset draft', exact: true })).toBeVisible();
   await expect(characterEditor.getByRole('button', { name: 'Delete', exact: true })).toBeVisible();
 
   await page.setViewportSize({ width: 1440, height: 900 });
-  await expect(sidebar.locator('.sidebar-workspace-switcher')).toBeVisible();
+  await expect(sidebar.locator('.sidebar-workspace-switcher')).toBeHidden();
   await expect(sidebar.locator('.mobile-works-toggle')).toBeHidden();
   await expect(characterList.locator('.desktop-character-list-new-action')).toBeVisible();
   await expect(characterEditor.locator('.mobile-character-editor-new-action')).toBeHidden();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await mobileNavigation.getByRole('button', { name: 'Guide', exact: true }).click();
-  await expect(
-    page.getByText(
-      'On desktop, change workspace in the left sidebar. On mobile, open My Page to change workspace.',
-      { exact: true },
-    ),
-  ).toBeVisible();
-  await expect(
-    page.getByText(
-      'On mobile, Save is directly before Story AI. On desktop, Save remains in the episode header.',
-      { exact: true },
-    ),
-  ).toBeVisible();
-  await expect(
-    page.getByText(
-      'On desktop, use New character in Character list. On mobile, use New character beside Reset draft and Delete in Character editor.',
-      { exact: true },
-    ),
-  ).toBeVisible();
-  await expect(
-    page.getByText(
-      'After creating the needed characters, open Page planning at the top of Pages and use Design pages and autofill from story.',
-      { exact: true },
-    ),
-  ).toBeVisible();
+  await expect(mobileNavigation.getByRole('button', { name: 'Guide', exact: true })).toHaveCount(0);
 });
 
 test('stops a queued story apply job and removes it from local history', async ({ page }) => {
@@ -3267,7 +3345,6 @@ for (const [caseName, session] of [
     await expect(page.getByRole('button', { name: 'Moonlit Regiment', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Verify existing login and link Google' })).toHaveCount(0);
     await openMangaStep(page, '3. Pages');
-    await expect(page.getByRole('heading', { name: 'Page 1' })).toBeVisible();
     await expect(page.getByRole('textbox', { name: 'Situation' })).toHaveValue('Mizuki enters the fort.');
     await expect(page.getByRole('heading', { name: 'The screen could not be displayed' })).toHaveCount(0);
   });
@@ -3280,8 +3357,8 @@ for (const width of [1440, 390]) {
     await seedAuthenticatedSession(page);
     let generationRequests = 0;
     await page.route('**/api/**', async (route) => {
-      if (new URL(route.request().url()).pathname === `/api/pages/${pageRecord.id}/generate`) {
-        expect(route.request().postDataJSON()).toBeNull();
+      if (new URL(route.request().url()).pathname === '/api/generation-quotes/generic-quote/accept') {
+        expect((route.request().postDataJSON() as Record<string, unknown>).quote_token).toBe('generic-token');
         generationRequests += 1;
         await route.fulfill({ status: 429, contentType: 'application/json',
           body: JSON.stringify({ error: { code: 'RATE_LIMITED', message: 'Rate limit exceeded for generation. Retry after 30 seconds' } }) });
@@ -3291,9 +3368,10 @@ for (const width of [1440, 390]) {
     });
     await page.goto('/');
     await openMangaStep(page, '3. Pages');
-    const generate = page.getByRole('button', { name: 'Generate in color', exact: true });
+    const generate = page.getByRole('button', { name: 'Generate this page only (recommended)', exact: true });
     await generate.scrollIntoViewIfNeeded();
     await generate.click();
+    await page.getByRole('button', { name: 'Generate in color', exact: true }).click();
     const errorNotice = page.locator('.notice.error');
     await expect(errorNotice).toBeVisible();
     await expect.poll(() => errorNotice.evaluate((element) => {
@@ -3302,7 +3380,6 @@ for (const width of [1440, 390]) {
     })).toBe(true);
     await expect(errorNotice).toHaveAttribute('role', 'alert');
     await expect(generate).toBeEnabled();
-    await expect(page.getByRole('button', { name: 'Generate monochrome page', exact: true })).toBeEnabled();
     expect(generationRequests).toBe(1);
   });
 }
@@ -3381,13 +3458,16 @@ test('外部更新で法人参加権限が消えた場合に未保存キャラ�
   let removed=false;const fixtures=storyNavigationFixtures();
   await page.setViewportSize({width:1440,height:900});
   await seedEnglishUi(page);await seedAuthenticatedSession(page);
+  await page.addInitScript((organizationId) => {
+    window.localStorage.setItem('lyra:web:selected-organization:email:session', organizationId);
+  }, organizationWorkspace.organization.id);
   await page.route('**/api/**',async route=>{
     const path=new URL(route.request().url()).pathname;
     if(path==='/api/organizations') {await route.fulfill({json:{organizations:removed?[]:[organizationWorkspace]}});return;}
     if(path==='/api/works/'+work.id+'/entities') {await mockEntityDirtyApi(route);return;}
     await mockStoryNavigationApi(route,fixtures);
   });
-  await page.goto('/');await page.locator('aside.sidebar').getByRole('combobox',{name:'Scope',exact:true}).selectOption(organizationWorkspace.organization.id);
+  await page.goto('/');
   await openMangaStep(page, '2. Characters');
   const draft=page.getByRole('textbox',{name:'Free description',exact:true});
   await expect(draft).toHaveValue(entity.free_description);await draft.fill('Keep revoked workspace local draft');

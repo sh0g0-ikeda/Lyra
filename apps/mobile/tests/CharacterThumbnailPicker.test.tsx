@@ -97,15 +97,16 @@ describe('CharacterThumbnailPicker', () => {
     expect(root!.root.findByProps({ accessibilityLabel: 'キャラ8を選択' })).toBeDefined();
   });
 
-  it('falls back to the first eligible reference when no primary reference is set', () => {
+  it('primaryがない場合は古い確認済み画像へ戻らず空のサムネイルを表示する', () => {
     renderState.primaryRefId = null;
     let root: ReturnType<typeof create>;
     act(() => {
       root = create(<CharacterThumbnailPicker characters={[character('a', '澪')]} language="ja" onPreview={vi.fn()} onSelect={vi.fn()} selectedId={null} />);
     });
 
-    expect(root!.root.findAllByType('image')).toHaveLength(1);
-    expect(root!.root.findByProps({ accessibilityLabel: '澪を拡大表示' })).toBeDefined();
+    expect(root!.root.findAllByType('image')).toHaveLength(0);
+    expect(root!.root.findByProps({ testID: 'character-thumbnail-empty-a' })).toBeDefined();
+    expect(root!.root.findAllByProps({ accessibilityLabel: '澪を拡大表示' })).toHaveLength(0);
   });
 
   it('follows the selected character to its grid page when the name picker selects an off-page character', () => {

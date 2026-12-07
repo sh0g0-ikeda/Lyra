@@ -66,15 +66,16 @@ describe('PanelEditorSections', () => {
   };
   const button = (renderer: ReactTestRenderer, label: string) => renderer.root.findAllByType('button').find((candidate) => candidate.props.accessibilityLabel === label)!;
 
-  it('5つの設定triggerを固定順で表示し、押した内容だけを1つのModalで開く', () => {
+  it('背景・状況を非表示にして4つの設定triggerを固定順で表示する', () => {
     const renderer = render();
     const rendered = JSON.stringify(renderer.toJSON());
-    const labels = ['状況・背景を設定', '構図・カメラを設定', 'コマ内キャラクターを設定', 'セリフを設定', '効果・メモを設定'];
+    const labels = ['構図・カメラを設定', 'コマ内キャラクターを設定', 'セリフを設定', '効果・メモを設定'];
     labels.forEach((label) => expect(rendered).toContain(label));
     for (let index = 0; index < labels.length - 1; index += 1) {
       expect(rendered.indexOf(labels[index]!)).toBeLessThan(rendered.indexOf(labels[index + 1]!));
     }
     expect(rendered).not.toContain('すべての空欄を埋める必要はありません');
+    expect(rendered).not.toContain('状況・背景を設定');
     expect(rendered).not.toContain('situation-content');
     act(() => button(renderer, 'セリフを設定').props.onClick());
     expect(JSON.stringify(renderer.toJSON())).toContain('dialogue-content');
@@ -83,7 +84,7 @@ describe('PanelEditorSections', () => {
 
   it('header close、back、accessibility escapeで閉じてtriggerへfocusを戻す', () => {
     const renderer = render();
-    act(() => button(renderer, '状況・背景を設定').props.onClick());
+    act(() => button(renderer, '構図・カメラを設定').props.onClick());
     const modal = renderer.root.findByType('modal');
     const onDismiss = modal.props.onDismiss;
     act(() => modal.props.onShow());
@@ -91,11 +92,11 @@ describe('PanelEditorSections', () => {
     focus.mockClear();
     act(() => renderer.root.findByType('safe-area-view').props.onAccessibilityEscape());
     act(() => onDismiss());
-    expect(JSON.stringify(renderer.toJSON())).not.toContain('situation-content');
+    expect(JSON.stringify(renderer.toJSON())).not.toContain('composition-content');
     expect(focus).toHaveBeenCalledWith(71);
-    act(() => button(renderer, '状況・背景を設定').props.onClick());
+    act(() => button(renderer, '構図・カメラを設定').props.onClick());
     act(() => renderer.root.findByType('modal').props.onRequestClose());
-    expect(JSON.stringify(renderer.toJSON())).not.toContain('situation-content');
+    expect(JSON.stringify(renderer.toJSON())).not.toContain('composition-content');
   });
 
   it('panel scope変更とoperation lockでdialogを閉じ、triggerを無効にする', () => {
@@ -109,14 +110,13 @@ describe('PanelEditorSections', () => {
 
   it('panelIdがnullの新規コマでも設定を開ける', () => {
     const renderer = render({ panelId: null });
-    act(() => button(renderer, '状況・背景を設定').props.onClick());
-    expect(JSON.stringify(renderer.toJSON())).toContain('situation-content');
+    act(() => button(renderer, '構図・カメラを設定').props.onClick());
+    expect(JSON.stringify(renderer.toJSON())).toContain('composition-content');
   });
 
-  it('5つのtriggerはそれぞれ対応するcontentだけを開く', () => {
+  it('表示する4つのtriggerはそれぞれ対応するcontentだけを開く', () => {
     const renderer = render();
     const cases: readonly (readonly [string, string])[] = [
-      ['状況・背景を設定', 'situation-content'],
       ['構図・カメラを設定', 'composition-content'],
       ['コマ内キャラクターを設定', 'characters-content'],
       ['セリフを設定', 'dialogue-content'],
@@ -188,7 +188,7 @@ describe('PanelEditorSections', () => {
 
   it('iOSで閉じる途中に別設定を開いた場合に古いfocus復元が新画面を妨げない', () => {
     const renderer = render();
-    act(() => button(renderer, '状況・背景を設定').props.onClick());
+    act(() => button(renderer, '構図・カメラを設定').props.onClick());
     const onDismiss = renderer.root.findByType('modal').props.onDismiss;
     act(() => button(renderer, '閉じる').props.onClick());
     expect(focus).not.toHaveBeenCalled();
@@ -201,7 +201,7 @@ describe('PanelEditorSections', () => {
   it('Androidで戻る操作をした場合に設定を閉じて呼び出し元へfocusを戻す', () => {
     platform.OS = 'android';
     const renderer = render();
-    act(() => button(renderer, '状況・背景を設定').props.onClick());
+    act(() => button(renderer, '構図・カメラを設定').props.onClick());
     act(() => renderer.root.findByType('modal').props.onRequestClose());
     expect(renderer.root.findAllByType('modal')).toHaveLength(0);
     expect(focus).toHaveBeenCalledWith(71);

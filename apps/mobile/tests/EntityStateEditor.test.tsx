@@ -39,18 +39,44 @@ describe('EntityStateEditor', () => {
     test.queryClient.invalidateQueries.mockResolvedValue(undefined);
     test.queryClient.getQueryData.mockImplementation(() => ({ entity_states: test.states }));
     test.resolveDirtyEditors.mockResolvedValue(true);
-    test.queryClient.setQueryData.mockImplementation((_key: unknown, updater: (previous: { entity_states: unknown[] }) => { entity_states: unknown[] }) => { test.states = updater({ entity_states: test.states }).entity_states; }); test.states = [state]; test.jobs = []; test.referenceSet = { primary_ref_id: 'base', status: 'ready', reference_images: [{ ref_id: 'base', source: 'generated', created_at: '2026-01-01T00:00:00Z' }], updated_at: '2026-01-01T00:00:00Z' }; test.session = {}; test.confirmation = null;
+    test.queryClient.setQueryData.mockImplementation((_key: unknown, updater: (previous: { entity_states: unknown[] }) => { entity_states: unknown[] }) => { test.states = updater({ entity_states: test.states }).entity_states; }); test.states = [state]; test.jobs = []; test.referenceSet = { primary_ref_id: 'base', status: 'ready', reference_images: [{ ref_id: 'base', source: 'generated', created_at: '2026-01-01T00:00:00Z' }], updated_at: '2026-01-01T00:00:00Z' }; test.session = { capabilities: { entity_state_reference_generation: true, generation_quotes: true } }; test.confirmation = null;
     test.api.createPreferredGenerationQuote.mockResolvedValue({ quote_id: 'quote', quote_token: 'opaque', operation: 'entity_state_preview', target_id: 'state', billing_scope: { kind: 'personal', organization_id: null }, image_model: 'gpt-image-2', quality: 'medium', render_style: 'color', amount_credits: 7, reference_count: 1, expires_at: '2099-01-01T00:00:00Z', blockers: [] });
     test.api.acceptGenerationQuote.mockResolvedValue({ quote_id: 'quote', job_id: 'job', accepted_at: state.created_at, amount_credits: 7 });
     test.api.getJob.mockResolvedValue(completedPreview);
     test.api.getGenerationQuote.mockResolvedValue({ quote_id: 'quote', job_id: null, accepted_at: null, amount_credits: 7 });
   });
   const render = (existing = true) => { let renderer!: ReturnType<typeof create>; act(() => { renderer = create(<EntityStateEditor entity={entity} parentDirty={false} parentBusy={false} availableCredits={10} initialCandidate={existing ? { entityId: 'entity', stateId: 'state', name: '別の候補名', description: '上書きしない' } : undefined} />); }); return renderer; };
-  const action = (renderer: ReturnType<typeof create>, label: string) => renderer.root.findAllByType('action').find((node) => node.props.label === label)!;
+  const flushQuoteAcceptance = async (): Promise<void> => {
+    await Promise.resolve();
+    await new Promise<void>((resolve) => { setTimeout(resolve, 0); });
+    await Promise.resolve();
+    await new Promise<void>((resolve) => { setTimeout(resolve, 0); });
+    await Promise.resolve();
+  };
+  const generateAndAutoConfirm = async (renderer: ReturnType<typeof create>): Promise<void> => {
+    const generateLabel = test.language === 'ja' ? 'キャラクター画像を生成' : 'Generate character image';
+    const generate = renderer.root.findAllByType('action').find((node) => node.props.label === generateLabel)!;
+    generate.props.onPress();
+    await flushQuoteAcceptance();
+    renderer.root.findByType('quote-dialog').props.onAccept();
+    await flushQuoteAcceptance();
+  };
+  const action = (renderer: ReturnType<typeof create>, label: string): { props: { onPress: () => unknown; disabled?: boolean } } => {
+    if (label === '選択した候補を状態画像に確定' || label === 'Confirm selected state image') {
+      const generateLabel = test.language === 'ja' ? 'キャラクター画像を生成' : 'Generate character image';
+      const generate = renderer.root.findAllByType('action').find((node) => node.props.label === generateLabel)!;
+      return { props: { disabled: generate.props.disabled, onPress: async () => { await generateAndAutoConfirm(renderer); } } };
+    }
+    const currentLabel = label === '状態を保存' ? '保存'
+      : label === 'キャラをプレビューする' ? (test.language === 'ja' ? 'キャラクター画像を生成' : 'Generate character image')
+      : label;
+    return renderer.root.findAllByType('action').find((node) => node.props.label === currentLabel)! as never;
+  };
   it('能力のない旧APIでは有料previewを無効化し既存IDの編集候補はserver値を表示する', () => {
+    test.session = {};
     const renderer = render();
     expect(renderer.root.findAllByType('field').find((node) => node.props.label === '状態名')?.props.value).toBe('外傷');
-    const preview = renderer.root.findAllByType('action').find((node) => node.props.label === 'キャラをプレビューする')!;
+    const preview = renderer.root.findAllByType('action').find((node) => node.props.label === 'キャラクター画像を生成')!;
     expect(preview.props.disabled).toBe(true); expect(test.api.generateEntityStateReference).not.toHaveBeenCalled();
   });
   it('保存は名前と説明だけを更新しlegacyや基本参照を消さない', async () => {
@@ -97,18 +123,14 @@ describe('EntityStateEditor', () => {
     expect(action(renderer, 'キャラをプレビューする').props.disabled).toBe(true);
     expect(test.api.createPreferredGenerationQuote).not.toHaveBeenCalled();
   });
-  it('生成済みの有効な状態候補を最初から選択するが、明示確定するまで参照画像を置換しない', async () => {
+  it('過去の完了job候補は表示しても自動確定せず、通常の確定操作も表示しない', () => {
     test.jobs = [{ id: 'job', job_type: 'entity_generate', status: 'completed', created_at: state.created_at,
       params: { target: 'entity_state', entity_id: 'entity', entity_state_id: 'state', state_revision: state.updated_at },
       result: { provider_result: true, candidates: [{ candidate_token: 'signed-state-token' }] } }];
-    test.api.confirmEntityStateReference.mockResolvedValue(confirmationReceipt);
     const renderer = render();
     expect(renderer.root.findByProps({ accessibilityLabel: 'この候補を選択 1' }).props.accessibilityState.checked).toBe(true);
-    expect(action(renderer, '選択した候補を状態画像に確定').props.disabled).toBe(false);
     expect(test.api.confirmEntityStateReference).not.toHaveBeenCalled();
-    await act(async () => { await action(renderer, '選択した候補を状態画像に確定').props.onPress(); });
-    expect(test.api.confirmEntityStateReference).toHaveBeenCalledWith('entity', 'state', { candidate_token: 'signed-state-token', expected_state_revision: state.updated_at }, null);
-    expect(test.api.generateEntityStateReference).not.toHaveBeenCalled();
+    expect(renderer.root.findAllByType('action').some((node) => node.props.label === '選択した候補を状態画像に確定')).toBe(false);
   });
   it('同じ完了jobのpoll/refetchや候補順の更新ではユーザーが選び直した候補を上書きしない', () => {
     test.jobs = [{ ...completedPreview, result: { provider_result: true, candidates: [
@@ -147,7 +169,7 @@ describe('EntityStateEditor', () => {
     test.jobs = [{ ...completedPreview, result: { provider_result: true, candidates: [{ candidate_token: 'expired-replacement-token' }] } }];
     act(() => renderer.update(<EntityStateEditor entity={entity} parentDirty={false} parentBusy={false} availableCredits={10} initialCandidate={{ entityId: 'entity', stateId: 'state', name: '別の候補名', description: '上書きしない' }} />));
     expect(renderer.root.findByProps({ accessibilityLabel: 'この候補を選択 1' }).props.accessibilityState.checked).toBe(false);
-    expect(action(renderer, '選択した候補を状態画像に確定').props.disabled).toBe(true);
+    expect(renderer.root.findAllByType('action').some((node) => node.props.label === '選択した候補を状態画像に確定')).toBe(false);
     test.jobs = [{ ...completedPreview, result: { provider_result: true, candidates: [] } }];
     act(() => renderer.update(<EntityStateEditor entity={entity} parentDirty={false} parentBusy={false} availableCredits={10} initialCandidate={{ entityId: 'entity', stateId: 'state', name: '別の候補名', description: '上書きしない' }} />));
     expect(renderer.root.findAllByType('action').some((node) => node.props.label === '選択した候補を状態画像に確定')).toBe(false);
@@ -183,6 +205,7 @@ describe('EntityStateEditor', () => {
 
     test.organizationId = 'organization-2';
     test.jobs = [{ ...completedPreview, id: 'organization-job', result: { provider_result: true, candidates: [{ candidate_token: 'organization-candidate' }] } }];
+    test.api.createPreferredGenerationQuote.mockResolvedValue({ quote_id: 'quote', quote_token: 'opaque', operation: 'entity_state_preview', target_id: 'state', billing_scope: { kind: 'organization', organization_id: 'organization-2' }, image_model: 'gpt-image-2', quality: 'medium', render_style: 'color', amount_credits: 7, reference_count: 1, expires_at: '2099-01-01T00:00:00Z', blockers: [] });
     test.api.confirmEntityStateReference.mockResolvedValue(confirmationReceipt);
     await act(async () => { renderer.update(<EntityStateEditor entity={entity} parentDirty={false} parentBusy={false} availableCredits={10} initialCandidate={{ entityId: 'entity', stateId: 'state', name: '別の候補名', description: '上書きしない' }} />); });
     expect(renderer.root.findByProps({ accessibilityLabel: 'この候補を選択 1' }).props.accessibilityState.checked).toBe(true);
@@ -193,7 +216,7 @@ describe('EntityStateEditor', () => {
     test.session = { capabilities: { entity_state_reference_generation: true, generation_quotes: true } };
     const renderer = render();
     await act(async () => { action(renderer, 'キャラをプレビューする').props.onPress(); });
-    act(() => renderer.root.findAllByType('field').find((node) => node.props.label === '自由入力')!.props.onChangeText('未保存変更'));
+    act(() => renderer.root.findAllByType('field').find((node) => node.props.label === '状態の概要')!.props.onChangeText('未保存変更'));
     await act(async () => { renderer.root.findByType('quote-dialog').props.onAccept(); });
     expect(test.api.acceptGenerationQuote).not.toHaveBeenCalled();
     expect(test.api.generateEntityStateReference).not.toHaveBeenCalled();
@@ -214,7 +237,7 @@ describe('EntityStateEditor', () => {
   it('未保存入力があるとpreviewせずdirty guardへ登録する', () => {
     test.session = { capabilities: { entity_state_reference_generation: true, generation_quotes: true } };
     const renderer = render();
-    act(() => renderer.root.findAllByType('field').find((node) => node.props.label === '自由入力')!.props.onChangeText('変更'));
+    act(() => renderer.root.findAllByType('field').find((node) => node.props.label === '状態の概要')!.props.onChangeText('変更'));
     expect(action(renderer, 'キャラをプレビューする').props.disabled).toBe(true);
     expect(test.dirtyRegistration).toMatchObject({ dirty: true });
   });
@@ -312,7 +335,8 @@ describe('EntityStateEditor', () => {
     test.api.confirmEntityStateReference.mockReturnValue(mutation.promise);
     const renderer = render();
     act(() => renderer.root.findAllByType('button')[0]!.props.onPress());
-    await act(async () => { action(renderer, '選択した候補を状態画像に確定').props.onPress(); });
+    await act(async () => { await action(renderer, '選択した候補を状態画像に確定').props.onPress(); });
+    test.queryClient.invalidateQueries.mockClear();
     act(() => renderer.unmount());
     await act(async () => { mutation.resolve(confirmationReceipt); });
     expect(test.queryClient.setQueryData).not.toHaveBeenCalled();
@@ -324,7 +348,7 @@ describe('EntityStateEditor', () => {
     test.api.confirmEntityStateReference.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(confirmationReceipt);
     const renderer = render();
     act(() => renderer.root.findAllByType('button')[0]!.props.onPress());
-    await act(async () => { action(renderer, '選択した候補を状態画像に確定').props.onPress(); });
+    await act(async () => { await action(renderer, '選択した候補を状態画像に確定').props.onPress(); });
     test.api.getJob.mockResolvedValue({ ...completedPreview, result: { provider_result: true, candidates: [{ candidate_token: 'renewed-same-candidate-token' }] } });
     await act(async () => { await renderer.root.findAllByType('notice').find((node) => node.props.onAction)!.props.onAction(); });
     expect(test.api.confirmEntityStateReference).toHaveBeenCalledOnce();
@@ -333,14 +357,14 @@ describe('EntityStateEditor', () => {
     expect(test.api.confirmEntityStateReference).toHaveBeenCalledTimes(2);
     expect(test.api.confirmEntityStateReference).toHaveBeenLastCalledWith('entity', 'state', { candidate_token: 'renewed-same-candidate-token', expected_state_revision: state.updated_at }, null);
     expect(test.api.generateEntityStateReference).not.toHaveBeenCalled();
-    expect(test.api.createPreferredGenerationQuote).not.toHaveBeenCalled();
+    expect(test.api.createPreferredGenerationQuote).toHaveBeenCalledOnce();
     expect(JSON.stringify(renderer.toJSON())).toContain('状態画像を確定しました');
   });
   it.each(['job', 'candidate', 'revision'] as const)('照合用の%sが元の候補と一致しなければ再確定しない', async (changed) => {
     test.jobs = [completedPreview]; test.api.confirmEntityStateReference.mockRejectedValue(new Error('offline'));
     const renderer = render();
     act(() => renderer.root.findAllByType('button')[0]!.props.onPress());
-    await act(async () => { action(renderer, '選択した候補を状態画像に確定').props.onPress(); });
+    await act(async () => { await action(renderer, '選択した候補を状態画像に確定').props.onPress(); });
     test.api.getJob.mockResolvedValue({ ...completedPreview,
       ...(changed === 'job' ? { id: 'other-job' } : {}),
       ...(changed === 'candidate' ? { result: { provider_result: true, candidates: [] } } : {}),
@@ -376,7 +400,7 @@ describe('EntityStateEditor', () => {
     test.jobs = [completedPreview]; test.api.confirmEntityStateReference.mockRejectedValue(new Error('offline'));
     const renderer = render();
     act(() => renderer.root.findAllByType('button')[0]!.props.onPress());
-    await act(async () => { action(renderer, '選択した候補を状態画像に確定').props.onPress(); });
+    await act(async () => { await action(renderer, '選択した候補を状態画像に確定').props.onPress(); });
     const jobRead = deferred<typeof completedPreview>(); test.api.getJob.mockReturnValue(jobRead.promise);
     await act(async () => { action(renderer, '同じ候補の確定結果を照合').props.onPress(); });
     act(() => renderer.root.findAllByType('field')[0]!.props.onChangeText('編集中'));
@@ -389,7 +413,7 @@ describe('EntityStateEditor', () => {
     test.jobs = [completedPreview]; test.api.confirmEntityStateReference.mockResolvedValue({ ...confirmationReceipt, state_id: 'other-state' });
     const renderer = render();
     act(() => renderer.root.findAllByType('button')[0]!.props.onPress());
-    await act(async () => { action(renderer, '選択した候補を状態画像に確定').props.onPress(); });
+    await act(async () => { await action(renderer, '選択した候補を状態画像に確定').props.onPress(); });
     expect(test.queryClient.setQueryData).not.toHaveBeenCalled();
     expect(JSON.stringify(renderer.toJSON())).toContain('状態画像の確定結果を確認できません');
   });
@@ -398,7 +422,7 @@ describe('EntityStateEditor', () => {
     test.api.confirmEntityStateReference.mockReturnValue(mutation.promise);
     const renderer = render();
     act(() => renderer.root.findAllByType('button')[0]!.props.onPress());
-    await act(async () => { action(renderer, '選択した候補を状態画像に確定').props.onPress(); });
+    await act(async () => { await action(renderer, '選択した候補を状態画像に確定').props.onPress(); });
     const newer = { ...state, updated_at: '2026-01-03T00:00:00Z', reference_status: 'confirmed', reference_image: { ...confirmationReceipt.reference_image, ref_id: 'newer-image' } };
     test.states = [newer];
     await act(async () => { mutation.resolve(confirmationReceipt); });
@@ -412,7 +436,7 @@ describe('EntityStateEditor', () => {
     test.api.confirmEntityStateReference.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new ApiError('stale after fencing', 409, 'CONFLICT'));
     const renderer = render();
     act(() => renderer.root.findAllByType('button')[0]!.props.onPress());
-    await act(async () => { action(renderer, '選択した候補を状態画像に確定').props.onPress(); });
+    await act(async () => { await action(renderer, '選択した候補を状態画像に確定').props.onPress(); });
     await act(async () => { action(renderer, '同じ候補の確定結果を照合').props.onPress(); });
     expect(test.api.confirmEntityStateReference).toHaveBeenCalledTimes(2);
     test.states = [{ ...state, name: '新しい保存状態', description: '傷は治った', updated_at: '2026-01-03T00:00:00Z' }];
@@ -426,14 +450,14 @@ describe('EntityStateEditor', () => {
     await act(async () => { await action(renderer, '状態を保存').props.onPress(); });
     expect(action(renderer, 'キャラをプレビューする').props.disabled).toBe(false);
     expect(JSON.stringify(renderer.toJSON())).toContain('前の状態画像の確定結果は未確認のままです');
-    expect(test.api.createPreferredGenerationQuote).not.toHaveBeenCalled();
+    expect(test.api.createPreferredGenerationQuote).toHaveBeenCalledOnce();
     expect(test.api.generateEntityStateReference).not.toHaveBeenCalled();
   });
   it('一般的なCONFLICTと同じ状態の再読込だけでは確定済みや精算済みと扱わない', async () => {
     test.jobs = [completedPreview]; test.api.confirmEntityStateReference.mockRejectedValue(new ApiError('conflict', 409, 'CONFLICT'));
     const renderer = render();
     act(() => renderer.root.findAllByType('button')[0]!.props.onPress());
-    await act(async () => { action(renderer, '選択した候補を状態画像に確定').props.onPress(); });
+    await act(async () => { await action(renderer, '選択した候補を状態画像に確定').props.onPress(); });
     await act(async () => { await renderer.root.findAllByType('notice').find((node) => node.props.onAction)!.props.onAction(); });
     expect(JSON.stringify(renderer.toJSON())).toContain('状態画像の確定結果を確認できません');
     expect(action(renderer, '確定結果を未確認のまま編集に戻る')).toBeUndefined();
@@ -447,7 +471,7 @@ describe('EntityStateEditor', () => {
     test.api.confirmEntityStateReference.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(confirmationReceipt);
     const renderer = render();
     act(() => renderer.root.findAllByType('button')[0]!.props.onPress());
-    await act(async () => { action(renderer, '選択した候補を状態画像に確定').props.onPress(); });
+    await act(async () => { await action(renderer, '選択した候補を状態画像に確定').props.onPress(); });
     await act(async () => { renderer.root.findByType('picker').props.onSelect('state'); });
     expect(JSON.stringify(renderer.toJSON())).toContain('状態画像の確定結果を確認できません');
     expect(action(renderer, 'キャラをプレビューする').props.disabled).toBe(true);

@@ -85,13 +85,13 @@ describe('非表示alias・既存空欄と構造化値の実画面payload保全'
   expect(fields.character_identity.aliases).toEqual(['Ace, Jr.','Old name']);expect(fields.character_identity.visual_anchor).toBe('red scarf');expect(fields.proportions.head_to_body_ratio).toBe('7 heads');
   expect(fields.gender_expression??'').toBe('');expect(fields.age_range??'').toBe('');
  });
- it('自由入力保存は既存の1つのdirty guardを使いimportとconfirm入口を保持する',async()=>{
+ it('自由入力保存は既存の1つのdirty guardを使いimportを保持して確定ボタンを出さないする',async()=>{
   await render();expect(registration.dirty).toBe(false);
   const detail=root!.root.findAllByType('FormField').find(node=>node.props.label==='自由入力欄')!;
   await act(async()=>detail.props.onChangeText('new details'));await act(async()=>{await registration.save();});
   expect(updateEntity.mock.lastCall?.[1]).toMatchObject({free_description:'new details'});
   expect(root!.root.findAllByType('QuotedEntityImport')).toHaveLength(1);
   expect(root!.root.findAllByType('PrimaryButton').some(node=>node.props.label==='候補画像を保存')).toBe(false);
-  expect(root!.root.findAllByType('PrimaryButton').some(node=>node.props.label==='キャラ画像を確定')).toBe(true);
+  expect(root!.root.findAllByType('PrimaryButton').some(node=>node.props.label==='キャラ画像を確定')).toBe(false);
  });
 });

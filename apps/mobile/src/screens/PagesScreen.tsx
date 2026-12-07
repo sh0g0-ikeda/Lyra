@@ -9,11 +9,7 @@ import { PageErrorRecoveryNotice } from '@/components/PageErrorRecoveryNotice';
 import { GenerationBatchControls } from '@/components/GenerationBatchControls';
 import { ExportJobCard } from '@/components/ExportJobCard';
 import { ExcessPanelDeletionPlan } from '@/components/ExcessPanelDeletionPlan';
-import { EpisodeStartingStatesEditor } from '@/components/EpisodeStartingStatesEditor';
-import { ActionableErrorNotice } from '@/components/ActionableErrorNotice';
-import { useStartingStatesDraft } from '@/hooks/useStartingStatesDraft';
 import { canEditPageStatus } from '@/domain/pageEditing';
-import type { EpisodeStartingState } from '@/domain/episodeStartingStates';
 import { FormField } from '@/components/FormField';
 import { ImagePreviewModal } from '@/components/ImagePreviewModal';
 import { JobStatusCard } from '@/components/JobStatusCard';
@@ -31,9 +27,7 @@ import { useConfirmationPresentation } from '@/lib/confirmationPresentation';
 import { useMangaWorkflow } from '@/state/mangaWorkflow';
 import { PageCompletionActions, PageGenerationStartActions } from '@/components/PageCompletionActions';
 import { PageImageViewer } from '@/components/PageImageViewer';
-import { PageSceneAutofillAction } from '@/components/PageSceneAutofillAction';
 import { PageThumbnailPicker } from '@/components/PageThumbnailPicker';
-import { PageProvenanceFields } from '@/components/PageProvenanceFields';
 import { PanelDialoguePlacementNotice } from '@/components/PanelDialoguePlacementNotice';
 import { PanelDialogueEditor } from '@/components/PanelDialogueEditor';
 import { EntityStatePicker } from '@/components/EntityStatePicker';
@@ -103,7 +97,6 @@ import { usePanelInsertion } from '@/hooks/usePanelInsertion';
 import { panelInsertionMessage } from '@/lib/panelInsertionMessages';
 import { useResetOnScopeChange } from '@/hooks/useResetOnScopeChange';
 import { confirmAction, confirmDestructiveAction } from '@/lib/confirm';
-import { appendAiProviderDisclosure } from '@/lib/aiProviderDisclosure';
 import { config } from '@/lib/config';
 import { appendOrganizationQuery, downloadAuthenticatedFile } from '@/lib/download';
 import { fileTransferErrorMessage } from '@/lib/fileTransferError';
@@ -111,6 +104,7 @@ import {
   errorRecoveryActionLabel
 } from '@/lib/errorRecovery';
 import { t } from '@/lib/i18n';
+import { refreshMessage } from '@/lib/i18nRefreshMessages';
 import { editorMessage } from '@/lib/editorUiMessages';
 import type { ScreenTranslationKey } from '@/lib/i18nScreenMessages';
 import { ApiError, type PanelFrameUpdateInput } from '@/lib/api';
@@ -662,11 +656,9 @@ export function PagesScreen(): React.JSX.Element {
   const organizationId = selection.organizationId;
   const canEditWork = hasCapability('edit_work');
   const automaticReopen = session?.capabilities?.automatic_page_reopen_on_write === true;
-  const paidGenerationBlocked = selection.organizationId === null
-    ? session?.personal_credits?.paid_generation_blocked === true
-    : session?.organizations.find((organization) => organization.id === selection.organizationId)?.paid_generation_blocked === true;
-  const canGenerate = hasCapability('generate') && !paidGenerationBlocked;
-  const paidGenerationBlockedReason = paidGenerationBlocked ? t(language, 'shared.error.creditRecoveryRequired') : undefined;
+  // A balance shortage is resolved in the quote dialog, which can offer a
+  // purchase path. It must not prevent the user from opening that quote.
+  const canGenerate = hasCapability('generate');
   const canExport = hasCapability('export');
   const stateAutofillScope = JSON.stringify([sessionKey, organizationId, selection.workId, selection.episodeId]);
   const stateAutofillAvailable = session?.capabilities?.episode_state_autofill_v1 === true;
@@ -725,6 +717,7 @@ export function PagesScreen(): React.JSX.Element {
   const [localPageDesignJob, setLocalPageDesignJob] =
     useState<PageDesignJob | null>(null);
   const [pageDesignJobEnqueued, setPageDesignJobEnqueued] = useState(false);
+  const [batchContinuationRequest, setBatchContinuationRequest] = useState(0);
   const [pageStale, setPageStale] = useState(false);
   const [resultRenderStyle, setResultRenderStyle] = useState<'color' | 'monochrome'>('color');
   const [previewImagePageId, setPreviewImagePageId] = useState<string | null>(null);
@@ -757,18 +750,25 @@ export function PagesScreen(): React.JSX.Element {
   });
   const productionNotesPlanningEnabled = productionNotesEpisodeQuery.data?.episodes
     .find((episode) => episode.id === activeEpisodeId)?.production_notes_enabled === true;
-  const persistStartingStates = useCallback(async (episodeId: string, payload: { starting_entity_states: EpisodeStartingState[]; expected_updated_at: string }): Promise<void> => {
-    const updated = await api.updateEpisode(episodeId, payload, organizationId);
-    const key = episodesQueryKey(sessionKey, updated.chapter_id, organizationId);
-    queryClient.setQueryData<{ episodes: EpisodeRecord[] }>(key, (current) => current === undefined ? current : {
-      ...current, episodes: current.episodes.map((episode) => episode.id === updated.id ? updated : episode)
-    });
-    await queryClient.invalidateQueries({ queryKey: key });
-  }, [api, organizationId, queryClient, sessionKey]);
-  const startingStatesDraft = useStartingStatesDraft({ scope: stateAutofillScope, episode: startingEpisode,
-    canEdit: canEditWork, enabled: stateAutofillAvailable, onSave: persistStartingStates });
-  useDirtyEditorRegistration({ id: `page-starting-states:${stateAutofillScope}`, dirty: startingStatesDraft.dirty,
-    revision: JSON.stringify(startingStatesDraft.value), save: startingStatesDraft.save, discard: startingStatesDraft.discard });
+  const resetStartingStatesMutation = useMutation({
+    mutationFn: async (request: { episode: EpisodeRecord; scope: string }) => {
+      if (currentAutofillScope.current.scope !== request.scope) {
+        throw new Error(t(language, 'shared.error.workspacePermission'));
+      }
+      return api.updateEpisode(request.episode.id, {
+        expected_updated_at: request.episode.updated_at,
+        starting_entity_states: []
+      }, organizationId);
+    },
+    onSuccess: async (updated) => {
+      const key = episodesQueryKey(sessionKey, updated.chapter_id, organizationId);
+      queryClient.setQueryData<{ episodes: EpisodeRecord[] }>(key, (current) => current === undefined ? current : {
+        ...current,
+        episodes: current.episodes.map((episode) => episode.id === updated.id ? updated : episode)
+      });
+      await queryClient.invalidateQueries({ queryKey: key });
+    }
+  });
   const initialPageSelectionScope = JSON.stringify([sessionKey, organizationId, activeWorkId, activeEpisodeId]);
   const pageWorkflowScope = JSON.stringify([sessionKey, organizationId, activeWorkId, activeEpisodeId, selection.pageId]);
   const latestPageWorkflowScope = useRef(pageWorkflowScope);
@@ -1042,7 +1042,6 @@ export function PagesScreen(): React.JSX.Element {
     () => flattenUniqueRecords(entitiesQuery.data?.pages.map((page) => page.entities) ?? []).filter(entity => entity.work_id === activeWorkId),
     [activeWorkId, entitiesQuery.data?.pages],
   );
-  const scenes = scenesQuery.data?.scenes ?? [];
   const assignedEntityIds = assignments.map((assignment) => assignment.entity_id);
   const workEntityIds = entities.map((entity) => entity.id);
 
@@ -2148,9 +2147,9 @@ export function PagesScreen(): React.JSX.Element {
     if (panelInsertion.blocker !== null) return;
     confirmAction({
       language,
-      title: panelInsertionMessage(language, 'action'),
+      title: refreshMessage(language, 'panelAdd'),
       message: panelInsertionMessage(language, 'confirmation'),
-      confirmLabel: panelInsertionMessage(language, 'action'),
+      confirmLabel: refreshMessage(language, 'panelAdd'),
       onConfirm: () => { void panelInsertion.insertAfter(); }
     });
   };
@@ -2162,7 +2161,7 @@ export function PagesScreen(): React.JSX.Element {
     const available = stateAutofillAvailable;
     const isCurrent = (): boolean => currentAutofillScope.current.scope === scope && currentAutofillScope.current.canGenerate &&
       (!available || currentAutofillScope.current.available);
-    void startingStatesDraft.save().then(() => resolveDirtyEditors(language)).then((canContinue) => {
+    void resolveDirtyEditors(language).then((canContinue) => {
       if (!canContinue || !isCurrent()) return;
       confirmStoryStateAutofill({
         language,
@@ -2182,12 +2181,22 @@ export function PagesScreen(): React.JSX.Element {
             episodeId,
             options,
           };
-          pendingStoryAutofillAfterSkeleton.current = request;
-          pageSkeletonMutation.mutate({
-            ...request,
-            overwriteExisting: overwritePageSkeleton,
-            preserveGeneratedImages: overwritePageSkeleton
-          });
+          const start = (): void => {
+            if (!isCurrent()) return;
+            pendingStoryAutofillAfterSkeleton.current = request;
+            pageSkeletonMutation.mutate({
+              ...request,
+              overwriteExisting: overwritePageSkeleton,
+              preserveGeneratedImages: overwritePageSkeleton
+            });
+          };
+          if (startingEpisode === null || (startingEpisode.starting_entity_states?.length ?? 0) === 0) {
+            start();
+            return;
+          }
+          void resetStartingStatesMutation.mutateAsync({ episode: startingEpisode, scope })
+            .then(start)
+            .catch(() => undefined);
         }
       });
     }).catch(() => undefined);
@@ -2214,31 +2223,6 @@ export function PagesScreen(): React.JSX.Element {
     });
   };
 
-  const confirmAutofillPageFromScenes = (): void => {
-    void resolveDirtyEditors(language).then((canContinue) => {
-      if (
-        !canContinue ||
-        selectedPage === null ||
-        !['designing', 'editing'].includes(selectedPage.status) ||
-        sourceSceneIds.length === 0 ||
-        displayedJobId !== null
-      ) {
-        return;
-      }
-      confirmAction({
-        language,
-        title: t(language, 'component.pageSceneAutofill.apply'),
-        message: appendAiProviderDisclosure(
-          t(language, 'component.pageSceneAutofill.confirmation'),
-          language,
-          'text'
-        ),
-        confirmLabel: t(language, 'component.pageSceneAutofill.apply'),
-        destructive: true,
-        onConfirm: () => autofillPageFromScenesMutation.mutate()
-      });
-    });
-  };
 
   const requestPageQuote = (renderStyle: 'color' | 'monochrome'): void => {
     pageQuoteIntent.current += 1;
@@ -2248,11 +2232,11 @@ export function PagesScreen(): React.JSX.Element {
     void generationQuote.controller.open({ pageId: selectedPage.id, pageNumber: selectedPage.page_number, renderStyle });
   };
   const confirmGeneratePage = (): void => requestPageQuote('color');
-  const confirmGenerateMonochromePage = (): void => requestPageQuote('monochrome');
 
 
 
   const mutationErrors = collectOperationFailures([
+    operationFailure('saveEpisode', resetStartingStatesMutation.error),
     operationFailure('savePage', updatePageMutation.error, pageDirty ? 'page' : undefined),
     operationFailure('autofillScenes', autofillPageFromScenesMutation.error, pageDirty ? 'page' : undefined),
     operationFailure('applyLayout', applyTemplateMutation.error, panelDirty ? 'panel' : undefined),
@@ -2385,17 +2369,6 @@ export function PagesScreen(): React.JSX.Element {
   const selectedTemplateFrames =
     selectedTemplate?.frames.map((frame) => ({ vertices: frame.vertices })) ?? [];
   const selectedTemplateLabel = templateOptions.find((option) => option.value === templateId)?.label ?? templateId;
-  const sourceSceneLabels = sourceSceneIds.map((sceneId) => {
-    const sourceScene = scenes.find((scene) => scene.id === sceneId);
-    if (sourceScene === undefined) {
-      return t(language, "generated.screens.PagesScreen.deleted.source.scene.2ecddecb");
-    }
-    const prefix = `${t(language, "generated.screens.PagesScreen.scene.dd61f732")} ${sourceScene.order}`;
-    const location = sourceScene.location?.trim() ?? '';
-    return location.length === 0 ? prefix : `${prefix}: ${location}`;
-  });
-  const selectedPageIsEditableDraft =
-    selectedPage !== null && canEditPageStatus(selectedPage.status, automaticReopen);
   const selectedTemplatePanelCount = selectedTemplate?.panel_count ?? 0;
   const excessPanels = selectExcessPanels(
     panelsQuery.data?.panels ?? [],
@@ -2450,7 +2423,7 @@ export function PagesScreen(): React.JSX.Element {
   const serverGenerationBlocked =
     pageGenerationReadinessQuery.isLoading ||
     (!legacyPageGenerationReadinessUnavailable &&
-      (readiness === null || !readiness.ready));
+      (readiness === null || (!readiness.ready && readiness.blockers.some((blocker) => blocker.code !== 'INSUFFICIENT_CREDITS'))));
   const refreshPages = (): void => {
     void invalidatePages();
     void invalidatePanels();
@@ -2500,28 +2473,17 @@ export function PagesScreen(): React.JSX.Element {
       ) : null}
       {activeEpisodeId === null ? <Notice message={t(language, 'selectEpisodeFirst')} tone="warning" /> : null}
       {safeRedesignBlockReason === undefined ? null : <Notice message={safeRedesignBlockReason} tone="warning" />}
-      {startingEpisode !== null && (stateAutofillAvailable || (startingEpisode.starting_entity_states?.length ?? 0) > 0) ? (
-        <EpisodeStartingStatesEditor language={language} entities={entities}
-          value={startingStatesDraft.value} onChange={startingStatesDraft.setValue}
-          disabled={!canEditWork || !stateAutofillAvailable || startingStatesDraft.saving || pageDesignOperationActive}
-          hasMoreEntities={entitiesQuery.hasNextPage} loadingEntities={entitiesQuery.isFetchingNextPage}
-          onLoadMoreEntities={() => { void entitiesQuery.fetchNextPage(); }}>
-          {startingStatesDraft.error === null ? null : <ActionableErrorNotice error={startingStatesDraft.error}
-            context={{ operation: 'saveEpisode', retainedDraft: 'episode' }} language={language}
-            actions={{ retry: () => { void queryClient.invalidateQueries({ queryKey: episodesQueryKey(sessionKey, startingEpisode.chapter_id, organizationId) }); } }} />}
-          <View style={styles.buttonRow}>
-            <PrimaryButton label={t(language, 'save')} disabled={!canEditWork || !stateAutofillAvailable || !startingStatesDraft.dirty || pageDesignOperationActive}
-              loading={startingStatesDraft.saving} onPress={() => { void startingStatesDraft.save().catch(() => undefined); }} variant="secondary" />
-            {startingStatesDraft.dirty ? <PrimaryButton label={t(language, "generated.components.StoryHierarchySheet.cancel.3672b0b9")} disabled={startingStatesDraft.saving}
-              onPress={startingStatesDraft.discard} variant="ghost" /> : null}
-          </View>
-        </EpisodeStartingStatesEditor>
-      ) : null}
+      <Section collapsible defaultCollapsed persistKey="pages:style" title={refreshMessage(language, 'artStyle')}>
+        <FormField editable={canEdit} label={t(language, 'styleReferenceTitle')} maxLength={200} onChangeText={setStyleReferenceTitle} value={styleReferenceTitle} />
+        <FormField editable={canEdit} label={t(language, 'styleReferenceNotes')} maxLength={2000} multiline onChangeText={setStyleReferenceNotes} value={styleReferenceNotes} />
+        <PrimaryButton disabled={!canEdit || selectedPage === null} disabledReason={!canEdit ? t(language, "generated.screens.PagesScreen.editing.permission.is.required.6d3b86ee") : selectedPage === null ? t(language, "generated.screens.PagesScreen.select.a.page.first.50276876") : undefined} label={t(language, 'save')} loading={updatePageMutation.isPending} onPress={() => updatePageMutation.mutate()} variant="secondary" />
+      </Section>
       <PageStoryAutofillAction
         blockReason={safeRedesignBlockReason}
         canGenerate={canGenerate}
         hasActiveJob={pageDesignOperationActive}
         jobEnqueued={pageDesignJobEnqueued}
+        label={refreshMessage(language, 'autofillManga')}
         language={language}
         loading={pageSkeletonMutation.isPending || pageStoryAutofillMutation.isPending}
         onPress={confirmPageStoryAutofill}
@@ -2557,6 +2519,7 @@ export function PagesScreen(): React.JSX.Element {
           onCompleted={async () => {
             const completionScope = initialPageSelectionScope;
             const completedSkeleton = localPageDesignJob?.id === displayedPageDesignJobId && localPageDesignJob.kind === 'skeleton';
+            const completedAutofill = localPageDesignJob?.id === displayedPageDesignJobId && localPageDesignJob.kind === 'autofill';
             setPageDesignJobEnqueued(false);
             await invalidatePageDesignResources();
             if (currentInitialSelectionScopeRef.current !== completionScope) return;
@@ -2567,6 +2530,7 @@ export function PagesScreen(): React.JSX.Element {
               return;
             }
             if (completedSkeleton) continueStoryAutofillAfterSkeleton();
+            if (completedAutofill) setBatchContinuationRequest((current) => current + 1);
           }}
           onFailed={async () => { pendingStoryAutofillAfterSkeleton.current = null; setPageDesignJobEnqueued(false); await invalidatePageDesignResources(); }}
           onCanceled={async () => { pendingStoryAutofillAfterSkeleton.current = null; setPageDesignJobEnqueued(false); await invalidatePageDesignResources(); }}
@@ -2586,45 +2550,6 @@ export function PagesScreen(): React.JSX.Element {
           onLogin={() => { void resolveDirtyEditors(language).then((canLeave) => { if (canLeave) void logout(); }); }}
           onReloadStale={() => { void reloadAfterPageStale(); }} onRetry={() => { failure.retry(); }} />
       ))}
-      <>
-      <Section collapsible defaultCollapsed persistKey="pages:style" title={editorMessage(language, 'artStyle')}>
-        <FormField editable={canEdit} label={t(language, 'styleReferenceTitle')} maxLength={200} onChangeText={setStyleReferenceTitle} value={styleReferenceTitle} />
-        <FormField editable={canEdit} label={t(language, 'styleReferenceNotes')} maxLength={2000} multiline onChangeText={setStyleReferenceNotes} value={styleReferenceNotes} />
-        <PrimaryButton disabled={!canEdit || selectedPage === null} disabledReason={!canEdit ? t(language, "generated.screens.PagesScreen.editing.permission.is.required.6d3b86ee") : selectedPage === null ? t(language, "generated.screens.PagesScreen.select.a.page.first.50276876") : undefined} label={t(language, 'save')} loading={updatePageMutation.isPending} onPress={() => updatePageMutation.mutate()} variant="secondary" />
-      </Section>
-
-      <Section collapsible defaultCollapsed persistKey="pages:story-sources" title={editorMessage(language, 'storyFlow')}>
-        <PageProvenanceFields
-          continuityNote={continuityNote}
-          editable={canEdit}
-          language={language}
-          onContinuityNoteChange={setContinuityNote}
-          onPagePurposeChange={setPagePurpose}
-          pagePurpose={pagePurpose}
-          scenes={scenes}
-          sourceSceneIds={sourceSceneIds}
-        />
-        <PrimaryButton disabled={!canEdit || selectedPage === null} disabledReason={!canEdit ? t(language, "generated.screens.PagesScreen.editing.permission.is.required.6d3b86ee") : selectedPage === null ? t(language, "generated.screens.PagesScreen.select.a.page.first.50276876") : undefined} label={t(language, 'save')} loading={updatePageMutation.isPending} onPress={() => updatePageMutation.mutate()} variant="secondary" />
-      </Section>
-
-      <Section
-        collapsible
-        defaultCollapsed
-        persistKey="pages:scene-autofill"
-        title={editorMessage(language, 'applyScene')}
-      >
-        <PageSceneAutofillAction
-          canEdit={canEdit}
-          hasActiveJob={displayedJobId !== null}
-          isEditableDraft={selectedPageIsEditableDraft}
-          language={language}
-          loading={autofillPageFromScenesMutation.isPending}
-          onPress={confirmAutofillPageFromScenes}
-          pageNumber={selectedPage?.page_number ?? null}
-          sourceSceneLabels={sourceSceneLabels}
-        />
-      </Section>
-
       {pageLayoutEditingUiEnabled ? (
         <>
       <Section
@@ -2830,7 +2755,7 @@ export function PagesScreen(): React.JSX.Element {
         <PrimaryButton
           disabled={panelInsertion.blocker !== null}
           disabledReason={panelInsertion.blocker === null ? undefined : panelInsertionMessage(language, panelInsertion.blocker)}
-          label={panelInsertionMessage(language, 'action')}
+          label={refreshMessage(language, 'panelAdd')}
           loading={panelInsertion.operationActive}
           onPress={confirmInsertPanelAfter}
           variant="secondary"
@@ -2983,11 +2908,10 @@ export function PagesScreen(): React.JSX.Element {
             tone="warning"
           />
         ) : null}
-        <View style={styles.buttonRow}>
+        <View style={styles.panelSaveRow}>
           <PrimaryButton testID="panel-save" disabled={!canEdit || panelInsertion.operationActive || selectedPanel === null || panelPayloadInvalid} disabledReason={!canEdit ? t(language, "generated.screens.PagesScreen.editing.permission.is.required.6d3b86ee") : selectedPanel === null ? t(language, "generated.screens.PagesScreen.select.a.panel.first.4b816ba0") : panelPayloadInvalid ? t(language, "generated.screens.PagesScreen.check.panel.content.a0d29c4a") : undefined} label={t(language, 'save')} loading={updatePanelMutation.isPending} onPress={() => updatePanelMutation.mutate()} variant="secondary" />
         </View>
       </Section>
-      </>
       <PageCompletionActions
         exportSection={config.episodeExportEnabled ? (
       <Section
@@ -3099,7 +3023,7 @@ export function PagesScreen(): React.JSX.Element {
 
         generationSection={(
       <Section
-        title={t(language, 'generate')}
+        title={refreshMessage(language, 'generatePages')}
         tone="highlight"
       >
         <PageGenerationStartActions
@@ -3119,7 +3043,7 @@ export function PagesScreen(): React.JSX.Element {
           )}
           disabledReason={
             !generationQuotesAvailable ? pageWorkflowMessage(language, 'quoteUnavailable') :
-            paidGenerationBlockedReason ?? (!canGenerate
+            (!canGenerate
               ? t(language, "generated.screens.PagesScreen.generation.permission.is.required.1bc5b7af")
               : selectedPage === null
                 ? t(language, "generated.screens.PagesScreen.select.a.page.first.50276876")
@@ -3140,10 +3064,8 @@ export function PagesScreen(): React.JSX.Element {
                               : undefined)
           }
           generateLoading={generatePageMutation.isPending}
-          generateMonochromeLoading={generateMonochromePageMutation.isPending}
           language={language}
           onGenerate={confirmGeneratePage}
-          onGenerateMonochrome={confirmGenerateMonochromePage}
         />
         {/* Batch controls intentionally keep their own quote and capability gates: eligible missing pages need not match the selected page's readiness. */}
         <GenerationBatchControls
@@ -3153,6 +3075,7 @@ export function PagesScreen(): React.JSX.Element {
           episodeId={activeEpisodeId}
           kind="pages"
           language={language}
+          continuationPrompt={refreshMessage(language, 'mangaAutofillImages')}
           onCompleted={async () => {
             await Promise.all([
               queryClient.invalidateQueries({ queryKey: ['pages', sessionKey] }),
@@ -3162,9 +3085,9 @@ export function PagesScreen(): React.JSX.Element {
           organizationId={organizationId}
           renderStyles={['color', 'monochrome']}
           sessionKey={sessionKey}
+          triggerRequest={batchContinuationRequest}
           workId={activeWorkId}
         />
-        <Text style={styles.caption}>{t(language, 'component.jobStatusCard.imageDurationEstimate')}</Text>
         {nextPageLookup?.scope === pageWorkflowScope && nextPageLookup.loading ? <Notice message={pageWorkflowMessage(language, 'morePages')} tone="info" /> : null}
         {nextPageLookup?.scope === pageWorkflowScope && nextPageLookup.error ? <Notice message={pageWorkflowMessage(language, 'quoteError')} tone="warning" /> : null}
         <View style={styles.pageImageFrame}>
@@ -3292,12 +3215,17 @@ export function PagesScreen(): React.JSX.Element {
         }}
         onClose={closeGenerationQuote} onReconcile={() => { void generationQuote.controller.reconcile(); }}
         onRequote={() => { if (generationQuote.state.target !== null) void generationQuote.controller.open(generationQuote.state.target); }}
+        onSelectRenderStyle={(renderStyle) => {
+          const target = generationQuote.state.target;
+          if (target === null) return;
+          setResultRenderStyle(renderStyle);
+          void generationQuote.controller.open({ ...target, renderStyle });
+        }}
       />
       <PageGenerationResultModal
         visible={completion.visible && selectedImageAllowed} language={language} pageNumber={completion.result?.pageNumber ?? selectedPage?.page_number ?? 1} sources={completion.result?.imageSources ?? selectedPageImageSources}
         canRegenerate={canGenerate && generationQuotesAvailable && !pageRequiresReopen && !pageGenerationPending && !serverGenerationBlocked}
         hasNextPage={nextLoadedPage !== null || pagesQuery.hasNextPage} canGenerate={canGenerate && generationQuotesAvailable && !pageGenerationPending}
-        renderStyle={resultRenderStyle} onRenderStyleChange={setResultRenderStyle}
         onClose={completion.close} onRegenerate={() => requestPageQuote(resultRenderStyle)}
         onNextPage={() => { void requestNextPageQuote().catch(() => undefined); }}
         onReviewPages={() => { completion.close(); screenScrollRef.current?.scrollTo({ y: 0, animated: true }); }}
@@ -3325,6 +3253,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: spacing.sm
+  },
+  panelSaveRow: {
+    alignItems: 'flex-end',
+    flexDirection: 'row',
+    justifyContent: 'flex-end'
   },
   caption: {
     ...textStyles.caption,

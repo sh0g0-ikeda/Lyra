@@ -201,9 +201,11 @@ class FakeEntityReferenceService implements EntityReferenceServicePort {
   public lastImportRequest: Record<string, unknown> | null = null;
   public lastConfirmRequest: ConfirmEntityReferencesRequest | null = null;
   public lastGenerateReferenceRequest: { userId: string; entityId: string; sourceS3Key?: string | null } | null = null;
+  public lastDeleteRequest: { refId: string; latestConfirmedOnly?: boolean } | null = null;
+  public referenceSet = buildReferenceSet();
 
   public async getReferenceSet(): Promise<EntityReferenceSet> {
-    return buildReferenceSet();
+    return this.referenceSet;
   }
 
   public async importImage(
@@ -278,8 +280,11 @@ class FakeEntityReferenceService implements EntityReferenceServicePort {
   public async deleteReference(
     _userId: string,
     _entityId: string,
-    _refId: string,
+    refId: string,
+    _organizationId?: string | null,
+    options?: { latestConfirmedOnly?: boolean },
   ): Promise<EntityReferenceSet> {
+    this.lastDeleteRequest = { refId, latestConfirmedOnly: options?.latestConfirmedOnly };
     return buildReferenceSet({ images: [], primaryRefId: null, status: 'empty' });
   }
 }
@@ -1007,7 +1012,8 @@ describe('entity routes', () => {
   });
 
   it('delete reference は更新後の reference_set を返す', async () => {
-    const app = createTestApp();
+    const referenceService = new FakeEntityReferenceService();
+    const app = createTestApp(referenceService);
     const token = await createToken();
 
     const response = await app.request(`/api/entities/${entityId}/reference/ref-1`, {
@@ -1023,6 +1029,94 @@ describe('entity routes', () => {
       primary_ref_id: null,
       status: 'empty',
     });
+    expect(referenceService.lastDeleteRequest).toEqual({ refId: 'ref-1', latestConfirmedOnly: false });
+  });
+
+  it.each([
+    { query: '', expectedStatus: 'empty', expectedImages: 0 },
+    { query: '?latest_confirmed_only=false', expectedStatus: 'empty', expectedImages: 0 },
+    { query: '?latest_confirmed_only=true', expectedStatus: 'partial', expectedImages: 1 },
+  ])('reference-set GET $query はprimaryなし履歴の互換projectionを返す', async ({ query, expectedStatus, expectedImages }) => {
+    const referenceService = new FakeEntityReferenceService();
+    referenceService.referenceSet = buildReferenceSet({ primaryRefId: null, status: 'partial' });
+    const app = createTestApp(referenceService);
+    const token = await createToken();
+
+    const response = await app.request(`/api/entities/${entityId}/reference-set${query}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const payload = await response.json() as { status: string; primary_ref_id: string | null; reference_images: unknown[] };
+
+    expect(response.status).toBe(200);
+    expect(payload).toMatchObject({ status: expectedStatus, primary_ref_id: null });
+    expect(payload.reference_images).toHaveLength(expectedImages);
+    expect(referenceService.referenceSet.images).toHaveLength(1);
+  });
+
+  it.each([
+    { overrides: { primaryRefId: 'ref-1' }, expectedStatus: 'partial', expectedImages: 1 },
+    { overrides: { primaryRefId: null, status: 'empty' as const, images: [] }, expectedStatus: 'empty', expectedImages: 0 },
+  ])('legacy reference-set GETもprimaryあり・実emptyはそのまま返す', async ({ overrides, expectedStatus, expectedImages }) => {
+    const referenceService = new FakeEntityReferenceService();
+    referenceService.referenceSet = buildReferenceSet(overrides);
+    const app = createTestApp(referenceService);
+    const token = await createToken();
+
+    const response = await app.request(`/api/entities/${entityId}/reference-set`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const payload = await response.json() as { status: string; reference_images: unknown[] };
+
+    expect(response.status).toBe(200);
+    expect(payload.status).toBe(expectedStatus);
+    expect(payload.reference_images).toHaveLength(expectedImages);
+  });
+
+  it.each([
+    '?latest_confirmed_only=1',
+    '?latest_confirmed_only=true&latest_confirmed_only=false',
+  ])('reference-set GET は不正または重複したlatest-only指定 %s を拒否する', async (query) => {
+    const app = createTestApp();
+    const token = await createToken();
+
+    const response = await app.request(`/api/entities/${entityId}/reference-set${query}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+
+    expect(response.status).toBe(422);
+  });
+
+  it.each([
+    { query: '?latest_confirmed_only=false', expected: false },
+    { query: '?latest_confirmed_only=true', expected: true },
+  ])('delete reference は$queryを検証してServiceへ伝播する', async ({ query, expected }) => {
+    const referenceService = new FakeEntityReferenceService();
+    const app = createTestApp(referenceService);
+    const token = await createToken();
+
+    const response = await app.request(`/api/entities/${entityId}/reference/ref-1${query}`, {
+      method: 'DELETE', headers: { Authorization: `Bearer ${token}` },
+    });
+
+    expect(response.status).toBe(200);
+    expect(referenceService.lastDeleteRequest).toEqual({ refId: 'ref-1', latestConfirmedOnly: expected });
+  });
+
+  it.each([
+    '?latest_confirmed_only=1',
+    '?latest_confirmed_only=yes',
+    '?latest_confirmed_only=true&latest_confirmed_only=true',
+  ])('delete reference は不正または重複したlatest-only指定 %s を拒否する', async (query) => {
+    const referenceService = new FakeEntityReferenceService();
+    const app = createTestApp(referenceService);
+    const token = await createToken();
+
+    const response = await app.request(`/api/entities/${entityId}/reference/ref-1${query}`, {
+      method: 'DELETE', headers: { Authorization: `Bearer ${token}` },
+    });
+
+    expect(response.status).toBe(422);
+    expect(referenceService.lastDeleteRequest).toBeNull();
   });
 
   it('Authorization ヘッダーがない場合は 401 になる', async () => {

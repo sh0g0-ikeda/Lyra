@@ -7,6 +7,7 @@ import { AiContentReportButton } from '@/components/AiContentReportButton';
 import { ResilientImage } from '@/components/ResilientImage';
 import { imageSourceListIdentity, type RemoteImageSource } from '@/domain/imageSourceCandidates';
 import { downloadExternalFile } from '@/lib/download';
+import { fileTransferErrorMessage } from '@/lib/fileTransferError';
 import { t } from '@/lib/i18n';
 
 interface ImagePreviewModalProps {
@@ -204,15 +205,22 @@ export function ImagePreviewModal({ contentId, uri = null, headers, language, on
         mimeType: extension === 'jpg' ? 'image/jpeg' : 'image/png',
         url: activeSource.uri
       });
-    } catch {
-      setErrorMessage(t(language, "generated.components.ImagePreviewModal.failed.to.share.or.save.the.image.752f4863"));
+    } catch (error) {
+      setErrorMessage(fileTransferErrorMessage(error, language));
     } finally {
       setSharing(false);
     }
   };
 
   return (
-    <Modal animationType="fade" transparent visible={visible} onRequestClose={onClose}>
+    <Modal
+      animationType="fade"
+      navigationBarTranslucent
+      statusBarTranslucent
+      transparent
+      visible={visible}
+      onRequestClose={onClose}
+    >
       <SafeAreaView edges={['top', 'bottom']} style={styles.safeArea}>
         <View style={styles.backdrop}>
           <Pressable
@@ -321,6 +329,7 @@ const styles = StyleSheet.create({
     color: '#FFD56A'
   },
   footer: {
+    paddingBottom: spacing.sm,
     gap: spacing.sm
   },
   hint: {
@@ -338,6 +347,7 @@ const styles = StyleSheet.create({
   },
   previewShell: {
     maxWidth: 520,
+    paddingBottom: spacing.sm,
     gap: spacing.md,
     width: '100%'
   },

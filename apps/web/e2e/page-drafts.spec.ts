@@ -190,17 +190,15 @@ test('同じpageのremote refetchでも未保存のArt style referenceを保持�
   await expect(style).toHaveValue('Local ink direction');
 });
 
-test('同じsceneのremote refetchでも未保存のLocationを保持する', async ({ page }) => {
+test('非表示sceneの読み込みは編集UIを出さず書き込みもしない', async ({ page }) => {
   const state = createState();
   await openPages(page, state);
-  await page.getByRole('navigation', { name: 'Manga creation steps' }).getByRole('button', { name: '1. Story', exact: true }).click();
-  const location = page.getByRole('textbox', { name: 'Location', exact: true });
-  await location.fill('Local rooftop');
   state.scenes[0] = { ...state.scenes[0], location: 'Remote harbor', updated_at: '2026-10-05T00:00:01.000Z' };
 
   await refetchAfterStale(page, `/api/episodes/${episode.id}/scenes`);
 
-  await expect(location).toHaveValue('Local rooftop');
+  await expect(page.getByRole('textbox', { name: 'Location', exact: true })).toHaveCount(0);
+  expect(state.writes).toBe(0);
 });
 
 test('同じpanelのremote refetchでも未保存のSituationを保持する', async ({ page }) => {
@@ -329,16 +327,15 @@ test('ページ系の未保存入力はブラウザ再読込Cancelでも保持�
   await expect(style).toHaveValue('Keep page on reload');expect(state.writes).toBe(0);
 });
 
-test('未保存frame編集がある場合はカラーと白黒生成を無効化し書込しない',async({page})=>{
+test('未保存frame編集がある場合は単ページ見積入口を無効化し書込しない',async({page})=>{
   const state=createState();state.panels['page-1']=state.panels['page-1'].slice(0,1);
   await openPages(page,state);
-  const color=page.getByRole('button',{name:'Generate in color',exact:true});
-  const monochrome=page.getByRole('button',{name:'Generate monochrome page',exact:true});
-  await expect(color).toBeEnabled();await expect(monochrome).toBeEnabled();
+  const quoteEntry=page.getByRole('button',{name:/Generate this page only/}).first();
+  await expect(quoteEntry).toBeEnabled();
   await expect.poll(()=>state.warmupCalls).toBe(1);
   await page.getByText('Advanced frame geometry',{exact:true}).click();
   await page.getByRole('spinbutton',{name:'X',exact:true}).first().fill('0.25');
-  await expect(color).toBeDisabled();await expect(monochrome).toBeDisabled();
+  await expect(quoteEntry).toBeDisabled();
   expect(state.writes).toBe(0);
   expect(state.warmupCalls).toBe(1);
 });
@@ -373,10 +370,9 @@ test('frame保存待機中のremote更新後は遅い保存応答で入力と基
 });
 
 
-for (const kind of ['scene', 'panel'] as const) {
-  test('初回' + kind + '一覧の遅い応答は未選択の新規入力を消さず再読込Cancelで保持する', async ({page}) => {
+test('初回panel一覧の遅い応答は未選択の新規入力を消さず再読込Cancelで保持する', async ({page}) => {
     const state=createState();
-    const pathname=kind==='scene'?'/api/episodes/'+episode.id+'/scenes':'/api/pages/page-1/panels';
+    const pathname='/api/pages/page-1/panels';
     let release: (()=>void) | undefined;
     const pending=new Promise<void>(resolve=>{release=resolve;});
     await seed(page);
@@ -387,14 +383,13 @@ for (const kind of ['scene', 'panel'] as const) {
     const initialRequest=page.waitForRequest(request=>request.method()==='GET' && new URL(request.url()).pathname===pathname);
     const initialResponse=page.waitForResponse(response=>response.request().method()==='GET' && new URL(response.url()).pathname===pathname);
     await page.goto('/');
-    if(kind==='panel') await page.getByRole('navigation',{name:'Manga creation steps'}).getByRole('button',{name:'3. Pages',exact:true}).click();
+    await page.getByRole('navigation',{name:'Manga creation steps'}).getByRole('button',{name:'3. Pages',exact:true}).click();
     await initialRequest;
-    const draft=page.getByRole('textbox',{name:kind==='scene'?'Location':'Situation',exact:true});
-    await draft.fill('Keep new '+kind+' input');
+    const draft=page.getByRole('textbox',{name:'Situation',exact:true});
+    await draft.fill('Keep new panel input');
     release?.();await(await initialResponse).finished();
-    await expect(draft).toHaveValue('Keep new '+kind+' input');
+    await expect(draft).toHaveValue('Keep new panel input');
     const warning=page.waitForEvent('dialog'),reload=page.evaluate(()=>window.location.reload());
     const dialog=await warning;expect(dialog.type()).toBe('beforeunload');await dialog.dismiss();await reload;
-    await expect(draft).toHaveValue('Keep new '+kind+' input');expect(state.writes).toBe(0);
-  });
-}
+    await expect(draft).toHaveValue('Keep new panel input');expect(state.writes).toBe(0);
+});

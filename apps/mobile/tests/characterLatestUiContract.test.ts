@@ -7,12 +7,15 @@ const readSource = (relativePath: string): string =>
   readFileSync(resolve(process.cwd(), relativePath), 'utf8').replace(/\r\n/gu, '\n');
 
 describe('MOB-ENTITY-002 latest character UI contract', () => {
-  it('新しいキャラクターを独立ボタンではなく選択肢として表示する', () => {
+  it('新しいキャラクターを独立ボタンで作成しpickerのdraft表示はハイフンにする', () => {
     const source = readSource('src/screens/CharactersScreen.tsx');
     const renderSource = source.slice(source.indexOf('  return (\n    <Screen'));
 
     expect(source).toContain("const NEW_ENTITY_PICKER_ID = 'new-entity'");
+    expect(renderSource).toContain("refreshMessage(language, 'createCharacter')");
+    expect(renderSource).toContain('onPress={beginNewEntityDraft}');
     expect(renderSource).toContain('id: NEW_ENTITY_PICKER_ID');
+    expect(renderSource).toContain("label: '-'");
     expect(renderSource).toContain('onSelect={selectEntityPickerOption}');
     expect(renderSource).not.toContain(
       'label={t(language, "generated.screens.CharactersScreen.new.character.899f7080")}'
@@ -34,6 +37,15 @@ describe('MOB-ENTITY-002 latest character UI contract', () => {
 
     expect(positions.every((position) => position >= 0)).toBe(true);
     expect(positions).toEqual([...positions].sort((left, right) => left - right));
+  });
+
+  it('脚本抽出と画像importは独立した要求文言で表示する', () => {
+    const screen = readSource('src/screens/CharactersScreen.tsx');
+    const importer = readSource('src/components/QuotedEntityImport.tsx');
+
+    expect(screen).toContain('character-autofill-save-all');
+    expect(screen).toContain("continuationPrompt={refreshMessage(language, 'extractImagesQuestion')}");
+    expect(importer).toContain("refreshMessage(language, 'uploadCharacter')");
   });
 
   it('keeps AI-only and deprecated detail fields out of rendered UI', () => {

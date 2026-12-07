@@ -415,6 +415,28 @@ Generation and regeneration both create a new result from the current saved inpu
 A previous generated page image is not an implicit image reference. Confirmed entity
 reference images are explicit subject-consistency inputs.
 
+Reference deletion preserves the released-client contract by default: a DELETE
+without `latest_confirmed_only`, or with `latest_confirmed_only=false`, promotes
+the first remaining gallery image when the active primary is deleted. New clients
+send `latest_confirmed_only=true`; only that opt-in clears the active primary,
+returns the character to draft, and keeps historical gallery images solely for
+explicit provenance until a new confirmation selects the next primary. Clients
+using the opt-in must not fall back to gallery order when a primary is missing.
+The query accepts exactly one `true` or `false`; other or duplicate values fail
+validation. Deploy the backend before opt-in clients. An opt-in request sent to an
+older backend is accepted but ignored and therefore retains the legacy fallback.
+The same query negotiates reference-set reads. A GET without the query, or with
+`latest_confirmed_only=false`, projects a stored `primary_ref_id=null` plus non-empty
+history as the released empty presentation (`primary_ref_id=null`, `status=empty`,
+`reference_images=[]`) without mutating the database. A GET with
+`latest_confirmed_only=true` receives the full `partial` set and historical gallery.
+Primary-present and truly empty sets are identical for both clients. This keeps old
+thumbnail and state UI aligned with server-side generation while preserving gallery
+and named-state provenance for new clients. A previously cached old-client response
+may remain visible only until its normal refetch. New clients apply the opt-in to
+both DELETE and GET. The response schema, existing authorization and state-reference
+retention checks remain unchanged; no migration or versioned endpoint is required.
+
 Page image prompts preserve the registered character, nonhuman, or object type.
 Objects use reference silhouettes, proportions, component counts and connections;
 human anatomy or expression instructions must not be applied to them. Holder,

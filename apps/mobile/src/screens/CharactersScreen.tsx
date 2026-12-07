@@ -11,6 +11,7 @@ import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import { useNavigation } from '@react-navigation/native';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
+import { mayAutoConfirmEntityCandidate } from '@/domain/entityReferencePolicy';
 import { ActionableErrorNotice } from '@/components/ActionableErrorNotice';
 import { GenerationBatchControls } from '@/components/GenerationBatchControls';
 import { CharacterChoiceField as ChoiceField } from '@/components/CharacterChoiceField';
@@ -38,9 +39,6 @@ import {
   ageOptions,
   artStyleOptions,
   bodyOptions,
-  clothingColorOptions,
-  clothingImpressionOptions,
-  clothingOptions,
   eyebrowShapeOptions,
   eyeAngleOptions,
   eyeColorOptions,
@@ -61,7 +59,6 @@ import {
   hairStyleOptions,
   heightOptions,
   humanAppearanceChoices,
-  mouthDefaultOptions,
   mouthShapeOptions,
   noseShapeOptions,
   pupilStyleOptions,
@@ -114,6 +111,7 @@ import {
   scenesQueryKey,
 } from '@/lib/queryKeys';
 import { t } from '@/lib/i18n';
+import { refreshMessage } from '@/lib/i18nRefreshMessages';
 import type { ScreenTranslationKey } from '@/lib/i18nScreenMessages';
 import { appendOrganizationQuery, downloadAuthenticatedFile } from '@/lib/download';
 import { ApiError, type CharacterSuggestion } from '@/lib/api';
@@ -1045,6 +1043,8 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
   const [localJob, setLocalJob] = useState<{
     id: string;
     resourceId: string;
+    scopeKey: string;
+    revision: string;
   } | null>(null);
   const [previewImageSources, setPreviewImageSources] = useState<readonly RemoteImageSource[]>([]);
   const [selectedEntityStateId, setSelectedEntityStateId] = useState<string | null>(null);
@@ -1058,6 +1058,7 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
   const [characterSuggestions, setCharacterSuggestions] = useState<readonly CharacterSuggestion[]>([]);
   const [selectedCharacterSuggestion, setSelectedCharacterSuggestion] = useState<CharacterSuggestion | null>(null);
   const [characterAutofillResult, setCharacterAutofillResult] = useState<CharacterAutofillResult | null>(null);
+  const [characterGenerationTrigger, setCharacterGenerationTrigger] = useState(0);
   const [dirtySaveError, setDirtySaveError] = useState<Error | null>(null);
   const [reloadError, setReloadError] = useState<Error | null>(null);
   const screenScrollRef = useRef<ScrollView | null>(null);
@@ -1137,6 +1138,7 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
       if (result === null || characterSuggestionScopeRef.current !== scope) return;
       setCharacterAutofillResult(result);
       await invalidateEntities();
+      setCharacterGenerationTrigger((value) => value + 1);
     },
   });
   const appearanceReviewMutation = useMutation({
@@ -1239,6 +1241,7 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
     draftScope, draftResetVersion, visibleEntityDraft, lastImportedCandidateToken,
   ]);
   const entityDraftRevisionRef = useRef(entityDraftRevision);
+  const autoConfirmedCandidateTokens = useRef(new Set<string>());
   useLayoutEffect(() => { entityDraftRevisionRef.current = entityDraftRevision; }, [entityDraftRevision]);
 
   const structuredFieldsChanged =
@@ -1753,7 +1756,7 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
     prepare: (target) => generateReferenceMutation.mutateAsync(target),
     onAccepted: async (receipt, target, originKey) => {
       if (receipt.job_id === null || originKey !== entityReloadScopeRef.current || target.request.target_id === undefined) return;
-      setLocalJob({ id: receipt.job_id, resourceId: target.request.target_id });
+      setLocalJob({ id: receipt.job_id, resourceId: target.request.target_id, scopeKey: originKey, revision: target.revision });
       await trackJob(receipt.job_id).catch(() => undefined);
       await Promise.all([invalidateEntities(), queryClient.invalidateQueries({ queryKey: ['session', sessionKey] })]);
     }
@@ -1786,6 +1789,13 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
       await Promise.all([invalidateEntities(), invalidateReference()]);
     }
   });
+
+  useEffect(() => {
+    const candidate = activeReferenceCandidate;
+    if (candidate?.source !== 'generated' || selectedEntity === null || !mayAutoConfirmEntityCandidate({ localJob, job: jobQuery.data, entityId: selectedEntity.id, scopeKey: entityReloadScope, revision: entityDraftRevision }) || !candidateTokenUsable || confirmReferenceMutation.isPending || autoConfirmedCandidateTokens.current.has(candidate.candidate_token)) return;
+    autoConfirmedCandidateTokens.current.add(candidate.candidate_token);
+    confirmReferenceMutation.mutate();
+  }, [activeReferenceCandidate, candidateTokenUsable, confirmReferenceMutation, entityDraftRevision, entityReloadScope, jobQuery.data, localJob, selectedEntity]);
 
   const deleteReferenceMutation = useMutation({
     mutationFn: (refId: string) => api.deleteEntityReference(selectedEntity?.id ?? '', refId, organizationId),
@@ -2089,20 +2099,15 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
         </View>
       ) : null}
       {characterAutofillCapabilitiesQuery.data?.enabled === true ? (
-        <Section
-          collapsible
-          persistKey="characters:episode-autofill"
-          subtitle={t(language, 'screen.characters.autofill.subtitle')}
-          title={t(language, 'screen.characters.autofill.title')}
-        >
+        <View style={styles.standaloneAction}>
           <PrimaryButton
             disabled={!canEdit || workspaceContext.selectedChapterId === null || workspaceContext.selectedEpisodeId === null}
             disabledReason={!canEdit ? t(language, 'screen.characters.suggestions.editPermissionRequired') : t(language, 'screen.characters.suggestions.selectEpisodeFirst')}
-            label={t(language, 'screen.characters.autofill.save')}
+            label={refreshMessage(language, 'extractCharacters')}
             loading={characterAutofillMutation.isPending}
             onPress={() => characterAutofillMutation.mutate()}
             testID="character-autofill-save-all"
-            variant="secondary"
+            variant="primary"
           />
           {characterAutofillMutation.error === null ? null : (
             <Notice message={t(language, 'screen.characters.autofill.failed')} tone="warning" />
@@ -2154,7 +2159,7 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
               )}
             </Section>
           )}
-        </Section>
+        </View>
       ) : characterSuggestionCapabilitiesQuery.data?.enabled === true ? (
         <Section
           collapsible
@@ -2242,7 +2247,17 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
           organizationId={organizationId}
           renderStyles={['color']}
           sessionKey={sessionKey}
+          triggerRequest={characterGenerationTrigger}
+          continuationPrompt={refreshMessage(language, 'extractImagesQuestion')}
+          hideAction
           workId={activeWorkId}
+        />
+        <PrimaryButton
+          disabled={!canEdit || activeWorkId === null}
+          disabledReason={!canEdit ? t(language, "generated.screens.CharactersScreen.editing.permission.is.required.6d3b86ee") : activeWorkId === null ? t(language, "generated.screens.CharactersScreen.select.a.work.first.1219842f") : undefined}
+          label={refreshMessage(language, 'createCharacter')}
+          onPress={beginNewEntityDraft}
+          variant="primary"
         />
         <CharacterThumbnailPicker
           characters={entities}
@@ -2266,7 +2281,7 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
           items={[
             {
               id: NEW_ENTITY_PICKER_ID,
-              label: t(language, "generated.screens.CharactersScreen.new.character.899f7080")
+              label: '-'
             },
             ...entities.map((entity) => ({
               id: entity.id,
@@ -2303,10 +2318,6 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
           onLayout={recordSectionOffset('import')}
           style={styles.inlineImport}
         >
-          <Text style={styles.groupTitle}>{t(language, 'imageImport')}</Text>
-          <Text style={styles.caption}>
-            {editorMessage(language, 'importHelp')}
-          </Text>
           <QuotedEntityImport entityId={selectedEntity?.id ?? null} entityType={entityType} entityName={name} workId={activeWorkId}
             autoStart={pendingImageImportTarget?.workspaceScope === imageImportWorkspaceScope && pendingImageImportTarget.entityId === selectedEntity?.id}
             draftRevision={entityDraftRevision} onBusyChange={setImportBusy} parentBusy={previewBusy || hasActivePreviewJob}
@@ -2325,9 +2336,17 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
             <Notice message={t(language, "generated.screens.CharactersScreen.suggested.fields.were.applied.to.the.for.1570bad8")} tone="info" />
           )}
         </View>
+        <FormField
+          help={editorMessage(language, 'additionalHelp')}
+          label={editorMessage(language, 'additionalDetails')}
+          maxLength={2000}
+          multiline
+          onChangeText={setDescription}
+          value={description}
+        />
         {entityType === 'character' ? (
           <>
-            <CollapsibleGroup title={t(language, "generated.screens.CharactersScreen.identity.90859a65")}>
+            <CollapsibleGroup title={refreshMessage(language, 'basicInfo')}>
               <Text style={styles.caption}>{editorMessage(language, 'optionalFields')}</Text>
               <ChoiceField label={t(language, "generated.screens.CharactersScreen.gender.cbf7a6be")} language={language} onChange={(value) => setStructuredValue('gender_expression', value)} options={genderOptions} value={structuredDraft.gender_expression ?? ''} />
               <ChoiceField label={t(language, "generated.screens.CharactersScreen.age.range.3bfd3fb9")} language={language} onChange={(value) => setStructuredValue('age_range', value)} options={ageOptions} value={structuredDraft.age_range ?? ''} />
@@ -2349,6 +2368,13 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
               <ChoiceField label={t(language, "generated.screens.CharactersScreen.eyebrow.shape.0e2aaabf")} language={language} onChange={(value) => setStructuredValue('eyebrow_shape', value)} options={eyebrowShapeOptions} value={structuredDraft.eyebrow_shape ?? ''} />
               <ChoiceField label={t(language, "generated.screens.CharactersScreen.nose.shape.aa0c3304")} language={language} onChange={(value) => setStructuredValue('nose_shape', value)} options={noseShapeOptions} value={structuredDraft.nose_shape ?? ''} />
               <ChoiceField label={t(language, "generated.screens.CharactersScreen.mouth.shape.5bb52b67")} language={language} onChange={(value) => setStructuredValue('mouth_shape', value)} options={mouthShapeOptions} value={structuredDraft.mouth_shape ?? ''} />
+            </CollapsibleGroup>
+
+            <CollapsibleGroup
+              defaultCollapsed={!hasFaceDetails}
+              key={`eyes:${selectedEntity?.id ?? 'new'}:${faceDetailsKey}`}
+              title={refreshMessage(language, 'eyes')}
+            >
               <ChoiceField label={t(language, "generated.screens.CharactersScreen.eye.color.bb37815d")} language={language} onChange={(value) => setStructuredValue('eye_color', value)} options={eyeColorOptions} value={structuredDraft.eye_color ?? ''} />
               <ChoiceField label={t(language, "generated.screens.CharactersScreen.eye.shape.bed1cf59")} language={language} onChange={(value) => setStructuredValue('eye_shape', value)} options={eyeShapeOptions} value={structuredDraft.eye_shape ?? ''} />
               <ChoiceField label={t(language, "generated.screens.CharactersScreen.eyelid.type.e7c5af18")} language={language} onChange={(value) => setStructuredValue('eyelid_type', value)} options={eyelidTypeOptions} value={structuredDraft.eyelid_type ?? ''} />
@@ -2356,7 +2382,6 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
               <ChoiceField label={t(language, "generated.screens.CharactersScreen.eye.angle.8d8d89c0")} language={language} onChange={(value) => setStructuredValue('eye_angle', value)} options={eyeAngleOptions} value={structuredDraft.eye_angle ?? ''} />
               <ChoiceField label={t(language, "generated.screens.CharactersScreen.pupil.style.684fe07c")} language={language} onChange={(value) => setStructuredValue('pupil_style', value)} options={pupilStyleOptions} value={structuredDraft.pupil_style ?? ''} />
               <ChoiceField label={t(language, "generated.screens.CharactersScreen.under.eye.detail.a1b8a2dd")} language={language} onChange={(value) => setStructuredValue('under_eye_detail', value)} options={underEyeDetailOptions} value={structuredDraft.under_eye_detail ?? ''} />
-              <ChoiceField label={t(language, "generated.screens.CharactersScreen.mouth.default.4bde6546")} language={language} onChange={(value) => setStructuredValue('mouth_default', value)} options={mouthDefaultOptions} value={structuredDraft.mouth_default ?? ''} />
             </CollapsibleGroup>
 
             <CollapsibleGroup
@@ -2379,9 +2404,6 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
               key={`outfit:${selectedEntity?.id ?? 'new'}:${outfitDetailsKey}`}
               title={t(language, "generated.screens.CharactersScreen.outfit.c6a8820c")}
             >
-              <ChoiceField label={t(language, "generated.screens.CharactersScreen.category.da912e83")} language={language} onChange={(value) => setStructuredValue('clothing_category', value)} searchable options={clothingOptions} value={structuredDraft.clothing_category ?? ''} />
-              <ChoiceField label={t(language, "generated.screens.CharactersScreen.main.color.250a10a8")} language={language} onChange={(value) => setStructuredValue('clothing_main_color', value)} options={clothingColorOptions} value={structuredDraft.clothing_main_color ?? ''} />
-              <ChoiceField label={t(language, "generated.screens.CharactersScreen.impression.811cb717")} language={language} onChange={(value) => setStructuredValue('clothing_impression', value)} options={clothingImpressionOptions} value={structuredDraft.clothing_impression ?? ''} />
               <CharacterOutfitField
                 language={language}
                 onChange={(value) =>
@@ -2399,14 +2421,6 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
             ))}
           </>
         )}
-        <FormField
-          help={editorMessage(language, 'additionalHelp')}
-          label={editorMessage(language, 'additionalDetails')}
-          maxLength={2000}
-          multiline
-          onChangeText={setDescription}
-          value={description}
-        />
         <View style={styles.buttonRow}>
           {entityEditorMode === 'create' ? (
             <PrimaryButton disabled={!canEdit || activeWorkId === null || name.trim().length === 0} disabledReason={!canEdit ? t(language, "generated.screens.CharactersScreen.editing.permission.is.required.6d3b86ee") : activeWorkId === null ? t(language, "generated.screens.CharactersScreen.select.a.work.first.1219842f") : name.trim().length === 0 ? t(language, "generated.screens.CharactersScreen.name.is.required.a58dfb87") : undefined} label={t(language, 'create')} loading={createEntityMutation.isPending} onPress={() => createEntityMutation.mutate(undefined)} variant={secondaryActions ? 'secondary' : 'primary'} />
@@ -2423,7 +2437,7 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
       </View>
 
 
-      <Section collapsible persistKey="characters:reference-set" subtitle={editorMessage(language, 'characterPreviewHelp')} title={editorMessage(language, 'characterPreview')}>
+      <Section collapsible persistKey="characters:reference-set" subtitle={editorMessage(language, 'characterPreviewHelp')} title={refreshMessage(language, 'inspectCharacter')}>
         {activeReferenceCandidate === null && (referenceQuery.data?.reference_images.length ?? 0) === 0 ? null : (
           <>
             <Text style={styles.groupTitle}>{t(language, "generated.screens.CharactersScreen.preview.and.confirmed.images.78120ddc")}</Text>
@@ -2449,7 +2463,7 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
                   <Text style={styles.referenceId}>{t(language, "generated.screens.CharactersScreen.pending.confirmation.dbf9672b")}</Text>
                 </View>
               )}
-          {(referenceQuery.data?.reference_images ?? []).map((reference) => {
+          {(referenceQuery.data?.reference_images ?? []).filter(reference => reference.ref_id === referenceQuery.data?.primary_ref_id).map((reference) => {
             const sources =
               selectedEntity === null
                 ? []
@@ -2489,7 +2503,7 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
         <PrimaryButton
           disabled={entityStale || generationBlockers.length > 0 || previewBusy}
           disabledReason={paidGenerationBlockedReason ?? (entityStale ? t(language, "generated.screens.CharactersScreen.reload.the.latest.state.8874ff96") : generationBlockers.length === 0 ? undefined : generationBlockerMessage(generationBlockers[0].code, language))}
-          label={quoteCopy.reviewPreview}
+          label={refreshMessage(language, 'generateCharacter')}
           loading={previewBusy}
           onPress={confirmGenerateReference}
           variant={secondaryActions || entityEditorMode === 'create' ? 'secondary' : 'primary'}
@@ -2514,14 +2528,6 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
             tone="warning"
           />
         ) : null}
-        <PrimaryButton
-          disabled={!canEdit || selectedEntity === null || !candidateTokenUsable}
-          disabledReason={!canEdit ? t(language, "generated.screens.CharactersScreen.editing.permission.is.required.6d3b86ee") : selectedEntity === null ? t(language, "generated.screens.CharactersScreen.select.a.character.first.7075de9f") : !candidateTokenUsable ? t(language, "generated.screens.CharactersScreen.review.a.candidate.image.for.the.current.efd0db5c") : undefined}
-          label={t(language, 'confirmReference')}
-          loading={confirmReferenceMutation.isPending}
-          onPress={() => confirmReferenceMutation.mutate()}
-          variant="secondary"
-        />
       </Section>
       {selectedEntity === null ? null : (
         <EntityStateEditor
@@ -2643,7 +2649,7 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
       <AssetGenerationQuoteDialog state={assetQuote.state} language={language} canAccept={assetQuote.controller.canAccept()}
         onAccept={() => { void assetQuote.controller.accept(); }} onClose={() => assetQuote.controller.close()}
         onReconcile={() => { void assetQuote.controller.reconcile(); }}
-        onRequote={confirmGenerateReference} />
+        onRequote={confirmGenerateReference} onSelectRenderStyle={style => { const target = assetQuote.state.target; if (target !== null && target.request.operation !== 'entity_import_analysis') void assetQuote.controller.open({ ...target, request: { ...target.request, render_style: style } }); }} />
       <ImagePreviewModal contentId={selectedEntity?.id} language={language} onClose={closeImagePreview} sources={previewImageSources} />
     </Screen>
   );
@@ -2657,6 +2663,9 @@ const styles = StyleSheet.create({
   },
   caption: {
     ...textStyles.caption
+  },
+  standaloneAction: {
+    marginBottom: spacing.md
   },
   candidateCard: {
     backgroundColor: colors.surfaceAlt,

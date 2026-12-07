@@ -7,12 +7,17 @@ import type { GenerationQuoteSnapshot } from '@/domain/generationQuoteController
 import type { UiLanguage } from '@/domain/types';
 import { assetQuoteMessages, assetQuoteMessage } from '@/lib/assetQuoteMessages';
 import { appendAiProviderDisclosure } from '@/lib/aiProviderDisclosure';
-import { t } from '@/lib/i18n';
-export function AssetGenerationQuoteDialog({ state, language, canAccept, onAccept, onClose, onReconcile, onRequote }: {
+import { CreditPurchaseActions } from '@/components/CreditPurchaseActions';
+import { useGenerationAffordability } from '@/hooks/useGenerationAffordability';
+import { refreshMessage } from '@/lib/i18nRefreshMessages';
+export function AssetGenerationQuoteDialog({ state, language, canAccept, onAccept, onClose, onReconcile, onRequote, onSelectRenderStyle }: {
   state: GenerationQuoteSnapshot<AssetQuoteTarget>; language: UiLanguage; canAccept: boolean;
   onAccept: () => void; onClose: () => void; onReconcile: () => void; onRequote: () => void;
+  onSelectRenderStyle?: (style: 'color' | 'monochrome') => void;
 }): React.JSX.Element {
   const copy = assetQuoteMessages(language); const quote = state.quote;
+  const affordability = useGenerationAffordability(quote?.quote_id ?? null, quote?.amount_credits ?? 0, state.visible);
+  const insufficient = affordability.status === 'insufficient' || quote?.blockers.some(blocker => /INSUFFICIENT_CREDITS/i.test(blocker)) === true;
   const message = ['quoting', 'accepting', 'unknown', 'stale', 'blocked', 'error', 'unavailable'].includes(state.phase) ? copy[state.phase as 'quoting'] : null;
   return <Modal visible={state.visible} onRequestClose={onClose} animationType="slide" presentationStyle="pageSheet">
     <SafeAreaProvider><SafeAreaView style={styles.root} edges={['top', 'bottom']}><View accessibilityViewIsModal onAccessibilityEscape={onClose} style={styles.root}>
@@ -22,16 +27,16 @@ export function AssetGenerationQuoteDialog({ state, language, canAccept, onAccep
         {message === null ? null : <Text style={textStyles.body}>{message}</Text>}
         {quote === null ? null : <>
           <Text style={textStyles.title}>{assetQuoteMessage(language, 'cost', { amount: quote.amount_credits })}</Text>
-          <Text style={textStyles.body}>{copy[quote.billing_scope.kind]}</Text>
-          {quote.image_model === null ? null : <Text style={textStyles.body}>{quote.image_model} · {quote.quality} · {quote.render_style === null ? '' : copy[quote.render_style]}</Text>}
-          <Text style={textStyles.body}>{assetQuoteMessage(language, 'references', { count: quote.reference_count })}</Text>
-          <Text style={textStyles.caption}>{assetQuoteMessage(language, 'expiry', { date: new Date(quote.expires_at).toLocaleString(language === 'ja' ? 'ja-JP' : 'en-US') })}</Text>
         </>}
         <Text style={textStyles.caption}>{appendAiProviderDisclosure(copy.beforeAccept, language, state.target?.request.operation === 'entity_import_analysis' ? 'image' : 'text')}</Text>
-        {state.target?.request.operation === 'entity_import_analysis' ? null : <Text style={textStyles.caption}>{t(language, 'component.jobStatusCard.imageDurationEstimate')}</Text>}
+        {insufficient ? <CreditPurchaseActions language={language} onLeave={onClose} /> : state.target?.request.operation === 'entity_import_analysis' ? null : <Text style={textStyles.caption}>{refreshMessage(language, 'assetImageMinutes')}</Text>}
+        {affordability.failed ? <PrimaryButton label={refreshMessage(language, 'checkAgain')} onPress={affordability.retry} variant="secondary" /> : null}
       </ScrollView>
       <View style={styles.header}>
-        {['review', 'unknown', 'accepting'].includes(state.phase) ? <PrimaryButton label={copy.confirm} disabled={!canAccept} loading={state.phase === 'accepting'} onPress={onAccept} testID="asset-quote-accept" /> : null}
+        {!insufficient && ['review', 'unknown', 'accepting'].includes(state.phase) ? <>
+          <PrimaryButton label={state.target?.request.operation === 'entity_import_analysis' ? copy.confirm : quote?.render_style === 'monochrome' ? refreshMessage(language, 'generateMono') : refreshMessage(language, 'assetQuoteColor')} disabled={!canAccept || affordability.status !== 'ready'} loading={state.phase === 'accepting'} onPress={onAccept} testID="asset-quote-accept" />
+          {onSelectRenderStyle === undefined || state.target?.request.operation === 'entity_import_analysis' ? null : <PrimaryButton label={quote?.render_style === 'monochrome' ? refreshMessage(language, 'color') : refreshMessage(language, 'generateMono')} disabled={!canAccept || affordability.status !== 'ready' || state.phase !== 'review'} onPress={() => onSelectRenderStyle(quote?.render_style === 'monochrome' ? 'color' : 'monochrome')} variant="secondary" testID="asset-quote-alternate-style" />}
+        </> : null}
         {state.phase === 'unknown' ? <PrimaryButton label={copy.reconcile} onPress={onReconcile} variant="secondary" testID="asset-quote-reconcile" /> : null}
         {['stale', 'error', 'blocked'].includes(state.phase) ? <PrimaryButton label={copy.refresh} onPress={onRequote} variant="secondary" testID="asset-quote-refresh" /> : null}
       </View>
