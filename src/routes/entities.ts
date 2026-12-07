@@ -85,6 +85,9 @@ const bindReferenceCandidateBodySchema = z.object({
 const bindReferenceCandidateResponseSchema = z.object({
   candidate_token: z.string().min(1).max(4096),
 }).strict();
+const deleteReferenceLatestConfirmedOnlySchema = z.enum(['true', 'false'])
+  .transform((value) => value === 'true')
+  .optional();
 const MAX_ENTITY_LIST_PAGE_LIMIT = 100;
 
 export interface EntityRouteDependencies {
@@ -196,8 +199,14 @@ export function createEntityRoutes(dependencies: EntityRouteDependencies): Hono<
     const organizationId = parseOptionalOrganizationId(c);
     await requireOrganizationCapability(c, dependencies, organizationId, 'view_work');
     const referenceSet = await dependencies.entityReferenceService.getReferenceSet(user.id, entityId, organizationId);
+    const latestConfirmedOnly = parseLatestConfirmedOnly(c);
+    const presentedReferenceSet = !latestConfirmedOnly
+      && referenceSet.primaryRefId === null
+      && referenceSet.images.length > 0
+      ? { ...referenceSet, images: [], status: 'empty' as const }
+      : referenceSet;
 
-    const payload = await toReferenceSetResponse(referenceSet);
+    const payload = await toReferenceSetResponse(presentedReferenceSet);
     return c.json(assertMobileResponseContract(entityReferenceSetSchema, payload));
   });
 
@@ -493,12 +502,14 @@ export function createEntityRoutes(dependencies: EntityRouteDependencies): Hono<
     if (!refIdResult.success) {
       throw new ValidationError(formatZodValidationError(refIdResult.error));
     }
+    const latestConfirmedOnly = parseLatestConfirmedOnly(c);
 
     const referenceSet = await dependencies.entityReferenceService.deleteReference(
       user.id,
       entityId,
       refIdResult.data,
       organizationId,
+      { latestConfirmedOnly },
     );
     await recordOrganizationAudit(dependencies, organizationId, user.id, 'entity.reference_deleted', 'entity', entityId, {
       ref_id: refIdResult.data,
@@ -792,6 +803,18 @@ function parseUuidParam(c: Context<AppEnv>, name: string): string {
   }
 
   return result.data;
+}
+
+function parseLatestConfirmedOnly(c: Context<AppEnv>): boolean {
+  const values = c.req.queries('latest_confirmed_only') ?? [];
+  if (values.length > 1) {
+    throw new ValidationError('latest_confirmed_only must be specified at most once');
+  }
+  const parsed = deleteReferenceLatestConfirmedOnlySchema.safeParse(values[0]);
+  if (!parsed.success) {
+    throw new ValidationError(formatZodValidationError(parsed.error));
+  }
+  return parsed.data ?? false;
 }
 
 function parseEntityListPageRequest(

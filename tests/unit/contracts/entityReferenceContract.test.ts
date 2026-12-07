@@ -5,6 +5,7 @@ import {
   entityReferenceSetSchema,
   entityReferenceUploadPresignResponseSchema,
 } from '../../../packages/api-contract/src/mobileApiSchemas.js';
+import { entityReferenceSetSchema as releasedMobileReferenceSetSchema } from '../../../apps/mobile/src/domain/mobileCompatibilitySchemas.js';
 
 const validReferenceSet = {
   entity_id: 'entity-1',
@@ -39,6 +40,21 @@ describe('Entity reference response contract', () => {
       }).success,
     ).toBe(true);
     expect(entityReferenceGenerationResponseSchema.safeParse({ job_id: 'job-1' }).success).toBe(true);
+  });
+
+  it('旧Mobile互換schemaはprimaryなしの履歴gallery付きpartialを受理する', () => {
+    const sharedLatestOnlyState = {
+      ...validReferenceSet,
+      status: 'partial',
+      reference_images: [{
+        ref_id: 'historical-ref',
+        source: 'generated',
+        created_at: '2026-07-30T00:00:00.000Z',
+      }],
+    };
+
+    expect(entityReferenceSetSchema.safeParse(sharedLatestOnlyState).success).toBe(true);
+    expect(releasedMobileReferenceSetSchema.safeParse(sharedLatestOnlyState).success).toBe(true);
   });
 
   it('内部S3 key・未知status/source・objectでないsuggestion・空job IDを拒否する', () => {

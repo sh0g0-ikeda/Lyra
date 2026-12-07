@@ -43,6 +43,7 @@ class FakeEntityReferenceRepository implements EntityReferenceRepository {
     promptSupplement?: string | null;
   } | null = null;
   public deletedRefId: string | null = null;
+  public deletedInput: { refId: string; latestConfirmedOnly?: boolean } | null = null;
   public usageCount = 0;
 
   public async findReferenceContextByIdAndUserId(): Promise<EntityReferenceContext | null> {
@@ -71,8 +72,10 @@ class FakeEntityReferenceRepository implements EntityReferenceRepository {
     entityId: string;
     userId: string;
     refId: string;
+    latestConfirmedOnly?: boolean;
   }): Promise<EntityReferenceSet | null> {
     this.deletedRefId = input.refId;
+    this.deletedInput = { refId: input.refId, latestConfirmedOnly: input.latestConfirmedOnly };
 
     return {
       entityId: input.entityId,
@@ -704,6 +707,20 @@ describe('EntityReferenceService', () => {
     await expect(service.deleteReference('user-1', 'entity-1', 'ref-1')).rejects.toMatchObject({
       code: 'CONFLICT',
     });
+    expect(repository.deletedInput).toBeNull();
+  });
+
+  it.each([
+    { latestConfirmedOnly: undefined, expected: undefined },
+    { latestConfirmedOnly: false, expected: false },
+    { latestConfirmedOnly: true, expected: true },
+  ])('delete は latest-only指定 $latestConfirmedOnly をRepositoryへそのまま渡す', async ({ latestConfirmedOnly, expected }) => {
+    const repository = new FakeEntityReferenceRepository();
+    const service = buildService({ repository });
+
+    await service.deleteReference('user-1', 'entity-1', 'ref-1', null, { latestConfirmedOnly });
+
+    expect(repository.deletedInput).toEqual({ refId: 'ref-1', latestConfirmedOnly: expected });
   });
 
   it('enqueue補償の返金が失敗してもentity job failed化は行う', async () => {

@@ -1268,8 +1268,10 @@ export class LyraMobileApiClient {
   }
 
   public getEntityReferenceSet(entityId: string, organizationId?: string | null): Promise<EntityReferenceSetRecord> {
+    const params = new URLSearchParams(organizationQuery(organizationId));
+    params.set('latest_confirmed_only', 'true');
     return this.request(
-      `/api/entities/${entityId}/reference-set${organizationQuery(organizationId)}`,
+      `/api/entities/${entityId}/reference-set?${params.toString()}`,
       entityReferenceSetSchema
     );
   }
@@ -1290,8 +1292,10 @@ export class LyraMobileApiClient {
   }
 
   public deleteEntityReference(entityId: string, refId: string, organizationId?: string | null): Promise<EntityReferenceSetRecord> {
+    const params = new URLSearchParams(organizationQuery(organizationId));
+    params.set('latest_confirmed_only', 'true');
     return this.request(
-      `/api/entities/${entityId}/reference/${encodeURIComponent(refId)}${organizationQuery(organizationId)}`,
+      `/api/entities/${entityId}/reference/${encodeURIComponent(refId)}?${params.toString()}`,
       entityReferenceSetSchema,
       { method: 'DELETE' }
     );

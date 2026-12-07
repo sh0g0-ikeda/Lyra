@@ -31,14 +31,30 @@ class QueryCapturingClient implements DatabaseClient, TransactionRunner {
 }
 
 describe('PostgresEntityRepository', () => {
-  it.each([1, 3])('最新の確定画像を削除した場合に古い画像が%d枚残っても参照に昇格させない', async (remaining) => {
+  it.each([{ remaining: 1, status: 'partial' }, { remaining: 3, status: 'ready' }])(
+    '互換指定なしでprimaryを削除した場合は古い画像が$remaining枚残っても従来どおり先頭をprimaryへ昇格する',
+    async ({ remaining, status }) => {
+      const client = new QueryCapturingClient();
+      const initial = row();
+      initial.reference_images = [...initial.reference_images as Record<string, unknown>[], ...Array.from({ length: remaining }, (_, index) => ({
+        ref_id: `old-${index}`, cdn_url: `https://cdn.lyra.test/old-${index}.png`, s3_key: `saved/user-1/entities/entity-1/old-${index}.png`, source: 'generated', created_at: '2026-01-01T00:00:00.000Z',
+      }))];
+      client.rows = [initial];
+      await new PostgresEntityRepository(client).deleteReferenceImage({ entityId: 'entity-1', userId: 'user-1', refId: 'ref-1' });
+      expect(client.valuesList[1]?.[3]).toBe('old-0');
+      expect(client.valuesList[1]?.[4]).toBe(status);
+      expect(client.valuesList[2]?.[2]).toBe('ready');
+    },
+  );
+
+  it.each([1, 3])('latest-only指定で最新の確定画像を削除した場合に古い画像が%d枚残っても参照に昇格させない', async (remaining) => {
     const client = new QueryCapturingClient();
     const initial = row();
     initial.reference_images = [...initial.reference_images as Record<string, unknown>[], ...Array.from({ length: remaining }, (_, index) => ({
       ref_id: `old-${index}`, cdn_url: `https://cdn.lyra.test/old-${index}.png`, s3_key: `saved/user-1/entities/entity-1/old-${index}.png`, source: 'generated', created_at: '2026-01-01T00:00:00.000Z',
     }))];
     client.rows = [initial];
-    await new PostgresEntityRepository(client).deleteReferenceImage({ entityId: 'entity-1', userId: 'user-1', refId: 'ref-1' });
+    await new PostgresEntityRepository(client).deleteReferenceImage({ entityId: 'entity-1', userId: 'user-1', refId: 'ref-1', latestConfirmedOnly: true });
     expect(client.valuesList[1]?.[3]).toBeNull();
     expect(client.valuesList[1]?.[4]).toBe('partial');
     expect(client.valuesList[2]?.[2]).toBe('draft');
@@ -53,6 +69,26 @@ describe('PostgresEntityRepository', () => {
     await new PostgresEntityRepository(client).deleteReferenceImage({ entityId: 'entity-1', userId: 'user-1', refId: 'old' });
     expect(client.valuesList[1]?.[3]).toBe('ref-1');
     expect(client.valuesList[2]?.[2]).toBe('ready');
+  });
+
+  it('latest-only指定でも非primary画像の削除は現在のprimaryとreadyを維持する', async () => {
+    const client = new QueryCapturingClient();
+    const initial = row();
+    initial.reference_images = [...initial.reference_images as Record<string, unknown>[], { ref_id: 'old', cdn_url: 'https://cdn.lyra.test/old.png', s3_key: 'saved/user-1/entities/entity-1/old.png', source: 'generated', created_at: '2026-01-01T00:00:00.000Z' }];
+    client.rows = [initial];
+    await new PostgresEntityRepository(client).deleteReferenceImage({ entityId: 'entity-1', userId: 'user-1', refId: 'old', latestConfirmedOnly: true });
+    expect(client.valuesList[1]?.[3]).toBe('ref-1');
+    expect(client.valuesList[2]?.[2]).toBe('ready');
+  });
+
+  it.each([undefined, true])('最後のprimary画像を削除した場合は指定%jでもempty/draftにする', async (latestConfirmedOnly) => {
+    const client = new QueryCapturingClient();
+    await new PostgresEntityRepository(client).deleteReferenceImage({
+      entityId: 'entity-1', userId: 'user-1', refId: 'ref-1', latestConfirmedOnly,
+    });
+    expect(client.valuesList[1]?.[3]).toBeNull();
+    expect(client.valuesList[1]?.[4]).toBe('empty');
+    expect(client.valuesList[2]?.[2]).toBe('draft');
   });
   it('create は prompt_supplement を保存する', async () => {
     const client = new QueryCapturingClient();

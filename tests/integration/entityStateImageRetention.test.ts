@@ -94,6 +94,43 @@ describePostgres('entity state image retention', () => {
     ])]);
     expect(presentEntityStateReference((await read())[0]!).reference_status).toBe('stale');
   });
+
+  it.each([
+    { latestConfirmedOnly: false, expectedPrimary: 'old-0', expectedReferenceStatus: 'ready', expectedEntityStatus: 'ready' },
+    { latestConfirmedOnly: true, expectedPrimary: null, expectedReferenceStatus: 'partial', expectedEntityStatus: 'draft' },
+  ])('primary削除はlatest-only=$latestConfirmedOnlyの互換契約をDBへ原子的に保存する', async ({
+    latestConfirmedOnly, expectedPrimary, expectedReferenceStatus, expectedEntityStatus,
+  }) => {
+    const ids = createFixtureIds();
+    await insertFixture(pool, ids, { personalStateKey: 'unused-personal.png', organizationStateKey: 'unused-org.png', snapshotKey: 'unused-snapshot.png' });
+    const references = ['current', 'old-0', 'old-1', 'old-2'].map((refId) => ({
+      ref_id: refId,
+      s3_key: `saved/${ids.userId}/entities/${ids.personalEntityId}/${refId}.png`,
+      source: 'generated',
+      created_at: '2026-10-01T00:00:00.000Z',
+    }));
+    await pool.query(
+      `INSERT INTO reference_sets (entity_id, reference_images, primary_ref_id, status)
+       VALUES ($1::uuid, $2::jsonb, 'current', 'ready')`,
+      [ids.personalEntityId, JSON.stringify(references)],
+    );
+
+    const repository = new PostgresEntityRepository(new PoolTransactionDatabase(pool));
+    const deleted = await repository.deleteReferenceImage({
+      entityId: ids.personalEntityId,
+      userId: ids.userId,
+      refId: 'current',
+      latestConfirmedOnly,
+    });
+    const entity = await pool.query<{ status: string }>('SELECT status FROM entities WHERE id = $1::uuid', [ids.personalEntityId]);
+
+    expect(deleted).toMatchObject({
+      primaryRefId: expectedPrimary,
+      status: expectedReferenceStatus,
+    });
+    expect(deleted?.images.map((image) => image.refId)).toEqual(['old-0', 'old-1', 'old-2']);
+    expect(entity.rows[0]?.status).toBe(expectedEntityStatus);
+  });
   it('live state descriptorとinput snapshot参照をprune保護し、退会対象はpersonal state画像だけにする', async () => {
     const ids = createFixtureIds();
     const personalStateKey = `state-images/${ids.personalStateId}/personal.png`;

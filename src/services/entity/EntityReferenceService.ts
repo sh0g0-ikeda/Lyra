@@ -93,6 +93,7 @@ export interface EntityReferenceServicePort {
     entityId: string,
     refId: string,
     organizationId?: string | null,
+    options?: { latestConfirmedOnly?: boolean },
   ): Promise<EntityReferenceSet>;
 }
 
@@ -409,6 +410,7 @@ export class EntityReferenceService implements EntityReferenceServicePort {
     entityId: string,
     refId: string,
     organizationId: string | null = null,
+    options: { latestConfirmedOnly?: boolean } = {},
   ): Promise<EntityReferenceSet> {
     const entity = await this.entityRepository.findReferenceContextByIdAndUserId(entityId, userId, organizationId);
     if (entity === null) {
@@ -434,6 +436,7 @@ export class EntityReferenceService implements EntityReferenceServicePort {
       userId,
       organizationId,
       refId,
+      latestConfirmedOnly: options.latestConfirmedOnly,
     });
     if (updated === null) {
       throw new ConfigurationError('Failed to delete entity reference');

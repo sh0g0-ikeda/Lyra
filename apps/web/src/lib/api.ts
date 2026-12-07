@@ -614,7 +614,9 @@ export class LyraApiClient {
   }
 
   public getEntityReferenceSet(entityId: string, organizationId?: string | null): Promise<EntityReferenceSetRecord> {
-    return this.request(`/api/entities/${entityId}/reference-set${organizationQuery(organizationId)}`);
+    const params = new URLSearchParams(organizationQuery(organizationId));
+    params.set('latest_confirmed_only', 'true');
+    return this.request(`/api/entities/${entityId}/reference-set?${params.toString()}`);
   }
 
   public confirmEntityReference(
@@ -626,7 +628,9 @@ export class LyraApiClient {
   }
 
   public deleteEntityReference(entityId: string, refId: string, organizationId?: string | null): Promise<EntityReferenceSetRecord> {
-    return this.request(`/api/entities/${entityId}/reference/${refId}${organizationQuery(organizationId)}`, { method: 'DELETE' });
+    const params = new URLSearchParams(organizationQuery(organizationId));
+    params.set('latest_confirmed_only', 'true');
+    return this.request(`/api/entities/${entityId}/reference/${encodeURIComponent(refId)}?${params.toString()}`, { method: 'DELETE' });
   }
 
   public getEntityStates(entityId: string, organizationId?: string | null): Promise<{ entity_states: EntityStateEditorRecord[] }> {
