@@ -17,3 +17,13 @@
 !apps/mobile/assets/**
 !apps/mobile/src
 !apps/mobile/src/**
+!apps/mobile/modules
+!apps/mobile/modules/lyra-downloads
+!apps/mobile/modules/lyra-downloads/package.json
+!apps/mobile/modules/lyra-downloads/index.ts
+!apps/mobile/modules/lyra-downloads/expo-module.config.json
+!apps/mobile/modules/lyra-downloads/android
+!apps/mobile/modules/lyra-downloads/android/build.gradle
+!apps/mobile/modules/lyra-downloads/android/src
+!apps/mobile/modules/lyra-downloads/android/src/main
+!apps/mobile/modules/lyra-downloads/android/src/main/**

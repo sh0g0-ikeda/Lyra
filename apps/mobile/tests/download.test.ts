@@ -9,7 +9,11 @@ import {
 
 const {
   createFileAsyncMock,
+  randomUUIDMock,
+  savePdfToDownloadsMock,
+  requireOptionalNativeModuleMock,
   downloadAsyncMock,
+  deleteAsyncMock,
   fileDeleteMock,
   fileCopyMock,
   isAvailableAsyncMock,
@@ -20,18 +24,24 @@ const {
   shareAsyncMock
 } = vi.hoisted(() => ({
   createFileAsyncMock: vi.fn(),
+  randomUUIDMock: vi.fn(),
+  savePdfToDownloadsMock: vi.fn(),
+  requireOptionalNativeModuleMock: vi.fn(),
   downloadAsyncMock: vi.fn(),
+  deleteAsyncMock: vi.fn(),
   fileDeleteMock: vi.fn(),
   fileCopyMock: vi.fn(),
   isAvailableAsyncMock: vi.fn(),
   mediaLibraryCreateAssetMock: vi.fn(),
-  platformMock: { OS: 'ios' },
+  platformMock: { OS: 'ios', Version: 34 },
   requestMediaLibraryPermissionsAsyncMock: vi.fn(),
   requestDirectoryPermissionsAsyncMock: vi.fn(),
   shareAsyncMock: vi.fn()
 }));
 
 vi.mock('react-native', () => ({ Platform: platformMock }));
+vi.mock('expo', () => ({ requireOptionalNativeModule: requireOptionalNativeModuleMock }));
+vi.mock('expo-crypto', () => ({ randomUUID: randomUUIDMock }));
 
 vi.mock('expo-file-system/legacy', () => ({
   StorageAccessFramework: {
@@ -40,7 +50,8 @@ vi.mock('expo-file-system/legacy', () => ({
   },
   cacheDirectory: 'file:///cache/',
   documentDirectory: 'file:///documents/',
-  downloadAsync: downloadAsyncMock
+  downloadAsync: downloadAsyncMock,
+  deleteAsync: deleteAsyncMock
 }));
 
 vi.mock('expo-file-system', () => ({
@@ -73,7 +84,12 @@ vi.mock('@/lib/config', () => ({
 
 beforeEach(() => {
   platformMock.OS = 'ios';
-  vi.clearAllMocks();
+  platformMock.Version = 34;
+  vi.resetAllMocks();
+  deleteAsyncMock.mockResolvedValue(undefined);
+  randomUUIDMock.mockReturnValue('00000000-0000-4000-8000-000000000001');
+  requireOptionalNativeModuleMock.mockReturnValue({ savePdfToDownloads: savePdfToDownloadsMock });
+  savePdfToDownloadsMock.mockResolvedValue('content://media/external/downloads/1');
   requestMediaLibraryPermissionsAsyncMock.mockResolvedValue({ status: 'granted' });
   mediaLibraryCreateAssetMock.mockResolvedValue({ id: 'asset-1' });
 });
@@ -196,84 +212,127 @@ describe('mobile download filenames', () => {
     expect(shareAsyncMock).toHaveBeenCalledWith('file:///cache/page.png', { mimeType: 'image/png' });
   });
 
-  it('AndroidではPDF全体をJavaScriptへ展開せず選択フォルダへ保存する', async () => {
+  // Spec export/security contract: keep the existing authorized download, then publish the
+  // PDF into Android public Downloads without a picker. Native failures remain stable errors.
+  it('AndroidのPDFはフォルダ選択や共有を開かずDownloadsへ直接保存する', async () => {
     platformMock.OS = 'android';
     downloadAsyncMock.mockResolvedValue({ status: 200, uri: 'file:///cache/chapter.pdf' });
+    await expect(downloadAuthenticatedFile({
+      path: '/api/exports/export-job-1/download', filename: '../../chapter.pdf',
+      mimeType: 'application/pdf', tokens: null
+    })).resolves.toBe('content://media/external/downloads/1');
+    expect(savePdfToDownloadsMock).toHaveBeenCalledWith('file:///cache/chapter.pdf', 'chapter.pdf');
+    expect(requestDirectoryPermissionsAsyncMock).not.toHaveBeenCalled();
+    expect(shareAsyncMock).not.toHaveBeenCalled();
+    expect(mediaLibraryCreateAssetMock).not.toHaveBeenCalled();
+  });
+
+  it('Androidの署名付きURLのPDFもDownloadsへ直接保存する', async () => {
+    platformMock.OS = 'android';
+    downloadAsyncMock.mockResolvedValue({ status: 200, uri: 'file:///cache/export.pdf' });
+    await expect(downloadExternalFile({
+      url: 'https://cdn.example.test/export.pdf', filename: 'export.pdf', mimeType: 'application/pdf'
+    })).resolves.toBe('content://media/external/downloads/1');
+    expect(savePdfToDownloadsMock).toHaveBeenCalledWith('file:///cache/export.pdf', 'export.pdf');
+    expect(requestDirectoryPermissionsAsyncMock).not.toHaveBeenCalled();
+    expect(shareAsyncMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['STORAGE_FULL', 'DOWNLOAD_INTERRUPTED'] as const)(
+    'AndroidのPDF保存失敗%sは共有へ逃がさず安定したエラーを返す', async (code) => {
+      platformMock.OS = 'android';
+      downloadAsyncMock.mockResolvedValue({ status: 200, uri: 'file:///cache/chapter.pdf' });
+      savePdfToDownloadsMock.mockRejectedValueOnce({ code, message: 'native private details' });
+      await expect(downloadAuthenticatedFile({
+        path: '/api/exports/export-job-1/download', filename: 'chapter.pdf',
+        mimeType: 'application/pdf', tokens: null
+      })).rejects.toMatchObject({ code, message: code });
+      expect(requestDirectoryPermissionsAsyncMock).not.toHaveBeenCalled();
+      expect(shareAsyncMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it('AndroidでネイティブPDF保存がない場合はアプリ全体を落とさず保存失敗を返す', async () => {
+    platformMock.OS = 'android';
+    requireOptionalNativeModuleMock.mockReturnValueOnce(null);
+    downloadAsyncMock.mockResolvedValue({ status: 200, uri: 'file:///cache/chapter.pdf' });
+    await expect(downloadAuthenticatedFile({
+      path: '/api/exports/export-job-1/download', filename: 'chapter.pdf',
+      mimeType: 'application/pdf', tokens: null
+    })).rejects.toMatchObject({ code: 'DOWNLOAD_INTERRUPTED' });
+    expect(requestDirectoryPermissionsAsyncMock).not.toHaveBeenCalled();
+    expect(shareAsyncMock).not.toHaveBeenCalled();
+  });
+
+  it('AndroidのPDF保存失敗時も取得用の一時ファイルを削除する', async () => {
+    platformMock.OS = 'android';
+    downloadAsyncMock.mockRejectedValueOnce(new Error('Network request failed'));
+    await expect(downloadExternalFile({
+      url: 'https://cdn.example.test/export.pdf', filename: 'export.pdf', mimeType: 'application/pdf'
+    })).rejects.toMatchObject({ code: 'NETWORK_UNAVAILABLE' });
+    expect(deleteAsyncMock).toHaveBeenCalledWith(
+      'file:///cache/lyra-pdf-00000000-0000-4000-8000-000000000001.pdf', { idempotent: true }
+    );
+    expect(savePdfToDownloadsMock).not.toHaveBeenCalled();
+  });
+
+  it('一時ファイル削除に失敗してもDownloadsへの保存成功は維持する', async () => {
+    platformMock.OS = 'android';
+    downloadAsyncMock.mockResolvedValue({ status: 200, uri: 'file:///cache/export.pdf' });
+    deleteAsyncMock.mockRejectedValueOnce(new Error('cache removal failed'));
+    await expect(downloadExternalFile({
+      url: 'https://cdn.example.test/export.pdf', filename: 'export.pdf', mimeType: 'application/pdf'
+    })).resolves.toBe('content://media/external/downloads/1');
+    expect(deleteAsyncMock).toHaveBeenCalledOnce();
+  });
+
+  it('同名PDFを同時保存しても取得用ファイルを共有しない', async () => {
+    platformMock.OS = 'android';
+    randomUUIDMock.mockReturnValueOnce('first').mockReturnValueOnce('second');
+    downloadAsyncMock.mockImplementation(async (_url: string, uri: string) => ({ status: 200, uri }));
+    await Promise.all([1, 2].map(() => downloadExternalFile({
+      url: 'https://cdn.example.test/export.pdf', filename: 'export.pdf', mimeType: 'application/pdf'
+    })));
+    expect(savePdfToDownloadsMock.mock.calls).toEqual([
+      ['file:///cache/lyra-pdf-first.pdf', 'export.pdf'],
+      ['file:///cache/lyra-pdf-second.pdf', 'export.pdf']
+    ]);
+    expect(deleteAsyncMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('Android9以前のPDFは既存の保存先選択を維持する', async () => {
+    platformMock.OS = 'android';
+    platformMock.Version = 28;
+    downloadAsyncMock.mockResolvedValue({ status: 200, uri: 'file:///cache/chapter.pdf' });
     requestDirectoryPermissionsAsyncMock.mockResolvedValue({
-      directoryUri: 'content://downloads/tree',
-      granted: true
+      directoryUri: 'content://downloads/tree', granted: true
     });
     createFileAsyncMock.mockResolvedValue('content://downloads/chapter.pdf');
     fileCopyMock.mockResolvedValue(undefined);
-
     await expect(downloadAuthenticatedFile({
-      path: '/api/exports/export-job-1/download',
-      filename: 'chapter.pdf',
-      mimeType: 'application/pdf',
-      tokens: {
-        accessToken: null,
-        expiresAt: null,
-        idToken: 'id-token',
-        refreshToken: null,
-        tokenType: null
-      }
+      path: '/api/exports/export-job-1/download', filename: 'chapter.pdf',
+      mimeType: 'application/pdf', tokens: null
     })).resolves.toBe('content://downloads/chapter.pdf');
+    expect(savePdfToDownloadsMock).not.toHaveBeenCalled();
+    expect(deleteAsyncMock).not.toHaveBeenCalled();
+  });
 
-    expect(createFileAsyncMock).toHaveBeenCalledWith(
-      'content://downloads/tree',
-      'chapter',
-      'application/pdf'
-    );
+  it('AndroidのZIPは従来の保存先選択を維持する', async () => {
+    platformMock.OS = 'android';
+    downloadAsyncMock.mockResolvedValue({ status: 200, uri: 'file:///cache/chapter.zip' });
+    requestDirectoryPermissionsAsyncMock.mockResolvedValue({
+      directoryUri: 'content://downloads/tree', granted: true
+    });
+    createFileAsyncMock.mockResolvedValue('content://downloads/chapter.zip');
+    fileCopyMock.mockResolvedValue(undefined);
+    await expect(downloadAuthenticatedFile({
+      path: '/api/exports/export-job-1/download', filename: 'chapter.zip',
+      mimeType: 'application/zip', tokens: null
+    })).resolves.toBe('content://downloads/chapter.zip');
     expect(fileCopyMock).toHaveBeenCalledWith(
-      'file:///cache/chapter.pdf',
-      'content://downloads/chapter.pdf',
-      { overwrite: true }
+      'file:///cache/chapter.zip', 'content://downloads/chapter.zip', { overwrite: true }
     );
-  });
-
-  it('Androidの保存先providerがcopyを拒否した場合は取得済みPDFを共有して保存できる', async () => {
-    platformMock.OS = 'android';
-    downloadAsyncMock.mockResolvedValue({ status: 200, uri: 'file:///cache/chapter.pdf' });
-    requestDirectoryPermissionsAsyncMock.mockResolvedValue({
-      directoryUri: 'content://downloads/tree',
-      granted: true
-    });
-    createFileAsyncMock.mockResolvedValue('content://downloads/chapter.pdf');
-    fileCopyMock.mockRejectedValue(new Error('Document provider rejected copy'));
-    isAvailableAsyncMock.mockResolvedValue(true);
-    shareAsyncMock.mockResolvedValue(undefined);
-
-    await expect(downloadAuthenticatedFile({
-      path: '/api/exports/export-job-1/download',
-      filename: 'chapter.pdf',
-      mimeType: 'application/pdf',
-      tokens: null
-    })).resolves.toBe('file:///cache/chapter.pdf');
-
-    expect(shareAsyncMock).toHaveBeenCalledWith(
-      'file:///cache/chapter.pdf',
-      { mimeType: 'application/pdf' }
-    );
-  });
-
-  it('Androidで保存先フォルダを選ばなかった場合は取消として扱う', async () => {
-    platformMock.OS = 'android';
-    downloadAsyncMock.mockResolvedValue({ status: 200, uri: 'file:///cache/chapter.pdf' });
-    requestDirectoryPermissionsAsyncMock.mockResolvedValue({
-      directoryUri: '',
-      granted: false
-    });
-
-    await expect(downloadAuthenticatedFile({
-      path: '/api/exports/export-job-1/download',
-      filename: 'chapter.pdf',
-      mimeType: 'application/pdf',
-      tokens: null
-    })).rejects.toMatchObject({ code: 'DOWNLOAD_CANCELED' });
-
-    expect(createFileAsyncMock).not.toHaveBeenCalled();
-    expect(fileCopyMock).not.toHaveBeenCalled();
-    expect(shareAsyncMock).not.toHaveBeenCalled();
+    expect(savePdfToDownloadsMock).not.toHaveBeenCalled();
   });
 
   it('AndroidではAPIが返した実際の画像MIMEをライブラリへ保存する', async () => {
@@ -296,7 +355,7 @@ describe('mobile download filenames', () => {
 
   it('Androidのフォルダ選択が取消例外を返した場合も共有画面を開かない', async () => {
     platformMock.OS = 'android';
-    downloadAsyncMock.mockResolvedValue({ status: 200, uri: 'file:///cache/chapter.pdf' });
+    downloadAsyncMock.mockResolvedValue({ status: 200, uri: 'file:///cache/chapter.zip' });
     requestDirectoryPermissionsAsyncMock.mockRejectedValue(
       new Error('User cancelled directory picker')
     );
@@ -304,8 +363,8 @@ describe('mobile download filenames', () => {
 
     await expect(downloadAuthenticatedFile({
       path: '/api/exports/export-job-1/download',
-      filename: 'chapter.pdf',
-      mimeType: 'application/pdf',
+      filename: 'chapter.zip',
+      mimeType: 'application/zip',
       tokens: null
     })).rejects.toMatchObject({ code: 'DOWNLOAD_CANCELED' });
 
