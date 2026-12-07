@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { LyraMobileApiClient } from '@/lib/api';
+import { entityReferenceSetSchema as releasedReferenceSetSchema } from '@/domain/mobileCompatibilitySchemas';
 
 const entityId = '11111111-1111-4111-8111-111111111111';
 const referenceSet = {
@@ -62,4 +63,16 @@ describe('entity reference deletion API', () => {
       expect(fetchMock.mock.calls[0]?.[1]?.method ?? 'GET').toBe('GET');
     });
   }
+  it('旧版互換schemaは参照未設定表示と履歴保持の両方を受理する', () => {
+    expect(releasedReferenceSetSchema.safeParse(referenceSet).success).toBe(true);
+    expect(releasedReferenceSetSchema.safeParse({
+      ...referenceSet,
+      status: 'partial',
+      reference_images: [{
+        ref_id: 'historical-ref',
+        source: 'generated',
+        created_at: '2026-07-30T00:00:00.000Z',
+      }],
+    }).success).toBe(true);
+  });
 });

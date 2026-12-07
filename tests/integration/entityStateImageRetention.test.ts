@@ -106,6 +106,7 @@ describePostgres('entity state image retention', () => {
     const references = ['current', 'old-0', 'old-1', 'old-2'].map((refId) => ({
       ref_id: refId,
       s3_key: `saved/${ids.userId}/entities/${ids.personalEntityId}/${refId}.png`,
+      cdn_url: `https://img.lyra.test/${refId}.png`,
       source: 'generated',
       created_at: '2026-10-01T00:00:00.000Z',
     }));
