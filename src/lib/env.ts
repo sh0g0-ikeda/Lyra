@@ -77,6 +77,10 @@ const envSchema = z.object({
   OPENAI_IMAGE_SUNBURST_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   GENERATION_QUOTES_ENABLED: z.string().optional().transform((value) => value === 'true'),
   GENERATION_BATCHES_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
+  // Additive admission only. Runtime guards require attested 059/060 and a
+  // dedicated queue before this can enable any route or worker.
+  WORK_CHAT_AGENT_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
+  WORK_CHAT_AGENT_QUEUE_URL: z.string().url().optional(),
   OPENAI_BASE_URL: z.string().url().default('https://api.openai.com/v1'),
   OPENAI_TIMEOUT_MS: z.coerce.number().int().min(1000).max(600000).default(300000),
   LOCAL_IMAGE_FALLBACK_ENABLED: z.string().optional().transform((value) => value === 'true'),

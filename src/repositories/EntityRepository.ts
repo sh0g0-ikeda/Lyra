@@ -121,6 +121,12 @@ export interface EntityReferenceRepository {
     userId: string,
     organizationId?: string | null,
   ): Promise<EntityReferenceContext | null>;
+  /** Internal agent adoption read; legacy implementations may omit it. */
+  findReferenceAdoptionContextByIdAndUserId?(
+    entityId: string,
+    userId: string,
+    organizationId?: string | null,
+  ): Promise<EntityReferenceAdoptionContext | null>;
   saveConfirmedReferences(input: {
     entityId: string;
     userId: string;
@@ -128,7 +134,10 @@ export interface EntityReferenceRepository {
     images: EntityReferenceImage[];
     primaryRefId: string;
     promptSupplement?: string | null;
-  }): Promise<EntityReferenceSet | null>;
+    expectedUpdatedAt?: string;
+    /** Internal agent adoption fence; public confirm callers omit it. */
+    expectedEntityUpdatedAt?: string;
+  }, transactionClient?: DatabaseClient): Promise<EntityReferenceSet | null>;
   deleteReferenceImage(input: {
     entityId: string;
     userId: string;
@@ -142,6 +151,10 @@ export interface EntityReferenceRepository {
     refId: string,
     organizationId?: string | null,
   ): Promise<number>;
+}
+
+export interface EntityReferenceAdoptionContext extends EntityReferenceContext {
+  entityUpdatedAt: Date;
 }
 
 interface EntityRow extends QueryResultRow {
@@ -166,6 +179,10 @@ interface EntityReferenceSetRow extends QueryResultRow {
   primary_ref_id: string | null;
   reference_set_status: EntityReferenceSetStatus;
   updated_at: Date;
+}
+
+interface EntityReferenceContextRow extends EntityRow, EntityReferenceSetRow {
+  entity_updated_at: Date;
 }
 
 interface ResolvedReferenceImageRow {
@@ -416,9 +433,18 @@ export class PostgresEntityRepository
     userId: string,
     organizationId: string | null = null,
   ): Promise<EntityReferenceContext | null> {
-    const result = await this.client.query<EntityRow & EntityReferenceSetRow>(
+    return this.findReferenceAdoptionContextByIdAndUserId(entityId,userId,organizationId);
+  }
+
+  public async findReferenceAdoptionContextByIdAndUserId(
+    entityId: string,
+    userId: string,
+    organizationId: string | null = null,
+  ): Promise<EntityReferenceAdoptionContext | null> {
+    const result = await this.client.query<EntityReferenceContextRow>(
       `
       SELECT entities.*,
+             entities.updated_at AS entity_updated_at,
              reference_sets.entity_id,
              reference_sets.reference_images,
              reference_sets.primary_ref_id,
@@ -653,9 +679,12 @@ export class PostgresEntityRepository
     images: EntityReferenceImage[];
     primaryRefId: string;
     promptSupplement?: string | null;
-  }): Promise<EntityReferenceSet | null> {
-    const runner = this.transactionRunner?.transaction.bind(this.transactionRunner)
-      ?? this.client.transaction?.bind(this.client);
+    expectedUpdatedAt?: string;
+    expectedEntityUpdatedAt?: string;
+  }, boundClient?: DatabaseClient): Promise<EntityReferenceSet | null> {
+    const runner = boundClient === undefined
+      ? this.transactionRunner?.transaction.bind(this.transactionRunner) ?? this.client.transaction?.bind(this.client)
+      : async <T>(work: (client: DatabaseClient) => Promise<T>): Promise<T> => work(boundClient);
     if (runner === undefined) {
       throw new Error('EntityRepository requires transaction support to save references');
     }
@@ -667,13 +696,14 @@ export class PostgresEntityRepository
           organizationId: input.organizationId ?? null,
         });
       }
-      const current = await transactionClient.query<EntityReferenceSetRow>(
+      const current = await transactionClient.query<EntityReferenceSetRow & { entity_updated_at: Date }>(
         `
         SELECT reference_sets.entity_id,
                reference_sets.reference_images,
                reference_sets.primary_ref_id,
                reference_sets.status AS reference_set_status,
-               reference_sets.updated_at
+               reference_sets.updated_at,
+               entities.updated_at AS entity_updated_at
         FROM reference_sets
         INNER JOIN entities ON entities.id = reference_sets.entity_id
         INNER JOIN works ON works.id = entities.work_id
@@ -691,10 +721,11 @@ export class PostgresEntityRepository
                   AND organization_members.status = 'active'
               )
             )
-          )
-        FOR UPDATE OF reference_sets
+          ) AND ($4::timestamptz IS NULL OR date_trunc('milliseconds',reference_sets.updated_at) = date_trunc('milliseconds',$4::timestamptz))
+            AND ($5::timestamptz IS NULL OR date_trunc('milliseconds',entities.updated_at) = date_trunc('milliseconds',$5::timestamptz))
+        FOR UPDATE OF reference_sets,entities
         `,
-        [input.entityId, input.userId, input.organizationId ?? null],
+        [input.entityId,input.userId,input.organizationId??null,input.expectedUpdatedAt??null,input.expectedEntityUpdatedAt??null],
       );
 
       const currentRow = current.rows[0];
@@ -1099,8 +1130,8 @@ function mapEntityRow(row: EntityRow): Entity {
 }
 
 function mapEntityReferenceContextRow(
-  row: EntityRow & EntityReferenceSetRow,
-): EntityReferenceContext {
+  row: EntityReferenceContextRow,
+): EntityReferenceAdoptionContext {
   return {
     entityId: row.id,
     workId: row.work_id,
@@ -1111,6 +1142,7 @@ function mapEntityReferenceContextRow(
     structuredFields: toJsonObject(row.structured_fields),
     promptSupplement: row.prompt_supplement,
     status: row.status,
+    entityUpdatedAt:row.entity_updated_at,
     referenceSet: mapReferenceSetRow(row),
   };
 }

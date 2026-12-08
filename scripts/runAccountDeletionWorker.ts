@@ -15,6 +15,7 @@ import { env } from '../src/lib/env.js';
 import { sanitizePersistedErrorMessage } from '../src/lib/errorSanitizer.js';
 import { assertProductionRuntimeConfig } from '../src/lib/runtimeGuards.js';
 import { assertCreditRecoverySchema } from '../src/lib/creditRecoverySchemaGuard.js';
+import { attestRuntimeSchema } from '../src/lib/runtimeSchemaAttestation.js';
 import { PostgresAccountDeletionRepository } from '../src/repositories/AccountDeletionRepository.js';
 import { AccountDeletionService } from '../src/services/account/AccountDeletionService.js';
 import { createFencedStateReferenceRuntime } from '../src/infrastructure/state/FencedStateReferenceRuntime.js';
@@ -30,7 +31,9 @@ async function main(): Promise<void> {
     );
   }
 
-  const repository = new PostgresAccountDeletionRepository(db, db);
+  const runtime = await attestRuntimeSchema(db);
+  const repository = new PostgresAccountDeletionRepository(db, db, runtime.repositoryProfile,
+    { agentImageStorageSchemaAvailable: runtime.capabilities.workChatAgent });
   const service = new AccountDeletionService(
     repository,
     createStripeAccountSubscriptionCancellation(config.stripeSecretKey),

@@ -755,6 +755,74 @@ export class PostgresGenerationJobRepository
     });
   }
 
+  /** Server-only cancellation after an agent run/job link has been locked and
+   * validated by AgentCancellationRecoveryService. This deliberately checks
+   * immutable job ownership/tenant identity but not current membership. */
+  public async cancelAgentGenerationJob(
+    jobId:string,
+    actorUserId:string,
+    organizationId:string|null,
+  ):Promise<GenerationJob|null>{
+    const candidate=await this.findAgentCancellationCandidate(jobId,actorUserId,organizationId);
+    if(candidate===null)return null;
+    if(candidate.status!=='queued'&&candidate.status!=='processing')return candidate;
+    let requested:GenerationJob|null;
+    if(candidate.status==='processing'){
+      requested=await this.requestAgentProcessingCancellation(this.client,jobId,actorUserId,organizationId);
+    }else{
+      const transactionRunner=this.requireTransactionRunnerForCancellation();
+      requested=await transactionRunner.transaction(async(transactionClient)=>{
+        const lockedBalance=await this.lockCancellationBalance(transactionClient,candidate);
+        const lockedResult=await transactionClient.query<GenerationJobRow>(
+          `SELECT * FROM generation_jobs WHERE id=$1::uuid AND user_id=$2::uuid
+             AND organization_id IS NOT DISTINCT FROM $3::uuid FOR UPDATE`,
+          [jobId,actorUserId,organizationId],
+        );
+        const row=lockedResult.rows[0];
+        if(row===undefined)return null;
+        const locked=mapGenerationJobRow(row);
+        if(locked.status==='processing')return this.requestAgentProcessingCancellation(transactionClient,jobId,actorUserId,organizationId);
+        if(locked.status!=='queued'||locked.commitStartedAt!==null)return locked.status==='cancelled'?locked:null;
+        const result=await transactionClient.query<GenerationJobRow>(
+          `UPDATE generation_jobs SET cancel_requested_at=COALESCE(cancel_requested_at,NOW()),
+             cancel_requested_by=COALESCE(cancel_requested_by,$2::uuid),status='cancelled',
+             cancelled_at=COALESCE(cancelled_at,NOW()),completed_at=COALESCE(completed_at,NOW()),error_message=NULL,
+             result=COALESCE(result,'{}'::jsonb)||jsonb_build_object('progress_stage','cancelled','progress_message','Generation was stopped.','progress_updated_at',NOW())
+           WHERE id=$1::uuid AND user_id=$2::uuid AND organization_id IS NOT DISTINCT FROM $3::uuid
+             AND status='queued' AND commit_started_at IS NULL RETURNING *`,
+          [jobId,actorUserId,organizationId],
+        );
+        const cancelledRow=result.rows[0];
+        if(cancelledRow===undefined)return null;
+        const cancelled=mapGenerationJobRow(cancelledRow);
+        await this.settleCancelledJob(transactionClient,cancelled,actorUserId,lockedBalance);
+        return cancelled;
+      });
+    }
+    if(requested?.status==='processing')await this.finalizeCancellation(jobId);
+    return this.findAgentCancellationCandidate(jobId,actorUserId,organizationId);
+  }
+
+  private async findAgentCancellationCandidate(jobId:string,userId:string,organizationId:string|null):Promise<GenerationJob|null>{
+    const result=await this.client.query<GenerationJobRow>(
+      `SELECT * FROM generation_jobs WHERE id=$1::uuid AND user_id=$2::uuid
+         AND organization_id IS NOT DISTINCT FROM $3::uuid`,[jobId,userId,organizationId]);
+    return result.rows[0]===undefined?null:mapGenerationJobRow(result.rows[0]);
+  }
+
+  private async requestAgentProcessingCancellation(
+    client:DatabaseClient,jobId:string,userId:string,organizationId:string|null,
+  ):Promise<GenerationJob|null>{
+    const result=await client.query<GenerationJobRow>(
+      `UPDATE generation_jobs SET cancel_requested_at=COALESCE(cancel_requested_at,NOW()),
+         cancel_requested_by=COALESCE(cancel_requested_by,$2::uuid),
+         result=COALESCE(result,'{}'::jsonb)||jsonb_build_object('progress_stage','cancellation_requested',
+           'progress_message','Stop requested. The current safe step will finish before stopping.','progress_updated_at',NOW())
+       WHERE id=$1::uuid AND user_id=$2::uuid AND organization_id IS NOT DISTINCT FROM $3::uuid
+         AND status='processing' AND commit_started_at IS NULL RETURNING *`,[jobId,userId,organizationId]);
+    return result.rows[0]===undefined?null:mapGenerationJobRow(result.rows[0]);
+  }
+
   private async findCancellationCandidate(
     jobId: string,
     userId: string,

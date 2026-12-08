@@ -67,6 +67,7 @@ vi.mock('lucide-react-native', () => ({
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 34 }) }));
 vi.mock('@/screens/MangaScreen', () => ({ MangaScreen: () => null }));
 vi.mock('@/screens/AssetsScreen', () => ({ AssetsScreen: () => null }));
+vi.mock('@/screens/AgentChatScreen', () => ({ AgentChatScreen: () => null }));
 
 vi.mock('@/screens/AccountScreen', () => ({ AccountScreen: () => null }));
 vi.mock('@/screens/CharactersScreen', () => ({ CharactersScreen: () => null }));
@@ -96,10 +97,10 @@ describe('MainTabs dirty-state guard', () => {
     resolveDirtyEditors.mockReset();
   });
 
-  it('閲覧権限がある場合は編集・アセット・マイページの3タブを表示する', async () => {
+  it('閲覧権限がある場合は編集・アセット・チャット・マイページを表示する', async () => {
     await act(async () => { create(<MainTabs />); });
-    expect(screenProps.map((screen) => screen.name)).toEqual(['Story', 'Characters', 'Account']);
-    expect(screenProps.map((screen) => screen.options.title)).toEqual(['編集', 'アセット', 'マイページ']);
+    expect(screenProps.map((screen) => screen.name)).toEqual(['Story', 'Characters', 'Chat', 'Account']);
+    expect(screenProps.map((screen) => screen.options.title)).toEqual(['編集', 'アセット', 'チャット', 'マイページ']);
     expect(navigatorProps?.screenOptions?.tabBarStyle).toMatchObject({ height: 106, paddingBottom: 43 });
   });
 
@@ -174,10 +175,10 @@ describe('MainTabs dirty-state guard', () => {
     expect(event.preventDefault).not.toHaveBeenCalled();
     expect(resolveDirtyEditors).not.toHaveBeenCalled();
   });
-  it('英語ではEdit・Assets・My Pageを表示する', async () => {
+  it('英語ではEdit・Assets・Chat・My Pageを表示する', async () => {
     language = 'en';
     await act(async () => { create(<MainTabs />); });
-    expect(screenProps.map((screen) => screen.options.title)).toEqual(['Edit', 'Assets', 'My Page']);
+    expect(screenProps.map((screen) => screen.options.title)).toEqual(['Edit', 'Assets', 'Chat', 'My Page']);
   });
 
   it('連続タップ後に未保存確認が完了した場合は最後のタブ要求だけを適用する', async () => {

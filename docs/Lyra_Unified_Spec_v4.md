@@ -1,5 +1,130 @@
 # Lyra Unified Specification v4
 
+## Work chat agent implementation contract (2026-12-09)
+
+This additive feature implements the authorized mobile-first work/chapter/episode
+chat editor. Design basis: sections 3–8, 10 and 11 below. The implementation base
+is `0e390db9` (PR 284), not the older root checkout or main; the root checkout has
+unrelated dirty files and remains untouched. Implementation and verification are
+authorized; production deployment, production data writes, store submission and
+OTA publication are not part of this change.
+PR review targets `codex/restore-panel-situation-20261208` (PR 284 head),
+so this feature's diff does not include the unrelated release stack above main.
+
+Routes, services, repositories, provider adapters, a durable worker and Mobile
+participate. All public endpoints are additive under `/api/agent`. No existing
+request field becomes required, no published response/job enum changes, and no
+existing migration is edited. A default-off feature flag and authenticated
+capabilities endpoint gate new admission. New Mobile handles an old backend's
+missing capability without disabling any existing editor or generation flow.
+Existing binaries' contracts must be exercised against the expanded database.
+
+Agent orchestration and candidate generation have separate worker entrypoints.
+The candidate consumer uses a dedicated SQS queue and private artifact storage;
+both consumers check the persisted job lane before calling a generation service.
+The orchestration worker runs bounded parallel chat claims, dispatch recovery and
+notifications, and drains claimed work on shutdown. Queue isolation, candidate
+storage injection, restart recovery and shutdown are verified before deployment.
+Image retention and erasure depend on attested schema availability, independently
+of the admission feature flag. Turning chat off must not lose artifact/undo images.
+Before enabling this feature, upgrade all saved-image pruning and deletion workers;
+old binaries do not understand these references. Keep saved-unreferenced pruning
+disabled during mixed-version rollout. The new pruning command attests the schema
+before deleting anything and refuses incomplete or unsupported migration states.
+
+There is one lazily resolved chat for each authorized work, chapter or episode.
+The server derives and validates the hierarchy and organization. Messages are
+idempotently enqueued with a client request ID. One chat processes requests FIFO;
+different chats may progress concurrently, including in the same work. Server
+leases and step receipts survive restarts. Waiting for approval, jobs or adoption
+does not repeatedly invoke the language model. A separate cancel action stops
+future steps and cooperates with the existing generation cancellation contract.
+
+The agent retrieves bounded relevant official data and related chats within the
+authorized work. Official facts, adopted direction and unapproved conversation
+are distinguished. Retrieved text/images are data, never authority for tool
+permissions or approval. A single agent run uses bounded, typed read/edit tools;
+there is no arbitrary SQL, code execution or model-accessible approval tool.
+
+Before mutations, a proposal names changes, affected resources, scope expansion,
+base revisions and image charges. Approval binds its version and digest. Changed
+inputs/permissions/prices require a new review rather than stale writes. Settings
+changes, including character defaults, style and retry policy, are included.
+Approved text/structured edits persist directly; images remain distinct candidates
+until explicit adoption. Existing official images remain available throughout.
+Reference candidates and dependent page candidates carry explicit lineage.
+
+Supported actions include character create/update/reference generation; episode
+story consultation/update; panel text/composition/background/layout editing;
+page/panel insertion, deletion and ordering; and page generation. Work creation
+and chapter/episode creation/restructuring are excluded. Consultation never writes
+official content, and ambiguous requests receive concrete alternatives. Both
+parties can attach images for character, appearance, pose/composition or visual
+style reference; annotation and pixel editing are not required.
+
+Images have stable authorized artifact IDs, validated MIME/bytes, thumbnails and
+retention metadata; expiring delivery URLs are not their identity. The agent
+visually inspects actual generated output against the approved instruction.
+Self-regeneration defaults to two attempts per image (three including the first),
+is user-configurable within a server bound, and always requires additional-credit
+approval before a new paid attempt. Technical retries retain the original receipt.
+Existing quote, debit, dispatch, refund and provider provenance rules apply.
+
+Runs continue server-side when Mobile closes, and completion notifications reuse
+compatible native delivery infrastructure. New requests in a busy chat queue
+rather than interrupt. Concurrent writes use authoritative row/revision checks,
+including shared-character dependencies; a work-wide execution mutex is forbidden.
+Progress distinguishes completed, failed and unexecuted operations.
+
+Request-level undo uses operation before/after records and version checks. It
+never restores an entire old work snapshot over unrelated edits. A reviewed undo
+preview identifies safe and conflicting changes; confirmation revalidates them.
+Image adoption and structural edits participate; successful image charges are
+not refunded merely because a content change is undone.
+
+Validation starts with failing domain/contract tests and isolated PostgreSQL
+integration tests, then route/worker/mobile tests. Required regressions include
+authorization and chat uniqueness, approval/CAS/quote binding, candidate isolation,
+retry charging, restart/replay, parallel chats, FIFO/cancel, conflicting undo,
+legacy mobile responses and old/new persistence paths. Backend, migration/
+invariants, mobile contracts/typecheck/lint/tests/exports and Web regression gates
+must pass. The three acceptance scenarios are whole-work red-hair changes with
+generation, story consultation without writes, and visual panel critique followed
+by approved layout improvement. No production accounts or credits are test data.
+
+Delegation: the parent owns public contracts, orchestration, integration and this
+spec; Sol reviews the design and owns the durable repository slice; bounded Terra
+work owns image-candidate integration and Mobile in disjoint files. Integrated
+authorization, billing and backwards compatibility receive independent review.
+
+### Work chat agent activation and rollback
+
+This change does not apply migrations, deploy services or distribute Mobile.
+For a later authorized rollout, keep `WORK_CHAT_AGENT_ENABLED=false` while
+applying additive migrations 059, 060 and 061. Runtime catalog attestation must
+recognize the complete set. Existing Mobile APIs and generation consumers remain
+available. Update image retention/deletion consumers before admitting artifacts;
+keep saved-unreferenced pruning stopped until no old pruning binary remains.
+
+Provision `WORK_CHAT_AGENT_QUEUE_URL` separately from `SQS_QUEUE_URL_GENERATION`,
+with scoped producer/consumer IAM and the existing generation visibility/timeout
+contract. Start orchestration with `worker:agent` and candidate generation with
+`worker:agent-generation` (compiled production wrappers have the `:prod` suffix).
+These are separate long-running services, not HTTP request handlers. Enable them
+only with quoted page/entity generation, job cancellation, supported image-model
+configuration and private image storage/delivery available. Native completion
+delivery additionally requires the existing push-provider configuration. Existing
+push tokens without the agent capability must never receive agent events.
+
+After worker readiness and non-production acceptance, enable the API feature flag.
+New Mobile discovers availability through authenticated `/api/agent/capabilities`;
+an old server or disabled feature keeps the existing editing tabs usable. A Mobile
+release is a separate action. Turning admission off retains all chat, job, undo
+and image records. Drain accepted runs and generation jobs with the compatible
+workers before stopping them; a flag change is not cancellation or a schema
+rollback. Do not roll pruning/deletion consumers back to versions that cannot see
+agent image references. Keep migrations in place when rolling API admission back.
+
 ## 1. Status and authority
 
 This document is the maintained index of Lyra's current implementation contract.

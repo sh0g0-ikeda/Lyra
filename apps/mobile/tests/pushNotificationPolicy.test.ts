@@ -12,6 +12,8 @@ const ids = {
   chapter: '44444444-4444-4444-8444-444444444444',
   episode: '55555555-5555-4555-8555-555555555555',
   page: '66666666-6666-4666-8666-666666666666'
+  ,chat: '77777777-7777-4777-8777-777777777777'
+  ,run: '88888888-8888-4888-8888-888888888888'
 };
 
 describe('push notification navigation policy', () => {
@@ -35,6 +37,13 @@ describe('push notification navigation policy', () => {
       pageId: ids.page,
       entityId: null
     });
+  });
+
+  it('agent通知はjob_idなしの限定payloadだけをChatへの選択情報として受け付ける', () => {
+    const data = parsePushNavigationData({ target_tab: 'AgentChat', organization_id: ids.organization, work_id: ids.work, agent_chat_id: ids.chat, agent_run_id: ids.run, event: 'action_required' });
+    expect(data).not.toBeNull();
+    expect(pushNavigationSelection(data!)).toMatchObject({ organizationId: ids.organization, workId: ids.work });
+    expect(parsePushNavigationData({ target_tab: 'AgentChat', job_id: ids.job, organization_id: ids.organization, work_id: ids.work, agent_chat_id: ids.chat, agent_run_id: ids.run, event: 'terminal' })).toBeNull();
   });
 
   it('文章・未知field・不正UUID・target不整合を拒否する', () => {

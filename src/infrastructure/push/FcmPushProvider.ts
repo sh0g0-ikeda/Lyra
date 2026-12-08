@@ -1,6 +1,5 @@
 import { JWT } from 'google-auth-library';
 
-import type { PushNavigationPayload } from '../../domain/pushNotification.js';
 import {
   PushProviderError,
   type NativePushMessage,
@@ -181,7 +180,7 @@ export class FetchFcmHttpClient implements FcmHttpPort {
 }
 
 function toProviderData(
-  data: PushNavigationPayload,
+  data: NativePushMessage['data'],
 ): Record<string, string> {
   const result: Record<string, string> = {};
   for (const [key, value] of Object.entries(data)) {

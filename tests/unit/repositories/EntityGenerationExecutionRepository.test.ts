@@ -80,13 +80,15 @@ describe('PostgresEntityGenerationExecutionRepository', () => {
 
     expect(completed).toBe(true);
     expect(client.queries[0]).toContain('pg_advisory_xact_lock');
-    expect(client.queries[1]).toContain("status = 'completed'");
-    expect(client.queries[1]).toContain('cancel_requested_at IS NULL');
-    expect(client.queries[1]).toContain('commit_started_at IS NOT NULL');
+    const completionSql = client.queries.find((sql) => sql.includes("status = 'completed'"));
+    expect(completionSql).toContain("status = 'completed'");
+    expect(completionSql).toContain('cancel_requested_at IS NULL');
+    expect(completionSql).toContain('commit_started_at IS NOT NULL');
     expect(client.queries.some((sql) =>
       sql.includes('INSERT INTO mobile_push_notification_outbox')
     )).toBe(true);
-    expect(client.valuesList[1]?.[2]).toBe(
+    const completionIndex = client.queries.findIndex((sql) => sql.includes("SET status = 'completed'"));
+    expect(client.valuesList[completionIndex]?.[2]).toBe(
       JSON.stringify({
         structured_fields: {
           first_impression: 'quiet_neat',

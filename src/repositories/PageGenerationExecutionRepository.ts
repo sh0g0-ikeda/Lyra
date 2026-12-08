@@ -32,6 +32,10 @@ export interface CompletePageGenerationInput extends ImageProvenance {
   providerPromptBytes?: number;
   promptMetadata: PagePromptCompilationMetadata;
   stageTimingsMs?: PageGenerationStageTimingsMs;
+  artifactMimeType?: 'image/jpeg' | 'image/png' | 'image/webp';
+  artifactSizeBytes?: number;
+  artifactThumbnailS3Key?: string;
+  agentCandidate?: { artifactId:string; chatId:string; runId:string; stepId:string; workId:string; targetRevision:string; sourceArtifactIds:string[]; regenerationCount:number; previousStatus:PageStatus; previousGenerationMode:PageGenerationMode|null };
 }
 
 export interface FailPageGenerationInput {
@@ -205,6 +209,56 @@ export class PostgresPageGenerationExecutionRepository implements PageGeneration
   public async completePageGeneration(input: CompletePageGenerationInput): Promise<boolean> {
     return this.client.transaction(async (transactionClient) => {
       await lockMobilePushTokenRegistryForTerminalSettlement(transactionClient);
+      if (input.agentCandidate !== undefined) {
+        if (input.artifactMimeType === undefined || input.artifactSizeBytes === undefined || input.artifactThumbnailS3Key === undefined
+          || input.artifactSizeBytes < 1 || input.artifactSizeBytes > 5 * 1024 * 1024) return false;
+        // Lock and validate every participant before the first write. Returning
+        // false after a partial update would commit a released page with no
+        // durable artifact/job receipt.
+        const locked = await transactionClient.query<GenerationJobRow>(
+          `SELECT job.* FROM generation_jobs job
+           JOIN agent_image_artifacts artifact ON artifact.id=$3::uuid
+           JOIN pages page ON page.id=$4::uuid
+           WHERE job.id=$1::uuid AND job.user_id=$2::uuid AND job.job_type='page_generate'
+             AND job.status='processing' AND job.cancel_requested_at IS NULL AND job.cancelled_at IS NULL AND job.commit_started_at IS NOT NULL
+             AND artifact.chat_id=$5::uuid AND artifact.run_id=$6::uuid AND artifact.step_id=$7::uuid
+             AND artifact.work_id=$8::uuid AND artifact.owner_user_id=$2::uuid
+             AND artifact.organization_id IS NOT DISTINCT FROM $9::uuid
+             AND artifact.status='candidate' AND artifact.target_type='page' AND artifact.target_id=$4::uuid
+             AND artifact.target_revision=$10 AND artifact.upload_state='ready'
+             AND (artifact.generation_job_id IS NULL OR artifact.generation_job_id=$1::uuid)
+             AND page.status='generating'
+           FOR UPDATE OF job,artifact,page`,
+          [input.jobId,input.userId,input.agentCandidate.artifactId,input.pageId,input.agentCandidate.chatId,input.agentCandidate.runId,
+            input.agentCandidate.stepId,input.agentCandidate.workId,input.organizationId??null,input.agentCandidate.targetRevision],
+        );
+        if (locked.rows[0] === undefined) return false;
+        await transactionClient.query<PageUpdateRow>(
+          `UPDATE pages SET status=$2::text,generation_mode=$3::text,updated_at=NOW() WHERE id=$1::uuid`,
+          [input.pageId,input.agentCandidate.previousStatus,input.agentCandidate.previousGenerationMode],
+        );
+        await transactionClient.query<PageUpdateRow>(
+          `UPDATE agent_image_artifacts SET generation_job_id=$2::uuid,s3_key=$3::text,mime_type=$4,size_bytes=$5,
+             thumbnail_s3_key=$7::text,provenance=provenance || $6::jsonb,updated_at=NOW()
+           WHERE id=$1::uuid RETURNING id`,
+          [input.agentCandidate.artifactId,input.jobId,input.s3Key,input.artifactMimeType,input.artifactSizeBytes,
+            JSON.stringify({
+              cdn_url:input.cdnUrl,generation_mode:input.generationMode,generated_at:input.generatedAt,
+              ...toImageProvenanceRecord(input),
+            }),input.artifactThumbnailS3Key],
+        );
+        const result = await transactionClient.query<GenerationJobRow>(
+          `UPDATE generation_jobs SET status='completed',result=COALESCE(result,'{}'::jsonb)||$3::jsonb,
+             openai_request_id=$4::text,completed_at=NOW()
+           WHERE id=$1::uuid AND user_id=$2::uuid RETURNING *`,
+          [input.jobId,input.userId,JSON.stringify({agent_candidate:true,artifact_id:input.agentCandidate.artifactId,
+            s3_key:input.s3Key,cdn_url:input.cdnUrl,...toImageProvenanceRecord(input)}),input.openaiRequestId],
+        );
+        const completed = result.rows[0];
+        if (completed === undefined) throw new Error('Failed to persist agent page candidate completion');
+        await enqueueTerminalGenerationJobNotificationAfterRegistryLock(transactionClient,completed,'completed',this.schemaProfile);
+        return true;
+      }
       const pageUpdate = await transactionClient.query<PageUpdateRow>(
         `
         UPDATE pages

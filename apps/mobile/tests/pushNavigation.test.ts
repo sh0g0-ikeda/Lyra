@@ -29,7 +29,7 @@ describe('push notification navigation', () => {
       pageId: null,
       entityId: data.entity_id
     });
-    expect(navigate).toHaveBeenCalledWith('Characters');
+    expect(navigate).toHaveBeenCalledWith(data);
   });
 
   it('jobが権限外またはdirty遷移がキャンセルされた場合は画面を変えない', async () => {
@@ -53,5 +53,13 @@ describe('push notification navigation', () => {
       })
     ).resolves.toBe(false);
     expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('agent通知はjob lookupをせず、選択を確定してopaque chat/run IDを渡す', async () => {
+    const agentData = { target_tab: 'AgentChat', organization_id: null, work_id: data.work_id, agent_chat_id: data.job_id, agent_run_id: data.entity_id, event: 'action_required' } as const;
+    const getJob = vi.fn(); const updateSelection = vi.fn().mockResolvedValue(true); const navigate = vi.fn().mockReturnValue(true);
+    await expect(handlePushNavigation(agentData, { getJob, updateSelection, navigate })).resolves.toBe(true);
+    expect(getJob).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledWith(agentData);
   });
 });

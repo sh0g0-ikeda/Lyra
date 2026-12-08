@@ -12,6 +12,7 @@ import {
   describeRuntimeSchema,
   prepareCanonicalRuntimeSchema,
   readRuntimeSchemaCatalog,
+  WORK_CHAT_AGENT_RUNTIME_MIGRATIONS,
   WORK_BOOTSTRAP_RUNTIME_MIGRATIONS,
 } from '../../src/lib/runtimeSchemaAttestation.js';
 import { assertAttestedRuntimeCapabilities } from '../../src/lib/runtimeGuards.js';
@@ -108,32 +109,76 @@ describePostgres('runtime schema attestation PostgreSQL boundary', () => {
     }
   }, 120_000);
 
+  it('059から061の完全なcatalogだけをagent capabilityとして認定し、partialまたはindex欠損を拒否する', async () => {
+    const { database, pool } = await isolatedDatabase('work_chat_agent');
+    const directory = await mkdtemp(join(tmpdir(), 'lyra-pre-work-chat-agent-'));
+    try {
+      for (const filename of await readdir(join(process.cwd(), 'migrations'))) {
+        if (/^0(?:0[1-9]|[1-4][0-9]|5[0-8])_.+\.sql$/u.test(filename)) {
+          await copyFile(join(process.cwd(), 'migrations', filename), join(directory, filename));
+        }
+      }
+      await withPostgresTestMigrationLock(admin, () => runPendingMigrations(database, { migrationsDir: directory }));
+      const before = await attestRuntimeSchema(database);
+      expect(before.capabilities.workChatAgent).toBeUndefined();
+
+      await copyFile(join(process.cwd(), 'migrations', '059_add_work_chat_agent.sql'), join(directory, '059_add_work_chat_agent.sql'));
+      await withPostgresTestMigrationLock(admin, () => runPendingMigrations(database, { migrationsDir: directory }));
+      await expect(attestRuntimeSchema(database)).rejects.toThrow('SCHEMA_UNSUPPORTED');
+
+      await copyFile(join(process.cwd(), 'migrations', '060_add_agent_image_artifacts.sql'), join(directory, '060_add_agent_image_artifacts.sql'));
+      await withPostgresTestMigrationLock(admin, () => runPendingMigrations(database, { migrationsDir: directory }));
+      await expect(attestRuntimeSchema(database)).rejects.toThrow('SCHEMA_UNSUPPORTED');
+
+      await copyFile(join(process.cwd(), 'migrations', '061_add_agent_worker_notifications.sql'), join(directory, '061_add_agent_worker_notifications.sql'));
+      await withPostgresTestMigrationLock(admin, () => runPendingMigrations(database, { migrationsDir: directory }));
+      const after = await attestRuntimeSchema(database);
+      expect(after.capabilities.workChatAgent).toBe(true);
+      expect(WORK_CHAT_AGENT_RUNTIME_MIGRATIONS.at(-1)).toBe('061_add_agent_worker_notifications.sql');
+
+      await pool.query('DROP INDEX agent_generation_dispatches_claim');
+      await expect(attestRuntimeSchema(database)).rejects.toThrow('SCHEMA_UNSUPPORTED');
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   it('fresh canonical schemaはactive jobが存在しても許可し物理story metadata列を要求しない', async () => {
     const { pool, database } = await isolatedDatabase('canonical');
-    await withPostgresTestMigrationLock(admin, () => runPendingMigrations(database));
-    const userId = randomUUID();
-    await pool.query('INSERT INTO users(id,supabase_id,email) VALUES($1,$2,$3)', [
-      userId,
-      `runtime-schema-${userId}`,
-      `${userId}@example.invalid`,
-    ]);
-    await pool.query(
-      "INSERT INTO generation_jobs(user_id,job_type,status,credit_cost,params) VALUES($1,'page_generate','queued',0,'{}')",
-      [userId],
-    );
+    const directory = await mkdtemp(join(tmpdir(), 'lyra-canonical-58-'));
+    try {
+      for (const filename of await readdir(join(process.cwd(), 'migrations'))) {
+        if (/^0(?:0[1-9]|[1-4][0-9]|5[0-8])_.+\.sql$/u.test(filename)) {
+          await copyFile(join(process.cwd(), 'migrations', filename), join(directory, filename));
+        }
+      }
+      await withPostgresTestMigrationLock(admin, () => runPendingMigrations(database, { migrationsDir: directory }));
+      const userId = randomUUID();
+      await pool.query('INSERT INTO users(id,supabase_id,email) VALUES($1,$2,$3)', [
+        userId,
+        `runtime-schema-${userId}`,
+        `${userId}@example.invalid`,
+      ]);
+      await pool.query(
+        "INSERT INTO generation_jobs(user_id,job_type,status,credit_cost,params) VALUES($1,'page_generate','queued',0,'{}')",
+        [userId],
+      );
 
-    const catalog = await readRuntimeSchemaCatalog(database, { includeFunctionBodies: true, includeLegacyAttributes: true });
-    expect(describeRuntimeSchema(catalog)).toEqual({ kind: 'canonical_fresh_v1', failures: [] });
-    const attested = await attestCanonicalRuntimeSchema(database);
-    const attestedSecurityRuntime = await attestRuntimeSchema(database);
-    expect(attested).toBe('canonical_fresh_v1');
-    const physical = await pool.query(`
-      SELECT column_name FROM information_schema.columns
-      WHERE table_schema = CURRENT_SCHEMA() AND table_name = 'pages'
-        AND column_name IN ('story_source_scene_ids','story_page_purpose','story_continuity_note')
-    `);
-    expect(physical.rows).toEqual([]);
-    expect(() => assertAttestedRuntimeCapabilities(attestedSecurityRuntime, {})).not.toThrow();
+      const catalog = await readRuntimeSchemaCatalog(database, { includeFunctionBodies: true, includeLegacyAttributes: true });
+      expect(describeRuntimeSchema(catalog)).toEqual({ kind: 'canonical_fresh_v1', failures: [] });
+      const attested = await attestCanonicalRuntimeSchema(database);
+      const attestedSecurityRuntime = await attestRuntimeSchema(database);
+      expect(attested).toBe('canonical_fresh_v1');
+      const physical = await pool.query(`
+        SELECT column_name FROM information_schema.columns
+        WHERE table_schema = CURRENT_SCHEMA() AND table_name = 'pages'
+          AND column_name IN ('story_source_scene_ids','story_page_purpose','story_continuity_note')
+      `);
+      expect(physical.rows).toEqual([]);
+      expect(() => assertAttestedRuntimeCapabilities(attestedSecurityRuntime, {})).not.toThrow();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   }, 120_000);
 
   (postgresVersion >= 180000 ? it : it.skip)('旧配信のproduction44拡張schemaでも055追加後に既存writerと一括生成を許可する', async () => {
@@ -180,6 +225,27 @@ describePostgres('runtime schema attestation PostgreSQL boundary', () => {
       const afterWorkBootstrap = await attestRuntimeSchema(database);
       expect(afterWorkBootstrap.repositoryProfile).toBe(before.repositoryProfile);
       expect(afterWorkBootstrap.capabilities.workBootstrap).toBe(true);
+
+      await copyFile(
+        join(process.cwd(), 'migrations', '059_add_work_chat_agent.sql'),
+        join(directory, '059_add_work_chat_agent.sql'),
+      );
+      await withPostgresTestMigrationLock(admin, () => runPendingMigrations(database, { migrationsDir: directory }));
+      await expect(attestRuntimeSchema(database)).rejects.toThrow('SCHEMA_UNSUPPORTED');
+      await copyFile(
+        join(process.cwd(), 'migrations', '060_add_agent_image_artifacts.sql'),
+        join(directory, '060_add_agent_image_artifacts.sql'),
+      );
+      await withPostgresTestMigrationLock(admin, () => runPendingMigrations(database, { migrationsDir: directory }));
+      await expect(attestRuntimeSchema(database)).rejects.toThrow('SCHEMA_UNSUPPORTED');
+      await copyFile(
+        join(process.cwd(), 'migrations', '061_add_agent_worker_notifications.sql'),
+        join(directory, '061_add_agent_worker_notifications.sql'),
+      );
+      await withPostgresTestMigrationLock(admin, () => runPendingMigrations(database, { migrationsDir: directory }));
+      const afterWorkChatAgent = await attestRuntimeSchema(database);
+      expect(afterWorkChatAgent.repositoryProfile).toBe(before.repositoryProfile);
+      expect(afterWorkChatAgent.capabilities.workChatAgent).toBe(true);
     } finally { await rm(directory, { recursive: true, force: true }); }
   }, 120_000);
 

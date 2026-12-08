@@ -362,6 +362,16 @@ class FakeOrganizationService {
 }
 
 describe('EntityGenerationWorkerService', () => {
+  it('agent markerが壊れている場合は画像providerを呼ばない',async()=>{
+    const executionRepository=new FakeExecutionRepository();
+    executionRepository.job=buildJob({params:{...buildJob().params,agent_candidate:{target_type:'entity'},
+      agent_generation_input:{version:1,instructions:'approved',references:[]}}});
+    const referenceGenerator=new FakeReferenceGenerator();
+    const service=buildService({executionRepository,referenceGenerator});
+    await expect(service.processJob('job-1')).resolves.toEqual({status:'processed',jobStatus:'failed'});
+    expect(referenceGenerator.input).toBeNull();
+  });
+
   it('明示Hy4 jobはOpenAI generatorを呼ばずfailedにして一度返金する', async () => {
     const executionRepository = new FakeExecutionRepository();
     executionRepository.job = buildJob({ params: {

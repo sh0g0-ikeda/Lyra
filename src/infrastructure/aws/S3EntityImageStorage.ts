@@ -30,6 +30,8 @@ export interface FinalizeEntityReferenceImageInput {
   entityId: string;
   refId: string;
   sourceS3Key: string;
+  /** Present only after the agent artifact repository authorized this exact source. */
+  agentArtifactSource?: { artifactId: string; workId: string };
 }
 
 export interface FinalizeEntityStateReferenceImageInput extends FinalizeEntityReferenceImageInput {
@@ -84,7 +86,11 @@ export class S3EntityImageStorage implements EntityImageStoragePort {
   public async finalizeReferenceImage(input: FinalizeEntityReferenceImageInput): Promise<StoredEntityImage> {
     const extension = readExtension(input.sourceS3Key);
     const destinationKey = `saved/${input.userId}/entities/${input.entityId}/${input.refId}.${extension}`;
-    ensureAllowedEntityReferenceSourceKey(input.sourceS3Key, input.userId, input.entityId);
+    if (input.agentArtifactSource === undefined) {
+      ensureAllowedEntityReferenceSourceKey(input.sourceS3Key, input.userId, input.entityId);
+    } else {
+      ensureAllowedAgentArtifactReferenceSourceKey(input.sourceS3Key,input.userId,input.agentArtifactSource);
+    }
 
     try {
       await this.client.send(
@@ -192,6 +198,17 @@ function ensureAllowedEntityReferenceSourceKey(sourceS3Key: string, userId: stri
     !allowedPrefixes.some((prefix) => sourceS3Key.startsWith(prefix))
   ) {
     throw new ConfigurationError('Entity reference source image key is outside the entity owner scope');
+  }
+}
+
+function ensureAllowedAgentArtifactReferenceSourceKey(
+  sourceS3Key:string,
+  userId:string,
+  source:{artifactId:string;workId:string},
+):void{
+  const prefix=`saved/${userId}/agent/${source.workId}/${source.artifactId}/reference.`;
+  if(hasUnsafeImageKeySyntax(sourceS3Key)||!sourceS3Key.startsWith(prefix)||!/^saved\/[0-9a-f-]+\/agent\/[0-9a-f-]+\/[0-9a-f-]+\/reference\.(?:png|jpe?g|webp)$/iu.test(sourceS3Key)){
+    throw new ConfigurationError('Agent artifact source image key does not match its authorized identity');
   }
 }
 

@@ -31,7 +31,8 @@ export interface PushNotificationRegistration {
 
 export async function registerPushNotifications(
   api: PushTokenApi,
-  locale: UiLanguage
+  locale: UiLanguage,
+  options: { workChatAgentV1?: boolean } = {}
 ): Promise<PushNotificationRegistration | null> {
   const platform = nativePushPlatform();
   if (!Device.isDevice || platform === null) {
@@ -63,7 +64,8 @@ export async function registerPushNotifications(
     installation_id: installationId,
     platform,
     device_token: token.data,
-    locale
+    locale,
+    ...(options.workChatAgentV1 === true ? { work_chat_agent_v1: true as const } : {})
   });
 
   const tokenSubscription = Notifications.addPushTokenListener((nextToken) => {
@@ -75,7 +77,8 @@ export async function registerPushNotifications(
         installation_id: installationId,
         platform,
         device_token: nextToken.data,
-        locale
+        locale,
+        ...(options.workChatAgentV1 === true ? { work_chat_agent_v1: true as const } : {})
       })
       .catch(() => undefined);
   });

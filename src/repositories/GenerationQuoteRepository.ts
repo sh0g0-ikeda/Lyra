@@ -56,10 +56,10 @@ export class PostgresGenerationQuoteRepository {
     );
     if (existing.rows.length > 0) throw new ConflictError('Request key was already used for another quote');
   }
-  public async markAccepted(client: DatabaseClient, quoteId: string, jobId: string, requestKey: string): Promise<void> {
+  public async markAccepted(client: DatabaseClient, quoteId: string, jobId: string, requestKey: string, delegatedDispatch = false): Promise<void> {
     const result=await client.query(
-      `UPDATE generation_quotes SET accepted_job_id=$2::uuid, request_key=$3::uuid, accepted_at=NOW(), dispatch_state='pending'
-       WHERE id=$1::uuid AND accepted_job_id IS NULL RETURNING id`, [quoteId,jobId,requestKey],
+      `UPDATE generation_quotes SET accepted_job_id=$2::uuid, request_key=$3::uuid, accepted_at=NOW(), dispatch_state=$4
+       WHERE id=$1::uuid AND accepted_job_id IS NULL RETURNING id`, [quoteId,jobId,requestKey,delegatedDispatch ? 'dispatched' : 'pending'],
     );
     if(result.rows.length!==1) throw new ConflictError('Quote acceptance receipt could not be saved');
   }

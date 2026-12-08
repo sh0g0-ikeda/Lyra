@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Pool, type QueryResultRow } from 'pg';
 import type { DatabaseClient, TransactionRunner } from '../../src/lib/db.js';
 
-const LOCAL_ADMIN_PORTS = new Set(['15432', '15433', '15435']);
+const LOCAL_ADMIN_PORTS = new Set(['15432', '15433', '15435', '15436']);
 const CI_ADMIN_PORTS = new Set(['5432', '5433']);
 const SYNTHETIC_DATABASE_NAME = /^lyra_(?:delupload|releasecompat)_[0-9]+_[a-f0-9]{32}$/u;
 

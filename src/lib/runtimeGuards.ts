@@ -5,8 +5,12 @@ export function assertAttestedRuntimeCapabilities(runtime: AttestedRuntime, conf
   ENTITY_STATE_REFERENCE_GENERATION_ENABLED?: boolean;
   STATE_REFERENCE_COPY_V2_ADMISSION_ENABLED?: boolean;
   GENERATION_BATCHES_ENABLED?: boolean;
+  WORK_CHAT_AGENT_ENABLED?: boolean;
 }): void {
   assertVerifiedRuntimeProof(runtime);
+  if (config.WORK_CHAT_AGENT_ENABLED === true && runtime.capabilities.workChatAgent !== true) {
+    throw new ConfigurationError('Work chat agent requires its attested schema');
+  }
   if (config.GENERATION_BATCHES_ENABLED === true && runtime.capabilities.generationBatches !== true) {
     throw new ConfigurationError('Generation batches require attested migration 055');
   }
@@ -76,6 +80,10 @@ interface RuntimeGuardConfig {
   OPENAI_BASE_URL?: string;
   OPENAI_TIMEOUT_MS?: number;
   SQS_QUEUE_URL_GENERATION?: string;
+  WORK_CHAT_AGENT_ENABLED?: boolean;
+  WORK_CHAT_AGENT_QUEUE_URL?: string;
+  GENERATION_QUOTES_ENABLED?: boolean;
+  GENERATION_JOB_CANCELLATION_ENABLED?: boolean;
   GENERATION_WORKER_WARM_ENABLED?: boolean;
   GENERATION_WORKER_SCALABLE_RESOURCE_ID?: string;
   SQS_GENERATION_VISIBILITY_TIMEOUT_SECONDS?: number;
@@ -190,6 +198,7 @@ export function assertProductionRuntimeConfig(
   config: RuntimeGuardConfig,
   nodeEnv = process.env.NODE_ENV,
 ): void {
+  assertWorkChatAgentRuntimeConfig(config);
   const appEnv = config.APP_ENV;
   if (config.GENERATION_WORKER_WARM_ENABLED === true &&
     (!config.AWS_REGION || !config.SQS_QUEUE_URL_GENERATION || !config.GENERATION_WORKER_SCALABLE_RESOURCE_ID)) {
@@ -572,6 +581,27 @@ export function assertProductionRuntimeConfig(
   }
 }
 
+/** Off means no extra deployment requirements. On requires a distinct queue;
+ * the old consumer cannot recognize candidate-only image publication. */
+export function assertWorkChatAgentRuntimeConfig(config: RuntimeGuardConfig): void {
+  if (config.WORK_CHAT_AGENT_ENABLED !== true) return;
+  if (!config.GENERATION_ENABLED || !config.PAGE_GENERATION_ENABLED || !config.ENTITY_GENERATION_ENABLED
+    || !config.GENERATION_QUOTES_ENABLED || !config.GENERATION_JOB_CANCELLATION_ENABLED
+    || !config.OPENAI_IMAGE_SUNBURST_ENABLED || !config.OPENAI_API_KEY || !config.S3_BUCKET_IMAGES
+    || config.LOCAL_IMAGE_FALLBACK_ENABLED || !config.WORK_CHAT_AGENT_QUEUE_URL || !config.SQS_QUEUE_URL_GENERATION) {
+    throw new ConfigurationError('Work chat agent requires enabled quoted generation, cancellation, GPT Image 2.5, durable storage and a dedicated queue');
+  }
+  const queueIdentity = (value: string): string => {
+    let url: URL;
+    try { url = new URL(value); } catch { throw new ConfigurationError('Work chat agent requires a valid dedicated queue URL'); }
+    if (url.protocol !== 'https:' || url.search || url.hash || url.username || url.password) throw new ConfigurationError('Work chat agent requires a valid dedicated queue URL');
+    return `${url.origin}${url.pathname.replace(/\/+$/u,'')}`;
+  };
+  if (queueIdentity(config.WORK_CHAT_AGENT_QUEUE_URL) === queueIdentity(config.SQS_QUEUE_URL_GENERATION)) {
+    throw new ConfigurationError('Work chat agent requires a dedicated queue separate from existing generation workers');
+  }
+}
+
 export function isDevAuthBypassRuntimeAllowed(
   appEnv: RuntimeGuardConfig['APP_ENV'],
   nodeEnv = process.env.NODE_ENV,
@@ -614,6 +644,7 @@ function validateStagingResourceIsolation(config: RuntimeGuardConfig, violations
     ['GOOGLE_LINK_WEB_RETURN_URI', config.GOOGLE_LINK_WEB_RETURN_URI],
     ['GOOGLE_LINK_MOBILE_RETURN_URI', config.GOOGLE_LINK_MOBILE_RETURN_URI],
     ['SQS_QUEUE_URL_GENERATION', config.SQS_QUEUE_URL_GENERATION],
+    ['WORK_CHAT_AGENT_QUEUE_URL', config.WORK_CHAT_AGENT_QUEUE_URL],
     ['SQS_QUEUE_URL_EXPORT', config.SQS_QUEUE_URL_EXPORT],
     ['S3_BUCKET_IMAGES', config.S3_BUCKET_IMAGES],
     ['IMAGES_CDN_BASE_URL', config.IMAGES_CDN_BASE_URL],

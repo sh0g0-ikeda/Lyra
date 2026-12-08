@@ -912,6 +912,23 @@ describe('PageGenerationWorkerService', () => {
     expect(creditService.refunds).toHaveLength(1);
   });
 
+  it('agent marker が壊れている時は provider を呼ばず failed にして refund する', async () => {
+    const executionRepository = new FakeExecutionRepository();
+    executionRepository.claimedJob = buildJob({
+      params: { ...buildJob().params, agent_candidate: { target_type: 'page' } },
+    });
+    const renderer = new FakeRenderer();
+    const creditService = new FakeCreditService();
+    const service = new PageGenerationWorkerService(
+      executionRepository,new FakePromptBuilder(),new FakePromptCompiler(),new FakeInputImageBuilder(),new FakePlanner(),renderer,new FakeStorage(),creditService,
+    );
+
+    await expect(service.processJob('job-1')).resolves.toEqual({ status: 'processed', jobStatus: 'failed' });
+    expect(renderer.calls).toEqual([]);
+    expect(executionRepository.failureInput?.errorMessage).toBe('Invalid agent candidate marker');
+    expect(creditService.refunds).toHaveLength(1);
+  });
+
   it('render 失敗時は job failed と page state restore にして refund する', async () => {
     const executionRepository = new FakeExecutionRepository();
     const renderer = new FakeRenderer();

@@ -1,9 +1,10 @@
 import { useEffect, useRef } from 'react';
 import * as Notifications from 'expo-notifications';
 
-import { navigateToLegacyTarget } from '@/navigation/navigationRef';
+import { navigateToPushTarget } from '@/navigation/navigationRef';
 import { handlePushNavigation } from '@/lib/pushNavigation';
 import { registerPushNotifications } from '@/lib/pushNotifications';
+import { AgentApi, type AgentRequestTransport } from '@/lib/agentApi';
 import { useAppState } from '@/state/appState';
 
 Notifications.setNotificationHandler({
@@ -23,7 +24,11 @@ export function PushNotificationCoordinator(): null {
     let active = true;
     let removeTokenListener: (() => void) | null = null;
 
-    void registerPushNotifications(api, language)
+    const transportOwner = api as unknown as { agentRequest: AgentRequestTransport };
+    const agentApi = new AgentApi(transportOwner.agentRequest.bind(transportOwner), null);
+    void agentApi.getCapabilities().catch(() => null).then((capabilities) => registerPushNotifications(api, language, {
+      workChatAgentV1: capabilities?.enabled === true && capabilities.contract_version === 1,
+    }))
       .then((registration) => {
         if (!active) {
           registration?.removeTokenListener();
@@ -46,7 +51,7 @@ export function PushNotificationCoordinator(): null {
           getJob: (jobId, organizationId) =>
             api.getJob(jobId, organizationId),
           updateSelection,
-          navigate: navigateToLegacyTarget
+          navigate: navigateToPushTarget
         }
       );
       if (navigated) {

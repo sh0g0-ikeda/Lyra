@@ -53,7 +53,7 @@ describe('synthetic PostgreSQL database safety guard', () => {
     })).toThrow();
   });
 
-  it.each(['15433', '15435'])('local専用port %sではCI opt-inなしでsynthetic databaseだけを許可する', (port) => {
+  it.each(['15433', '15435', '15436'])('local専用port %sではCI opt-inなしでsynthetic databaseだけを許可する', (port) => {
     const target = resolveSyntheticPostgresAdminTarget({
       appEnv: 'test',
       databaseUrl: `postgres://postgres:secret@localhost:${port}/lyra_test`,

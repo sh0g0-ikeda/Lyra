@@ -16,6 +16,8 @@ import { PostgresEpisodeStoryAutofillExecutionRepository } from '../src/reposito
 import { PostgresEpisodePlanPersistenceRepository } from '../src/repositories/EpisodePlanPersistenceRepository.js';
 import { PostgresPageGenerationExecutionRepository } from '../src/repositories/PageGenerationExecutionRepository.js';
 import { PostgresGenerationJobRepository } from '../src/repositories/GenerationJobRepository.js';
+import { GenerationWorkerLaneRepository } from '../src/repositories/GenerationWorkerLaneRepository.js';
+import type { AgentImageStoragePort } from '../src/services/agent/AgentArtifactService.js';
 import { PostgresOrganizationRepository } from '../src/repositories/OrganizationRepository.js';
 import { CreditService, type CreditServicePort } from '../src/services/credit/CreditService.js';
 import {
@@ -138,6 +140,7 @@ export interface StoryPageSkeletonWorkerPort {
 }
 
 export interface WorkerDependencies {
+  assertJobLane?: (jobId: string, jobType: string) => Promise<void>;
   episodeExportWorkerService?: EpisodeExportWorkerPort;
   quotedImportWorkerService?: Pick<QuotedImportWorkerService, 'processJob'>;
   pageGenerationWorkerService: PageGenerationWorkerPort;
@@ -147,6 +150,7 @@ export interface WorkerDependencies {
 }
 
 export interface WorkerDependencyOverrides {
+  agentGeneration?: { storage: AgentImageStoragePort; imageLoader: StoredImageLoaderPort };
   episodeExportWorkerService?: EpisodeExportWorkerPort;
   quotedImportWorkerService?: Pick<QuotedImportWorkerService, 'processJob'>;
   creditService?: CreditServicePort;
@@ -192,10 +196,17 @@ export function resolveWorkerDependencies(
   assertProductionRuntimeConfig(env);
   if (attestedRuntime !== undefined) assertAttestedRuntimeCapabilities(attestedRuntime, env);
   const persistenceProfile = attestedRuntime?.repositoryProfile ?? env.LYRA_PERSISTENCE_PROFILE;
+  if (overrides.agentGeneration !== undefined && (!env.WORK_CHAT_AGENT_ENABLED || attestedRuntime?.capabilities.workChatAgent !== true)) {
+    throw new ConfigurationError('Agent generation requires the attested agent runtime');
+  }
+  const laneRepository = new GenerationWorkerLaneRepository(db);
+  const assertJobLane = (jobId: string, jobType: string): Promise<void> =>
+    laneRepository.assertLane(jobId, jobType, overrides.agentGeneration === undefined ? 'standard' : 'agent');
   const episodeExportWorkerService = overrides.episodeExportWorkerService ?? resolveConfiguredExportWorker();
 
   if (overrides.pageGenerationWorkerService !== undefined || overrides.episodeExportWorkerService !== undefined || overrides.quotedImportWorkerService !== undefined) {
     return {
+      assertJobLane,
       episodeExportWorkerService,
       quotedImportWorkerService: overrides.quotedImportWorkerService,
       pageGenerationWorkerService: overrides.pageGenerationWorkerService ?? new UnconfiguredPageGenerationWorker(),
@@ -210,6 +221,7 @@ export function resolveWorkerDependencies(
 
   if (overrides.entityGenerationWorkerService !== undefined) {
     return {
+      assertJobLane,
       episodeExportWorkerService,
       quotedImportWorkerService: overrides.quotedImportWorkerService,
       pageGenerationWorkerService:
@@ -224,6 +236,7 @@ export function resolveWorkerDependencies(
 
   if (overrides.episodeStoryAutofillWorkerService !== undefined) {
     return {
+      assertJobLane,
       episodeExportWorkerService,
       quotedImportWorkerService: overrides.quotedImportWorkerService,
       pageGenerationWorkerService:
@@ -238,6 +251,7 @@ export function resolveWorkerDependencies(
 
   if (overrides.episodePageSkeletonWorkerService !== undefined) {
     return {
+      assertJobLane,
       episodeExportWorkerService,
       quotedImportWorkerService: overrides.quotedImportWorkerService,
       pageGenerationWorkerService:
@@ -335,6 +349,7 @@ export function resolveWorkerDependencies(
     ) : undefined);
 
   return {
+    assertJobLane,
     episodeExportWorkerService,
     quotedImportWorkerService,
     pageGenerationWorkerService: new PageGenerationWorkerService(
@@ -352,6 +367,8 @@ export function resolveWorkerDependencies(
       quotedInputs,
       env.OPENAI_API_KEY !== undefined && (!env.LOCAL_IMAGE_FALLBACK_ENABLED || env.OPENAI_IMAGE_SUNBURST_ENABLED) ? runtimeImageModel : undefined,
       overrides.pagePreRenderSceneAuditor ?? resolvePagePreRenderSceneAuditor(),
+      overrides.agentGeneration?.imageLoader,
+      overrides.agentGeneration?.storage,
     ),
     entityGenerationWorkerService: new EntityGenerationWorkerService(
       entityGenerationExecutionRepository,
@@ -369,6 +386,7 @@ export function resolveWorkerDependencies(
       new PostgresEntityStateReferenceRepository(db),
       quotedInputs,
       generationJobCancellationControl,
+      overrides.agentGeneration?.storage,
     ),
     episodeStoryAutofillWorkerService: new EpisodeStoryAutofillWorkerService(
       episodeStoryAutofillExecutionRepository,

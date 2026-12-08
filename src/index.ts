@@ -105,8 +105,9 @@ async function startRuntime(runtime: AttestedRuntime): Promise<void> {
   }
 
   const stopPush = startPushNotificationMaintenance(createPushNotificationDeliveryRuntime(env, db));
-  const stopWorkDeletion = startWorkDeletionRecovery(createWorkDeletionRuntime(env,db,fencedStateReferenceRuntime,runtime.repositoryProfile));
-  const stopAccountDeletion = startAccountDeletionRecovery(createAccountDeletionRecoveryRuntime(env, db, fencedStateReferenceRuntime));
+  const stopWorkDeletion = startWorkDeletionRecovery(createWorkDeletionRuntime(env,db,fencedStateReferenceRuntime,runtime.repositoryProfile,runtime.capabilities.workChatAgent));
+  const stopAccountDeletion = startAccountDeletionRecovery(createAccountDeletionRecoveryRuntime(env, db, fencedStateReferenceRuntime,
+    { profile: runtime.repositoryProfile, agentImageStorageSchemaAvailable: runtime.capabilities.workChatAgent }));
   const stopExports = startEpisodeExportMaintenance(createEpisodeExportMaintenanceRuntime(env, db));
   const stopCancelledRecovery = await startCancelledGenerationSettlementRecoveryMaintenance(cancelledRecovery);
   const stopTerminalRecovery = await startTerminalGenerationNotificationRecoveryMaintenance(terminalRecovery);

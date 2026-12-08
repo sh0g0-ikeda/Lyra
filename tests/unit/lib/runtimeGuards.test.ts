@@ -244,6 +244,10 @@ describe('assertProductionRuntimeConfig', () => {
   });
 
   it('staging は隔離metadataの欠落と本番resource一致を拒否する', () => {
+    expect(() => assertProductionRuntimeConfig({ ...safeStagingConfig,
+      WORK_CHAT_AGENT_QUEUE_URL: 'https://sqs.ap-northeast-1.amazonaws.com/123/agent-production',
+      STAGING_PRODUCTION_RESOURCE_DENYLIST: `${safeStagingConfig.STAGING_PRODUCTION_RESOURCE_DENYLIST},https://sqs.ap-northeast-1.amazonaws.com/123/agent-production`,
+    }, 'production')).toThrow(/Staging runtime references production resources: WORK_CHAT_AGENT_QUEUE_URL/);
     expect(() => {
       assertProductionRuntimeConfig(
         {

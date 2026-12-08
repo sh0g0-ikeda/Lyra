@@ -1,0 +1,181 @@
+import { describe,expect,it,vi } from 'vitest';
+import { AgentGenerationExecutionService } from '../../../../src/services/agent/AgentGenerationExecutionService.js';
+import type { AgentGenerationExecutionContext } from '../../../../src/services/agent/AgentOperationService.js';
+import type { PostgresAgentArtifactRepository } from '../../../../src/repositories/AgentArtifactRepository.js';
+import type { AgentArtifactService } from '../../../../src/services/agent/AgentArtifactService.js';
+import type { AgentGenerationService } from '../../../../src/services/agent/AgentGenerationService.js';
+import type { GenerationJob } from '../../../../src/domain/types/job.js';
+import { canonicalHash } from '../../../../src/domain/agent/AgentPolicy.js';
+
+const id=(n:number)=>`00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
+
+describe('AgentGenerationExecutionService',()=>{
+  it('承認額と一致するquoteだけをcandidateへbindしてjob待機にする',async()=>{
+    const create=vi.fn().mockResolvedValue({});
+    const begin=vi.fn().mockResolvedValue({quoteId:id(20),amountCredits:3,inputRevision:'input',imageModel:'gpt-image-2'});
+    const accept=vi.fn().mockResolvedValue({jobId:id(21)});
+    const service=build({create,begin,accept});
+    await expect(service.execute(context())).resolves.toMatchObject({kind:'waiting_job',jobId:id(21),attemptNumber:0,purpose:'initial'});
+    expect(begin).toHaveBeenCalledWith(expect.objectContaining({leaseToken:id(9)}),expect.objectContaining({operation:'page_regenerate'}),expect.any(String),
+      {instructions:'make it bright',sourceArtifactIds:[id(15)]});
+    expect(accept).toHaveBeenCalledTimes(1);
+  });
+
+  it('初回生成で承認後にpage全体revisionが変わっていればquoteを発行しない',async()=>{
+    const begin=vi.fn();
+    const service=build({begin,approvedBase:generationBase({targetRevision:'external-page-revision'})});
+    await expect(service.execute(context())).rejects.toMatchObject({code:'RESOURCE_STALE'});
+    expect(begin).not.toHaveBeenCalled();
+  });
+
+  it('承認後のキャラまたは共有参照の変更は価格が同じでもquoteを発行しない',async()=>{
+    const begin=vi.fn();
+    const service=build({begin,approvedBase:generationBase({entities:[{
+      entityId:id(40),entityRevision:'external-entity',referenceFingerprint:'external-reference',referenceTargetRevision:'external-target',
+    }]})});
+    await expect(service.execute(context())).rejects.toMatchObject({code:'RESOURCE_STALE'});
+    expect(begin).not.toHaveBeenCalled();
+  });
+
+  it('quote発行中に承認済みinputが変わった場合はacceptと課金へ進まない',async()=>{
+    const begin=vi.fn().mockResolvedValue({quoteId:id(20),amountCredits:3,inputRevision:'input',imageModel:'gpt-image-2'});
+    const accept=vi.fn();
+    const approved=vi.fn()
+      .mockResolvedValueOnce(generationBase())
+      .mockResolvedValueOnce(generationBase({targetRevision:'changed-during-quote'}));
+    const service=build({begin,accept,approved});
+    await expect(service.execute(context())).rejects.toMatchObject({code:'RESOURCE_STALE'});
+    expect(begin).toHaveBeenCalledOnce();
+    expect(accept).not.toHaveBeenCalled();
+  });
+
+  it('同じ承認済み依頼の先行entity変更はafterRevisionと現在版が厳密一致する場合だけ許可する',async()=>{
+    const begin=vi.fn().mockResolvedValue({quoteId:id(20),amountCredits:3,inputRevision:'input',imageModel:'gpt-image-2'});
+    const input=context();
+    input.dependencySteps=[{...input.step,id:id(41),proposalItemId:id(42),operation:'update_entity',targetType:'entity',targetId:id(40),
+      status:'completed',afterRevision:'same-run-entity'}];
+    const service=build({begin,accept:vi.fn().mockResolvedValue({jobId:id(21)}),approvedBase:generationBase({entities:[{
+      entityId:id(40),entityRevision:'same-run-entity',referenceFingerprint:'approved-reference',referenceTargetRevision:'approved-target',
+    }]})});
+    await expect(service.execute(input)).resolves.toMatchObject({kind:'waiting_job'});
+    expect(begin).toHaveBeenCalledOnce();
+  });
+
+  it('参照採用後の外部entity変更は参照fingerprintが同じでもtarget revision不一致で拒否する',async()=>{
+    const begin=vi.fn();
+    const input=context();
+    input.dependencySteps=[{...input.step,id:id(43),proposalItemId:id(44),operation:'generate_reference',targetType:'entity',targetId:id(40),
+      status:'completed',afterRevision:'reference-before-external-entity'}];
+    const service=build({begin,approvedBase:generationBase({entities:[{
+      entityId:id(40),entityRevision:'external-entity',referenceFingerprint:'adopted-reference',referenceTargetRevision:'after-external-entity',
+    }]}),dependencyReferenceRevisions:{[id(40)]:{targetRevision:'reference-before-external-entity',fingerprint:'adopted-reference'}}});
+    await expect(service.execute(input)).rejects.toMatchObject({code:'RESOURCE_STALE'});
+    expect(begin).not.toHaveBeenCalled();
+  });
+
+  it('新規entityはcreate receiptが一致しても外部参照が追加済みなら生成を始めない',async()=>{
+    const begin=vi.fn();
+    const input=context();
+    input.command={operation:'generate_reference',target_id:id(2),payload:{instructions:'make a reference',source_artifact_ids:[],created_by_item:id(42)}};
+    input.expectedRevision='created-entity';
+    input.approvedGenerationBase=generationBase({targetRevision:'approved-work',entities:[]});
+    input.dependencySteps=[{...input.step,id:id(41),proposalItemId:id(42),operation:'create_entity',targetType:'work',targetId:id(2),
+      status:'completed',afterRevision:'created-entity',result:{entity_id:id(40)}}];
+    const service=build({begin,approvedBase:generationBase({targetRevision:'created-entity',entities:[{
+      entityId:id(40),entityRevision:'created-entity',referenceFingerprint:'externally-added-reference',referenceTargetRevision:'external-reference-target',
+    }]})});
+    await expect(service.execute(input)).rejects.toMatchObject({code:'RESOURCE_STALE'});
+    expect(begin).not.toHaveBeenCalled();
+  });
+
+  it('新規entityのcreate receiptとempty referenceが厳密一致する場合は初回参照生成を許可する',async()=>{
+    const begin=vi.fn().mockResolvedValue({quoteId:id(20),amountCredits:3,inputRevision:'input',imageModel:'gpt-image-2'});
+    const input=context();
+    input.command={operation:'generate_reference',target_id:id(2),payload:{instructions:'make a reference',source_artifact_ids:[],created_by_item:id(42)}};
+    input.expectedRevision='created-entity';
+    input.approvedGenerationBase=generationBase({targetRevision:'approved-work',entities:[]});
+    input.dependencySteps=[{...input.step,id:id(41),proposalItemId:id(42),operation:'create_entity',targetType:'work',targetId:id(2),
+      status:'completed',afterRevision:'created-entity',result:{entity_id:id(40)}}];
+    const empty=canonicalHash({entity_id:id(40),images:[],primary_ref_id:null,status:'empty'});
+    const service=build({begin,accept:vi.fn().mockResolvedValue({jobId:id(21)}),approvedBase:generationBase({targetRevision:'created-entity',entities:[{
+      entityId:id(40),entityRevision:'created-entity',referenceFingerprint:empty,referenceTargetRevision:'created-reference-target',
+    }]})});
+    await expect(service.execute(input)).resolves.toMatchObject({kind:'waiting_job'});
+  });
+
+  it('完了candidateを実画像reviewして採用待ちへ進める',async()=>{
+    const setReview=vi.fn().mockResolvedValue(view({review:{passed:true,issues:[]}}));
+    const service=build({
+      findByGenerationJob:vi.fn().mockResolvedValue(record()),
+      get:vi.fn().mockResolvedValue(view()),review:setReview,
+      findJob:vi.fn().mockResolvedValue({id:id(21),status:'completed'}),
+      reviewer:vi.fn().mockResolvedValue({passed:true,issues:[],correction:''}),
+    });
+    await expect(service.execute(context([{stepId:id(8),jobId:id(21),status:'completed',attemptNumber:0,purpose:'initial'}])))
+      .resolves.toMatchObject({kind:'waiting_adoption',artifactId:id(16),result:{review:{passed:true,issues:[]}}});
+    expect(setReview).toHaveBeenCalledTimes(1);
+  });
+
+  it('再開時は同stepの未accept candidateとdurable quoteを再利用する',async()=>{
+    const begin=vi.fn(),create=vi.fn(),accept=vi.fn().mockResolvedValue({jobId:id(21)});
+    const pending={...record(),generationJobId:null,s3Key:null,sizeBytes:1,sourceArtifactIds:[id(15)]};
+    const service=build({begin,create,accept,pending,receipt:{quoteId:id(20),quoteToken:'token',artifactId:id(16),requestKey:null,acceptedJobId:null,
+      amountCredits:3,inputRevision:'input',imageModel:'gpt-image-2'}});
+    await expect(service.execute(context())).resolves.toMatchObject({kind:'waiting_job',jobId:id(21)});
+    expect(create).not.toHaveBeenCalled();
+    expect(begin).not.toHaveBeenCalled();
+  });
+
+  it('review不合格は同額でも自動課金せずcorrection付き追加承認を返す',async()=>{
+    const service=build({findByGenerationJob:vi.fn().mockResolvedValue(record()),get:vi.fn().mockResolvedValue(view()),
+      review:vi.fn().mockResolvedValue(view({review:{passed:false,issues:['face']}})),findJob:vi.fn().mockResolvedValue({id:id(21),status:'completed'}),
+      reviewer:vi.fn().mockResolvedValue({passed:false,issues:['face'],correction:'fix the face'})});
+    const result=await service.execute(context([{stepId:id(8),jobId:id(21),status:'completed',attemptNumber:0,purpose:'initial'}]));
+    expect(result).toMatchObject({kind:'additional_credit',plan:{operations:[{command:{payload:{instructions:expect.stringContaining('fix the face'),source_artifact_ids:[id(15),id(16)]}}}]}});
+  });
+
+  it('追加承認後でも元候補からpage内容が変わっていれば再生成を開始しない',async()=>{
+    const service=build({get:vi.fn().mockResolvedValue(view({review:{passed:false,issues:['face']},targetRevision:'target-r0'})),
+      pageTarget:{targetRevision:'target-r1',operation:'page_regenerate'}});
+    const input=context();
+    input.continuationSteps=[{...input.step,result:{artifact_id:id(16)}}];
+    await expect(service.execute(input)).rejects.toMatchObject({code:'RESOURCE_STALE'});
+  });
+});
+
+function build(overrides:Record<string,unknown>){
+  const repository={create:overrides.create??vi.fn(),findByGenerationJob:overrides.findByGenerationJob??vi.fn(),
+    findPendingForStep:vi.fn().mockResolvedValue(overrides.pending??null),findQuoteReceiptForArtifact:vi.fn().mockResolvedValue(overrides.receipt??null)} as unknown as PostgresAgentArtifactRepository;
+  const artifacts={get:overrides.get??vi.fn(),review:overrides.review??vi.fn(),listByIds:vi.fn().mockResolvedValue([])} as unknown as AgentArtifactService;
+  const generation={begin:overrides.begin??vi.fn(),accept:overrides.accept??vi.fn()} as unknown as AgentGenerationService;
+  const findJob=(overrides.findJob??vi.fn()) as (jobId:string,userId:string,organizationId?:string|null)=>Promise<unknown>;
+  const review=(overrides.reviewer??vi.fn()) as (input:{instruction:string;imageUrl:string;references:Array<{id:string;url:string;label:string}>})=>Promise<{passed:boolean;issues:string[];correction:string}>;
+  return new AgentGenerationExecutionService(repository,artifacts,generation,
+    {findByIdAndUserId:async(jobId,userId,organizationId)=>(await findJob(jobId,userId,organizationId)) as GenerationJob|null}, {review},
+    {page:vi.fn().mockResolvedValue(overrides.pageTarget??{targetRevision:'target-r1',operation:'page_regenerate'}),entity:vi.fn().mockResolvedValue('entity-r1'),
+      approved:(overrides.approved as ReturnType<typeof vi.fn>|undefined)??vi.fn().mockResolvedValue(overrides.approvedBase??generationBase()),
+      dependencyReferenceRevisions:vi.fn().mockResolvedValue(overrides.dependencyReferenceRevisions??{})},'gpt-image-2');
+}
+function context(jobs:AgentGenerationExecutionContext['jobs']=[]):AgentGenerationExecutionContext{return{
+  scope:{actorUserId:id(1),organizationId:null,workId:id(2)},
+  chat:{id:id(3),workId:id(2),scope:{type:'work',id:id(2)},maxSelfRegenerations:2,settingsVersion:1,createdAt:new Date(),updatedAt:new Date()},
+  claim:{reclaimed:false,run:{id:id(4),chatId:id(3),requestMessageId:id(5),actorUserId:id(1),organizationId:null,status:'running',waitReason:null,stateVersion:1,
+    processingToken:id(9),leaseExpiresAt:new Date(Date.now()+60000),cancelRequestedAt:null,cancelRequestedBy:null,completedAt:null,errorCode:null,partialInfo:{},createdAt:new Date(),updatedAt:new Date()},leaseToken:id(9)},
+  step:{id:id(8),runId:id(4),proposalItemId:id(7),ordinal:0,label:'generate',operation:'generate_page',targetType:'page',targetId:id(6),
+    idempotencyKey:id(8),status:'running',beforeRevision:null,afterRevision:null,result:null,errorCode:null},
+  item:{id:id(7),proposalId:id(30),ordinal:0,operation:'generate_page',targetType:'page',targetId:id(6),baseRevision:'base',label:'generate',
+    beforeSummary:'',afterSummary:'',amountCredits:3,dependsOn:[],command:{}},
+  command:{operation:'generate_page',target_id:id(6),payload:{instructions:'make it bright',source_artifact_ids:[id(15)],render_style:'color',source_candidate_items:[]}},
+  dependencySteps:[],continuationSteps:[],approvedAmountCredits:3,expectedRevision:'base',approvedGenerationBase:generationBase(),jobs,
+};}
+function generationBase(overrides:{targetRevision?:string;entities?:Array<{
+  entityId:string;entityRevision:string;referenceFingerprint:string|null;referenceTargetRevision:string|null;
+}>}={}){
+  return{targetRevision:overrides.targetRevision??'base',entities:overrides.entities??[{
+    entityId:id(40),entityRevision:'approved-entity',referenceFingerprint:'approved-reference',referenceTargetRevision:'approved-target',
+  }]};
+}
+function record(){return{id:id(16),chatId:id(3),runId:id(4),stepId:id(8),generationJobId:id(21),actorUserId:id(1),organizationId:null,workId:id(2),
+  kind:'candidate',status:'candidate',purpose:'result',revision:1,targetType:'page',targetId:id(6),targetRevision:'target-r1',generationInputRevision:'input',sourceArtifactIds:[],regenerationCount:0,
+  provenance:{},review:null,s3Key:'candidate.png',thumbnailS3Key:null,mimeType:'image/png',sizeBytes:10,uploadState:'ready',clientRequestId:null,contentSha256:null,adoptionKey:null,createdAt:new Date(),retainedUntil:null};}
+function view(overrides:Record<string,unknown>={}){return{...record(),imageUrl:'https://example.invalid/candidate.png',thumbnailUrl:null,...overrides};}

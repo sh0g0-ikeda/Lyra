@@ -463,6 +463,14 @@ export class LyraMobileApiClient {
     return this.request('/api/auth/capabilities?version=2', googleAuthCapabilitiesSchema);
   }
 
+  /** Additive agent transport shares the existing token refresh, timeout and error policy. */
+  public agentRequest<T>(path: string, schema: z.ZodType<T>, init: JsonRequestInit = {}): Promise<T> {
+    if (!path.startsWith('/api/agent/')) {
+      return Promise.reject(new Error('Invalid agent API path'));
+    }
+    return this.request(path, schema, init);
+  }
+
   public startGoogleIdentityLink(input: GoogleLinkStartBody): Promise<GoogleLinkStart> {
     const body = googleLinkStartBodySchema.parse(input);
     return this.request('/api/auth/identity-links/google/start', googleLinkStartSchema, { method: 'POST', body });

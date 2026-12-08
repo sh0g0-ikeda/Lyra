@@ -1,7 +1,8 @@
-import { assertImageDeliveryAllowed, type ImageDeliveryAudience } from '../../domain/generation/ImageAccessPolicy.js';
+import { assertImageDeliveryAllowed, type ImageDeliveryAudience, type ImageProvenance } from '../../domain/generation/ImageAccessPolicy.js';
 import { requireOpenAIEntityInputCompatible } from '../../domain/generation/ImageInputProviderPolicy.js';
 import { resolveEntityImageProvenance } from './EntityImageProvenance.js';
 import { randomUUID } from 'node:crypto';
+import { canonicalHash } from '../../domain/agent/AgentPolicy.js';
 import { CREDIT_COSTS } from '../../domain/constants/credits.js';
 import {
   ENTITY_IMPORT_MAX_FILE_SIZE_BYTES,
@@ -45,11 +46,56 @@ import {
 } from '../generation/GenerationCapacityGuard.js';
 import { ensureAllowedReferenceSourceKey } from './EntityReferenceSourceKeyPolicy.js';
 import type { OpenAIImageRuntimeProvenance } from '../../domain/constants/openAIImageModel.js';
+import type { DatabaseClient } from '../../lib/db.js';
 
 export interface ConfirmEntityReferencesRequest {
   selectedS3Keys: string[];
   primaryS3Key?: string;
   promptSupplement?: string | null;
+  expectedUpdatedAt?: string;
+  /** Internal retry key; public routes never accept this field. */
+  referenceIdsByS3Key?: Readonly<Record<string, string>>;
+  /** Internal adoption fence checked before storage finalization. */
+  expectedTargetRevision?: string;
+}
+
+export interface PreparedEntityReferences {
+  entityId: string;
+  userId: string;
+  organizationId: string | null;
+  images: EntityReferenceImage[];
+  primaryRefId: string;
+  baseReferenceSet: EntityReferenceSet;
+  targetRevision: string | null;
+  entityUpdatedAt: string | null;
+  referenceUpdatedAt: string | null;
+  promptSupplement?: string | null;
+}
+
+/** Internal adoption port: storage finalization happens before the caller TX. */
+export interface TransactionalEntityReferenceServicePort {
+  getReferenceSet(userId: string, entityId: string, organizationId?: string | null): Promise<EntityReferenceSet>;
+  readAdoptionTargetRevision(userId: string, entityId: string, organizationId?: string | null): Promise<string>;
+  prepareReferences(
+    userId: string,
+    entityId: string,
+    input: ConfirmEntityReferencesRequest,
+    organizationId?: string | null,
+    audience?: ImageDeliveryAudience,
+  ): Promise<PreparedEntityReferences>;
+  prepareAgentArtifactReferences?(
+    userId:string,
+    entityId:string,
+    input:ConfirmEntityReferencesRequest,
+    source:{artifactId:string;workId:string;s3Key:string;provenance:ImageProvenance;referenceSource:'upload'|'generated'},
+    organizationId?:string|null,
+    audience?:ImageDeliveryAudience,
+  ):Promise<PreparedEntityReferences>;
+  commitPreparedReferences(
+    prepared: PreparedEntityReferences,
+    expectedUpdatedAt: string,
+    transactionClient: DatabaseClient,
+  ): Promise<EntityReferenceSet>;
 }
 
 export interface EntityReferenceServicePort {
@@ -130,6 +176,18 @@ export class EntityReferenceService implements EntityReferenceServicePort {
     return entity.referenceSet;
   }
 
+  public async readAdoptionTargetRevision(
+    userId: string,
+    entityId: string,
+    organizationId: string | null = null,
+  ): Promise<string> {
+    const read = this.entityRepository.findReferenceAdoptionContextByIdAndUserId;
+    if (read === undefined) throw new ConfigurationError('Entity adoption revision reads are unavailable');
+    const entity = await read.call(this.entityRepository,entityId,userId,organizationId);
+    if (entity === null) throw new NotFoundError('Entity not found');
+    return fingerprintEntityReferenceAdoptionTarget(entity.entityUpdatedAt,entity.referenceSet.updatedAt);
+  }
+
   public async importImage(
     userId: string,
     input: {
@@ -201,7 +259,6 @@ export class EntityReferenceService implements EntityReferenceServicePort {
     if (entity === null) {
       throw new NotFoundError('Entity not found');
     }
-
     const sourceS3Key = input?.sourceS3Key ?? null;
     if (sourceS3Key !== null) {
       ensureAllowedReferenceSourceKey(sourceS3Key, userId, entityId);
@@ -339,9 +396,62 @@ export class EntityReferenceService implements EntityReferenceServicePort {
     organizationId: string | null = null,
     audience: ImageDeliveryAudience = 'mobile',
   ): Promise<EntityReferenceSet> {
-    const entity = await this.entityRepository.findReferenceContextByIdAndUserId(entityId, userId, organizationId);
+    const prepared = await this.prepareReferences(userId,entityId,input,organizationId,audience);
+    return this.persistPreparedReferences(prepared,input.expectedUpdatedAt);
+  }
+
+  public async prepareReferences(
+    userId: string,
+    entityId: string,
+    input: ConfirmEntityReferencesRequest,
+    organizationId: string | null = null,
+    audience: ImageDeliveryAudience = 'mobile',
+  ): Promise<PreparedEntityReferences> {
+    return this.prepareReferencesInternal(userId,entityId,input,organizationId,audience);
+  }
+
+  public async prepareAgentArtifactReferences(
+    userId:string,
+    entityId:string,
+    input:ConfirmEntityReferencesRequest,
+    source:{artifactId:string;workId:string;s3Key:string;provenance:ImageProvenance;referenceSource:'upload'|'generated'},
+    organizationId:string|null=null,
+    audience:ImageDeliveryAudience='mobile',
+  ):Promise<PreparedEntityReferences>{
+    if(input.selectedS3Keys.length!==1||input.selectedS3Keys[0]!==source.s3Key){
+      throw new ValidationError('Agent reference adoption must use its authorized artifact source');
+    }
+    return this.prepareReferencesInternal(userId,entityId,input,organizationId,audience,source);
+  }
+
+  private async prepareReferencesInternal(
+    userId:string,
+    entityId:string,
+    input:ConfirmEntityReferencesRequest,
+    organizationId:string|null,
+    audience:ImageDeliveryAudience,
+    agentSource?:{artifactId:string;workId:string;s3Key:string;provenance:ImageProvenance;referenceSource:'upload'|'generated'},
+  ):Promise<PreparedEntityReferences>{
+    const adoptionRead = input.expectedTargetRevision === undefined
+      ? undefined : this.entityRepository.findReferenceAdoptionContextByIdAndUserId;
+    if (input.expectedTargetRevision !== undefined && adoptionRead === undefined) {
+      throw new ConfigurationError('Entity adoption revision reads are unavailable');
+    }
+    const entity = adoptionRead === undefined
+      ? await this.entityRepository.findReferenceContextByIdAndUserId(entityId,userId,organizationId)
+      : await adoptionRead.call(this.entityRepository,entityId,userId,organizationId);
     if (entity === null) {
       throw new NotFoundError('Entity not found');
+    }
+    if(agentSource!==undefined&&entity.workId!==agentSource.workId){
+      throw new ValidationError('Agent artifact and entity must belong to the same work');
+    }
+    const entityUpdatedAt = 'entityUpdatedAt' in entity && entity.entityUpdatedAt instanceof Date
+      ? entity.entityUpdatedAt : null;
+    const targetRevision = entityUpdatedAt === null
+      ? null : fingerprintEntityReferenceAdoptionTarget(entityUpdatedAt,entity.referenceSet.updatedAt);
+    if (input.expectedTargetRevision !== undefined && targetRevision !== input.expectedTargetRevision) {
+      throw new ConflictError('Entity or its references changed; review the candidate again');
     }
 
     if (input.selectedS3Keys.length < ENTITY_REFERENCE_LIMITS.MIN_CONFIRM_COUNT) {
@@ -359,21 +469,27 @@ export class EntityReferenceService implements EntityReferenceServicePort {
     const finalizedImages: EntityReferenceImage[] = [];
 
     const provenanceByKey = new Map(await Promise.all(selectedS3Keys.map(async (s3Key) => {
-      const provenance = await resolveEntityImageProvenance({ userId, entityId, organizationId, s3Key,
-        references: entity.referenceSet.images, jobs: this.generationJobRepository });
+      const provenance = agentSource?.s3Key===s3Key ? agentSource.provenance
+        : await resolveEntityImageProvenance({ userId, entityId, organizationId, s3Key,
+          references: entity.referenceSet.images, jobs: this.generationJobRepository });
       assertImageDeliveryAllowed(provenance, audience);
       return [s3Key, provenance] as const;
     })));
 
     for (const sourceS3Key of selectedS3Keys) {
-      ensureAllowedReferenceSourceKey(sourceS3Key, userId, entityId);
+      if(agentSource?.s3Key!==sourceS3Key)ensureAllowedReferenceSourceKey(sourceS3Key, userId, entityId);
 
-      const refId = randomUUID();
+      const requestedRefId = input.referenceIdsByS3Key?.[sourceS3Key];
+      if (requestedRefId !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(requestedRefId)) {
+        throw new ValidationError('Prepared reference identity is invalid');
+      }
+      const refId = requestedRefId ?? randomUUID();
       const storedImage = await this.imageStorage.finalizeReferenceImage({
         userId,
         entityId,
         refId,
         sourceS3Key,
+        ...(agentSource?.s3Key===sourceS3Key?{agentArtifactSource:{artifactId:agentSource.artifactId,workId:agentSource.workId}}:{}),
       });
 
       finalizedImages.push({
@@ -381,7 +497,8 @@ export class EntityReferenceService implements EntityReferenceServicePort {
         refId,
         s3Key: storedImage.s3Key,
         cdnUrl: storedImage.cdnUrl,
-        source: sourceS3Key.startsWith(`session/${userId}/entities/${entityId}/`) ? 'generated' : 'upload',
+        source: agentSource?.s3Key===sourceS3Key ? agentSource.referenceSource
+          : sourceS3Key.startsWith(`session/${userId}/entities/${entityId}/`) ? 'generated' : 'upload',
         createdAt: new Date().toISOString(),
       });
     }
@@ -389,16 +506,45 @@ export class EntityReferenceService implements EntityReferenceServicePort {
     const primaryReference = finalizedImages.find(
       (_image, index) => selectedS3Keys[index] === primaryS3Key,
     ) ?? finalizedImages[0];
+    return {
+      entityId,userId,organizationId,images:finalizedImages,primaryRefId:primaryReference.refId,
+      baseReferenceSet:entity.referenceSet,targetRevision,
+      entityUpdatedAt:entityUpdatedAt?.toISOString()??null,
+      referenceUpdatedAt:targetRevision===null?null:entity.referenceSet.updatedAt.toISOString(),
+      ...(input.promptSupplement === undefined ? {} : { promptSupplement:input.promptSupplement }),
+    };
+  }
+
+  public async commitPreparedReferences(
+    prepared: PreparedEntityReferences,
+    expectedTargetRevision: string,
+    transactionClient: DatabaseClient,
+  ): Promise<EntityReferenceSet> {
+    if (prepared.targetRevision !== expectedTargetRevision
+      || prepared.entityUpdatedAt === null || prepared.referenceUpdatedAt === null) {
+      throw new ConflictError('Entity or its references changed; review the candidate again');
+    }
+    return this.persistPreparedReferences(prepared,{
+      expectedUpdatedAt:prepared.referenceUpdatedAt,expectedEntityUpdatedAt:prepared.entityUpdatedAt,
+    },transactionClient);
+  }
+
+  private async persistPreparedReferences(
+    prepared: PreparedEntityReferences,
+    expected?: { expectedUpdatedAt?: string; expectedEntityUpdatedAt?: string } | string,
+    transactionClient?: DatabaseClient,
+  ): Promise<EntityReferenceSet> {
+    const fences = typeof expected === 'string' ? {expectedUpdatedAt:expected} : expected;
     const saved = await this.entityRepository.saveConfirmedReferences({
-      entityId,
-      userId,
-      organizationId,
-      images: finalizedImages,
-      primaryRefId: primaryReference.refId,
-      promptSupplement: input.promptSupplement,
-    });
+      entityId:prepared.entityId,userId:prepared.userId,organizationId:prepared.organizationId,
+      images:prepared.images,primaryRefId:prepared.primaryRefId,
+      ...(prepared.promptSupplement === undefined ? {} : { promptSupplement:prepared.promptSupplement }),
+      ...(fences?.expectedUpdatedAt === undefined ? {} : {expectedUpdatedAt:fences.expectedUpdatedAt}),
+      ...(fences?.expectedEntityUpdatedAt === undefined ? {} : {expectedEntityUpdatedAt:fences.expectedEntityUpdatedAt}),
+    },transactionClient);
 
     if (saved === null) {
+      if (fences !== undefined) throw new ConflictError('Entity or its references changed; review the candidate again');
       throw new ConfigurationError('Failed to persist entity references');
     }
 
@@ -557,6 +703,10 @@ export class EntityReferenceService implements EntityReferenceServicePort {
     }
     return this.organizationService;
   }
+}
+
+export function fingerprintEntityReferenceAdoptionTarget(entityUpdatedAt: Date, referenceUpdatedAt: Date): string {
+  return canonicalHash({entity_updated_at:entityUpdatedAt.toISOString(),reference_updated_at:referenceUpdatedAt.toISOString()});
 }
 
 interface ParsedImageDataUrl {

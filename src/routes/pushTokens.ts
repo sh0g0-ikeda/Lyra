@@ -44,6 +44,7 @@ export function createPushTokenRoutes(
       platform: body.data.platform,
       deviceToken: body.data.device_token,
       locale: body.data.locale,
+      workChatAgentV1: body.data.work_chat_agent_v1,
     });
 
     c.header('Cache-Control', 'no-store');
