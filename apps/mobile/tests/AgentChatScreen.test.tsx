@@ -48,6 +48,30 @@ describe('AgentChatScreen 操作受入', () => {
     expect(mocks.request.mock.calls.some(([path]) => String(path).includes('/decision'))).toBe(true);
   });
 
+  it('途中失敗した依頼で完了・失敗・未実行の対象と理由を区別して表示する', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [], next_cursor: null, runs: [{ ...run,
+        status: 'partially_completed', wait_reason: null, proposal: null, candidates: [],
+        error: '後続の作業を停止しました。',
+        steps: [
+          { id: 'step-3', ordinal: 2, label: '2ページ目の生成', operation: 'generate_page', status: 'pending', job_id: null, error: null },
+          { id: 'step-1', ordinal: 0, label: '主人公の髪色変更', operation: 'update_entity', status: 'completed', job_id: null, error: null },
+          { id: 'step-2', ordinal: 1, label: '1ページ目の生成', operation: 'generate_page', status: 'failed', job_id: null, error: '対象が更新されています。内容を確認してください。' },
+        ],
+      }] }, refetch: vi.fn() }
+      : prior(input));
+    const renderer = await render();
+    const texts = renderer.root.findAllByType('text').map(node => node.children.join(''));
+    expect(texts).toContain('主人公の髪色変更：完了');
+    expect(texts).toContain('1ページ目の生成：失敗');
+    expect(texts).toContain('2ページ目の生成：未実行');
+    expect(texts).toContain('対象が更新されています。内容を確認してください。');
+    expect(texts).toContain('後続の作業を停止しました。');
+    expect(texts.indexOf('主人公の髪色変更：完了')).toBeLessThan(texts.indexOf('2ページ目の生成：未実行'));
+    expect(button(renderer, '元に戻す')).toBeDefined();
+  });
+
   it('却下も同じ提案の明示決定として送る', async () => {
     const renderer = await render();
     await act(async () => { button(renderer, '却下').props.onClick(); });
