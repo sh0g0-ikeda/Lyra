@@ -17,6 +17,17 @@ import { PassthroughPagePromptCompiler } from '../../src/services/page/PagePromp
 import { QuotedGenerationInputs } from '../../src/services/generation/QuotedGenerationInputs.js';
 import { LayoutGuideImageRenderer } from '../../src/services/page/LayoutGuideImageRenderer.js';
 import { GPT_IMAGE_25_SUNBURST, GPT_IMAGE_25_SUNBURST_SNAPSHOT } from '../../src/domain/constants/openAIImageModel.js';
+import { EntityGenerationWorkerService } from '../../src/services/entity/EntityGenerationWorkerService.js';
+import { PostgresEntityGenerationExecutionRepository } from '../../src/repositories/EntityGenerationExecutionRepository.js';
+import { PostgresEntityRepository } from '../../src/repositories/EntityRepository.js';
+import { EntityReferencePromptBuilder } from '../../src/services/entity/EntityReferencePromptBuilder.js';
+import { PassthroughEntityReferencePromptCompiler } from '../../src/services/entity/EntityReferencePromptCompiler.js';
+import { EntityReferenceService } from '../../src/services/entity/EntityReferenceService.js';
+import { PostgresAgentArtifactRepository } from '../../src/repositories/AgentArtifactRepository.js';
+import { AgentArtifactService } from '../../src/services/agent/AgentArtifactService.js';
+import { PostgresAgentHumanActionRepository } from '../../src/repositories/AgentHumanActionRepository.js';
+import { AgentHumanActionService } from '../../src/services/agent/AgentHumanActionService.js';
+import type { AgentUndoService } from '../../src/services/agent/AgentUndoService.js';
 
 const databaseUrl=process.env.DATABASE_URL;
 const pgDescribe=process.env.APP_ENV==='test'&&databaseUrl?describe:describe.skip;
@@ -149,6 +160,199 @@ pgDescribe('work chat agent acceptance',()=>{
     expect(await billing(pool,fixture.userId)).toEqual({credits:24,debits:2,jobs:2});
     expect(planCall).toHaveBeenCalledOnce();
     expect(reviewCall).toHaveBeenCalledTimes(2);
+  },60_000);
+
+  it('新規キャラ作成から参考画像生成、review、明示採用、依頼単位undoまで再送と課金を重複せず完遂する',async()=>{
+    const fixture=await seed(pool);
+    const plan:AgentPlan={kind:'propose',message:'新しいキャラと参考画像を作成します。',summary:'青髪の案内役を追加',impact:'作品共通キャラと正式参考画像',operations:[
+      {id:'create-guide',label:'青髪の案内役を作成',dependsOn:[],command:{operation:'create_entity',target_id:fixture.workId,
+        payload:{entity_type:'character',name:'青髪の案内役',free_description:'青い短髪で穏やかな表情の案内役',structured_fields:{hair:{color:'blue',length:'short'}}}}},
+      {id:'reference-guide',label:'案内役の参考画像を生成',dependsOn:['create-guide'],command:{operation:'generate_reference',target_id:fixture.workId,
+        payload:{instructions:'青い短髪と穏やかな表情を正確に描く',source_artifact_ids:[],created_by_item:'create-guide'}}},
+    ]};
+    const planCall=vi.fn<AgentPlannerPort['plan']>().mockResolvedValue(plan);
+    const reviewCall=vi.fn<AgentPlannerPort['review']>().mockResolvedValue({passed:true,issues:[],correction:''});
+    const images=new MemoryAgentImages();
+    const queueSend=vi.fn(async()=>({messageId:'entity-agent-message'}));
+    const runtime=createWorkChatAgentRuntime({...env,WORK_CHAT_AGENT_ENABLED:true,GENERATION_ENABLED:true,PAGE_GENERATION_ENABLED:true,
+      ENTITY_GENERATION_ENABLED:true,GENERATION_QUOTES_ENABLED:true,GENERATION_JOB_CANCELLATION_ENABLED:true,OPENAI_IMAGE_SUNBURST_ENABLED:true,
+      OPENAI_API_KEY:'local-test-no-provider-call',S3_BUCKET_IMAGES:'test-private',LOCAL_IMAGE_FALLBACK_ENABLED:false,AWS_REGION:'ap-northeast-1',
+      SQS_QUEUE_URL_GENERATION:'https://sqs.ap-northeast-1.amazonaws.com/123/old',WORK_CHAT_AGENT_QUEUE_URL:'https://sqs.ap-northeast-1.amazonaws.com/123/agent'},
+    database,'canonical',{planner:{plan:planCall,review:reviewCall},images,queue:{enqueueJob:queueSend,wakeWorker:async()=>{}}})!;
+    const scope={actorUserId:fixture.userId,organizationId:null};
+    const clientRequestId=randomUUID();
+    const request={client_request_id:clientRequestId,text:'青髪の案内役を新しく作り、正式な参考画像も用意して',attachment_ids:[],context:{}};
+    const sent=await runtime.application.send(scope,fixture.chatId,request);
+    const replay=await runtime.application.send(scope,fixture.chatId,request);
+    expect(replay.run.id).toBe(sent.run.id);
+    expect(replay.message.id).toBe(sent.message.id);
+
+    await runtime.processor.process(await claim(runtime.repository,sent.run.id));
+    const proposed=await runtime.application.getRun(scope,sent.run.id);
+    expect(proposed).toMatchObject({status:'waiting_user'});
+    expect(proposed.proposal?.amount_credits).toBe(1);
+    expect(proposed.proposal?.changes.map((change)=>change.operation)).toEqual(['create_entity','generate_reference']);
+    await runtime.application.decide(scope,proposed.proposal!.id,{decision:'approve',expected_version:proposed.proposal!.version,
+      proposal_digest:proposed.proposal!.digest,idempotency_key:randomUUID()});
+
+    await runtime.processor.process(await claim(runtime.repository,sent.run.id));
+    const waitingJob=await runtime.application.getRun(scope,sent.run.id);
+    const jobId=waitingJob.steps.find((step)=>step.operation==='generate_reference')?.job_id;
+    const created=(await pool.query<{id:string}>('SELECT id FROM entities WHERE work_id=$1 AND name=$2',[fixture.workId,'青髪の案内役'])).rows[0];
+    expect(waitingJob).toMatchObject({status:'waiting_job'});
+    expect(created?.id).toEqual(expect.any(String));
+    expect(jobId).toEqual(expect.any(String));
+    expect((await pool.query<{entity_id:string}>("SELECT params->>'entity_id' AS entity_id FROM generation_jobs WHERE id=$1",[jobId])).rows[0]?.entity_id).toBe(created!.id);
+    expect(await referenceState(pool,created!.id)).toEqual({status:'empty',images:[],primaryRefId:null});
+    expect(await billing(pool,fixture.userId)).toEqual({credits:29,debits:1,jobs:1});
+    expect(queueSend).toHaveBeenCalledOnce();
+
+    const generatedInputs:Array<{prompt:string;inputImages:Array<{dataUrl:string}>}>=[];
+    const jobs=new PostgresGenerationJobRepository(database);
+    const worker=new EntityGenerationWorkerService(
+      new PostgresEntityGenerationExecutionRepository(database),new PostgresEntityRepository(database),new EntityReferencePromptBuilder(),
+      new PassthroughEntityReferencePromptCompiler(),{generateCandidates:async(input)=>{generatedInputs.push(input);return{
+        candidates:[{imageData:png,mimeType:'image/png'}],openaiRequestId:'local-entity-review-image',costUsd:0,
+        imageModel:GPT_IMAGE_25_SUNBURST,providerModelId:GPT_IMAGE_25_SUNBURST_SNAPSHOT,provider:'openai',
+      };}},
+      {storeImportedImage:async()=>{throw new Error('agent entity generation must not use import storage');},
+        storeGeneratedCandidate:async()=>{throw new Error('agent entity generation must not use official candidate storage');},
+        finalizeReferenceImage:async()=>{throw new Error('worker must not finalize an official reference');}},
+      new CreditService(new PostgresCreditRepository(database,database)),{loadByS3Key:async()=>({imageData:png,mimeType:'image/png'})},
+      GPT_IMAGE_25_SUNBURST_SNAPSHOT,true,undefined,jobs,undefined,
+      new QuotedGenerationInputs(database,GPT_IMAGE_25_SUNBURST_SNAPSHOT,{loadByS3Key:async()=>({imageData:png,mimeType:'image/png'})},new LayoutGuideImageRenderer()),
+      jobs,images,
+    );
+    await expect(worker.processJob(jobId!)).resolves.toEqual({status:'processed',jobStatus:'completed'});
+    expect(generatedInputs).toHaveLength(1);
+    expect(generatedInputs[0]!.prompt).toMatch(/blue|青/u);
+    expect(await referenceState(pool,created!.id)).toEqual({status:'empty',images:[],primaryRefId:null});
+    expect(await billing(pool,fixture.userId)).toEqual({credits:29,debits:1,jobs:1});
+
+    expect(await runtime.repository.wakeCompletedJobRuns(20)).toBe(1);
+    await runtime.processor.process(await claim(runtime.repository,sent.run.id));
+    const waitingAdoption=await runtime.application.getRun(scope,sent.run.id);
+    const candidate=waitingAdoption.candidates.find((artifact)=>artifact.target_type==='entity'&&artifact.target_id===created!.id);
+    expect(waitingAdoption).toMatchObject({status:'waiting_user',wait_reason:'image_adoption'});
+    expect(candidate?.review).toEqual({passed:true,issues:[]});
+    expect(await referenceState(pool,created!.id)).toEqual({status:'empty',images:[],primaryRefId:null});
+    expect(reviewCall).toHaveBeenCalledWith(expect.objectContaining({instruction:'青い短髪と穏やかな表情を正確に描く',imageUrl:expect.stringContaining('/reference.png')}));
+
+    const artifactRepository=new PostgresAgentArtifactRepository(database);
+    const artifacts=new AgentArtifactService(artifactRepository,images);
+    const referenceStorage={storeImportedImage:async()=>{throw new Error('unexpected import');},
+      storeGeneratedCandidate:async()=>{throw new Error('unexpected legacy candidate');},
+      finalizeReferenceImage:async(input:{userId:string;entityId:string;refId:string})=>({
+        s3Key:`saved/${input.userId}/entities/${input.entityId}/${input.refId}.png`,cdnUrl:'https://saved.invalid/reference.png',
+      })};
+    const references=new EntityReferenceService(new PostgresEntityRepository(database),jobs,
+      new CreditService(new PostgresCreditRepository(database,database)),{analyze:async()=>{throw new Error('unexpected analysis');}},referenceStorage,
+      {enqueue:async()=>{throw new Error('unexpected legacy queue');}},{perUser:1,global:1},false);
+    const humanActions=new AgentHumanActionService({repository:new PostgresAgentHumanActionRepository(),artifacts,artifactRepository,references,
+      undo:{} as unknown as AgentUndoService});
+    const adoptionKey=randomUUID();
+    const adopted=await humanActions.adopt(scope,candidate!.id,{expected_candidate_revision:candidate!.revision,
+      expected_target_revision:candidate!.target_revision!,idempotency_key:adoptionKey});
+    const adoptedReplay=await humanActions.adopt(scope,candidate!.id,{expected_candidate_revision:candidate!.revision,
+      expected_target_revision:candidate!.target_revision!,idempotency_key:adoptionKey});
+    expect(adopted.status).toBe('adopted');
+    expect(adoptedReplay.revision).toBe(adopted.revision);
+    const official=await referenceState(pool,created!.id);
+    expect(official).toMatchObject({status:'partial',primaryRefId:candidate!.id});
+    expect(official.images).toHaveLength(1);
+
+    await runtime.processor.process(await claim(runtime.repository,sent.run.id));
+    expect(await runtime.application.getRun(scope,sent.run.id)).toMatchObject({status:'completed',can_undo:true});
+    const entityBaseline=(await pool.query<{name:string;updated_at:Date}>('SELECT name,updated_at FROM entities WHERE id=$1',[created!.id])).rows[0]!;
+    await pool.query("UPDATE entities SET name='external edit',updated_at=GREATEST(clock_timestamp(),updated_at+INTERVAL '1 millisecond') WHERE id=$1",[created!.id]);
+    const entityConflict=await runtime.application.previewUndo(scope,sent.run.id);
+    expect(entityConflict.changes.some((change)=>change.status==='conflict')).toBe(true);
+    await pool.query('UPDATE entities SET name=$2,updated_at=$3 WHERE id=$1',[created!.id,entityBaseline.name,entityBaseline.updated_at]);
+    const referenceBaseline=(await pool.query<{status:string;reference_images:unknown;primary_ref_id:string|null;updated_at:Date}>(
+      'SELECT status,reference_images,primary_ref_id,updated_at FROM reference_sets WHERE entity_id=$1',[created!.id])).rows[0]!;
+    await pool.query("UPDATE reference_sets SET status='ready',updated_at=GREATEST(clock_timestamp(),updated_at+INTERVAL '1 millisecond') WHERE entity_id=$1",[created!.id]);
+    const referenceConflict=await runtime.application.previewUndo(scope,sent.run.id);
+    expect(referenceConflict.changes.some((change)=>change.status==='conflict')).toBe(true);
+    await pool.query('UPDATE reference_sets SET status=$2,reference_images=$3::jsonb,primary_ref_id=$4,updated_at=$5 WHERE entity_id=$1',
+      [created!.id,referenceBaseline.status,JSON.stringify(referenceBaseline.reference_images),referenceBaseline.primary_ref_id,referenceBaseline.updated_at]);
+    const undo=await runtime.application.previewUndo(scope,sent.run.id);
+    expect(undo.changes).toHaveLength(2);
+    expect(undo.changes.every((change)=>change.status==='safe')).toBe(true);
+    await runtime.application.confirmUndo(scope,undo.undo_id,{digest:undo.digest,
+      selected_change_ids:undo.changes.map((change)=>change.change_id),idempotency_key:randomUUID()});
+    expect((await pool.query('SELECT id FROM entities WHERE id=$1',[created!.id])).rowCount).toBe(0);
+    expect(await billing(pool,fixture.userId)).toEqual({credits:29,debits:1,jobs:1});
+    expect(planCall).toHaveBeenCalledOnce();
+    expect(reviewCall).toHaveBeenCalledOnce();
+    expect(queueSend).toHaveBeenCalledOnce();
+  },60_000);
+
+  it('既存キャラ更新から参考画像を採用し、非空reference setとentityを依頼単位でundoする',async()=>{
+    const fixture=await seed(pool);
+    const originalReference=await referenceState(pool,fixture.entityId);
+    const plan:AgentPlan={kind:'propose',message:'主人公の設定と参考画像を更新します。',summary:'紫髪設定と参考画像',impact:'主人公の正式設定と参考画像',operations:[
+      {id:'purple',label:'主人公の髪を紫にする',dependsOn:[],command:{operation:'update_entity',target_id:fixture.entityId,
+        payload:{structured_fields:{hair:{color:'purple'}}}}},
+      {id:'rename',label:'主人公の名前を更新する',dependsOn:['purple'],command:{operation:'update_entity',target_id:fixture.entityId,
+        payload:{name:'紫髪の主人公'}}},
+      {id:'reference',label:'紫髪の参考画像を生成',dependsOn:['rename'],command:{operation:'generate_reference',target_id:fixture.entityId,
+        payload:{instructions:'主人公の紫の短髪を正確に描く',source_artifact_ids:[]}}},
+    ]};
+    const reviewCall=vi.fn<AgentPlannerPort['review']>().mockResolvedValue({passed:true,issues:[],correction:''});
+    const images=new MemoryAgentImages();
+    const queueSend=vi.fn(async()=>({messageId:'existing-entity-agent-message'}));
+    const runtime=createWorkChatAgentRuntime({...env,WORK_CHAT_AGENT_ENABLED:true,GENERATION_ENABLED:true,PAGE_GENERATION_ENABLED:true,
+      ENTITY_GENERATION_ENABLED:true,GENERATION_QUOTES_ENABLED:true,GENERATION_JOB_CANCELLATION_ENABLED:true,OPENAI_IMAGE_SUNBURST_ENABLED:true,
+      OPENAI_API_KEY:'local-test-no-provider-call',S3_BUCKET_IMAGES:'test-private',LOCAL_IMAGE_FALLBACK_ENABLED:false,AWS_REGION:'ap-northeast-1',
+      SQS_QUEUE_URL_GENERATION:'https://sqs.ap-northeast-1.amazonaws.com/123/old',WORK_CHAT_AGENT_QUEUE_URL:'https://sqs.ap-northeast-1.amazonaws.com/123/agent'},
+    database,'canonical',{planner:{plan:vi.fn().mockResolvedValue(plan),review:reviewCall},images,
+      queue:{enqueueJob:queueSend,wakeWorker:async()=>{}}})!;
+    const scope={actorUserId:fixture.userId,organizationId:null};
+    const sent=await runtime.application.send(scope,fixture.chatId,{client_request_id:randomUUID(),text:'主人公を紫髪に更新して参考画像も作り直して',attachment_ids:[],
+      context:{entity_id:fixture.entityId}});
+    await runtime.processor.process(await claim(runtime.repository,sent.run.id));
+    const proposed=await runtime.application.getRun(scope,sent.run.id);
+    await runtime.application.decide(scope,proposed.proposal!.id,{decision:'approve',expected_version:proposed.proposal!.version,
+      proposal_digest:proposed.proposal!.digest,idempotency_key:randomUUID()});
+    await runtime.processor.process(await claim(runtime.repository,sent.run.id));
+    const waitingJob=await runtime.application.getRun(scope,sent.run.id);
+    const jobId=waitingJob.steps.find((step)=>step.operation==='generate_reference')?.job_id;
+    expect((await pool.query('SELECT structured_fields FROM entities WHERE id=$1',[fixture.entityId])).rows[0].structured_fields)
+      .toMatchObject({hair:{color:'purple',length:'short'}});
+    expect((await pool.query('SELECT name FROM entities WHERE id=$1',[fixture.entityId])).rows[0].name).toBe('紫髪の主人公');
+    expect(await referenceState(pool,fixture.entityId)).toEqual(originalReference);
+    const generatedInputs:Array<{prompt:string;inputImages:Array<{dataUrl:string}>}>=[];
+    await expect(createEntityWorker(database,images,generatedInputs).processJob(jobId!)).resolves.toEqual({status:'processed',jobStatus:'completed'});
+    expect(await runtime.repository.wakeCompletedJobRuns(20)).toBe(1);
+    await runtime.processor.process(await claim(runtime.repository,sent.run.id));
+    const waitingAdoption=await runtime.application.getRun(scope,sent.run.id);
+    const candidate=waitingAdoption.candidates.find((artifact)=>artifact.target_type==='entity'&&artifact.target_id===fixture.entityId);
+    expect(await referenceState(pool,fixture.entityId)).toEqual(originalReference);
+    await createReferenceHumanActions(database,images).adopt(scope,candidate!.id,{expected_candidate_revision:candidate!.revision,
+      expected_target_revision:candidate!.target_revision!,idempotency_key:randomUUID()});
+    expect((await referenceState(pool,fixture.entityId)).images).toHaveLength(originalReference.images.length+1);
+    await runtime.processor.process(await claim(runtime.repository,sent.run.id));
+    const undo=await runtime.application.previewUndo(scope,sent.run.id);
+    expect(undo.changes).toHaveLength(3);
+    expect(undo.changes.every((change)=>change.status==='safe')).toBe(true);
+    const referenceChange=undo.changes.find((change)=>change.label.includes('参照画像として採用'));
+    const renameChange=undo.changes.find((change)=>change.label==='主人公の名前を更新する');
+    await expect(runtime.application.confirmUndo(scope,undo.undo_id,{digest:undo.digest,
+      selected_change_ids:[referenceChange!.change_id,renameChange!.change_id],idempotency_key:randomUUID()})).rejects.toMatchObject({
+        code:'CONFLICT',message:'同じキャラの設定と参照画像の変更はすべて一緒にundoしてください',
+      });
+    expect((await pool.query('SELECT structured_fields FROM entities WHERE id=$1',[fixture.entityId])).rows[0].structured_fields)
+      .toMatchObject({hair:{color:'purple',length:'short'}});
+    expect((await pool.query('SELECT name FROM entities WHERE id=$1',[fixture.entityId])).rows[0].name).toBe('紫髪の主人公');
+    expect((await referenceState(pool,fixture.entityId)).images).toHaveLength(originalReference.images.length+1);
+    await runtime.application.confirmUndo(scope,undo.undo_id,{digest:undo.digest,
+      selected_change_ids:undo.changes.map((change)=>change.change_id),idempotency_key:randomUUID()});
+    expect((await pool.query('SELECT structured_fields FROM entities WHERE id=$1',[fixture.entityId])).rows[0].structured_fields)
+      .toMatchObject({hair:{color:'black',length:'short'}});
+    expect((await pool.query('SELECT name FROM entities WHERE id=$1',[fixture.entityId])).rows[0].name).toBe('主人公');
+    expect(await referenceState(pool,fixture.entityId)).toEqual(originalReference);
+    expect(await billing(pool,fixture.userId)).toEqual({credits:29,debits:1,jobs:1});
+    expect(queueSend).toHaveBeenCalledOnce();
   },60_000);
 
   it('相談で正式storyを読み複数案だけ返し、次の承認済みstory修正だけを保存する',async()=>{
@@ -368,6 +572,12 @@ async function frameRight(pool:Pool,pageId:string):Promise<number>{
   if(vertices===undefined)throw new Error('Expected a panel frame');
   return vertices[1]!.x;
 }
+async function referenceState(pool:Pool,entityId:string):Promise<{status:string;images:unknown[];primaryRefId:string|null}>{
+  const row=(await pool.query<{status:string;reference_images:unknown;primary_ref_id:string|null}>(
+    'SELECT status,reference_images,primary_ref_id FROM reference_sets WHERE entity_id=$1',[entityId])).rows[0];
+  if(row===undefined)throw new Error('Expected an entity reference set');
+  return{status:row.status,images:Array.isArray(row.reference_images)?row.reference_images:[],primaryRefId:row.primary_ref_id};
+}
 async function billing(pool:Pool,userId:string):Promise<{credits:number;debits:number;jobs:number}>{
   return (await pool.query(`SELECT balance.purchased_credits AS credits,
     (SELECT count(*)::int FROM credit_ledger WHERE user_id=$1 AND type='consume') AS debits,
@@ -389,6 +599,39 @@ function createPageWorker(database:DatabaseClient&TransactionRunner,images:Agent
     GPT_IMAGE_25_SUNBURST_SNAPSHOT,{audit:async()=>({verdict:'pass',directives:[]})},
     {loadByS3Key:async()=>({imageData:png,mimeType:'image/png'})},images,
   );
+}
+function createEntityWorker(database:DatabaseClient&TransactionRunner,images:AgentImageStoragePort,
+  generatedInputs:Array<{prompt:string;inputImages:Array<{dataUrl:string}>}>):EntityGenerationWorkerService{
+  const jobs=new PostgresGenerationJobRepository(database);
+  return new EntityGenerationWorkerService(
+    new PostgresEntityGenerationExecutionRepository(database),new PostgresEntityRepository(database),new EntityReferencePromptBuilder(),
+    new PassthroughEntityReferencePromptCompiler(),{generateCandidates:async(input)=>{generatedInputs.push(input);return{
+      candidates:[{imageData:png,mimeType:'image/png'}],openaiRequestId:'local-entity-review-image',costUsd:0,
+      imageModel:GPT_IMAGE_25_SUNBURST,providerModelId:GPT_IMAGE_25_SUNBURST_SNAPSHOT,provider:'openai',
+    };}},
+    {storeImportedImage:async()=>{throw new Error('agent entity generation must not use import storage');},
+      storeGeneratedCandidate:async()=>{throw new Error('agent entity generation must not use official candidate storage');},
+      finalizeReferenceImage:async()=>{throw new Error('worker must not finalize an official reference');}},
+    new CreditService(new PostgresCreditRepository(database,database)),{loadByS3Key:async()=>({imageData:png,mimeType:'image/png'})},
+    GPT_IMAGE_25_SUNBURST_SNAPSHOT,true,undefined,jobs,undefined,
+    new QuotedGenerationInputs(database,GPT_IMAGE_25_SUNBURST_SNAPSHOT,{loadByS3Key:async()=>({imageData:png,mimeType:'image/png'})},new LayoutGuideImageRenderer()),
+    jobs,images,
+  );
+}
+function createReferenceHumanActions(database:DatabaseClient&TransactionRunner,images:AgentImageStoragePort):AgentHumanActionService{
+  const jobs=new PostgresGenerationJobRepository(database);
+  const artifactRepository=new PostgresAgentArtifactRepository(database);
+  const artifacts=new AgentArtifactService(artifactRepository,images);
+  const referenceStorage={storeImportedImage:async()=>{throw new Error('unexpected import');},
+    storeGeneratedCandidate:async()=>{throw new Error('unexpected legacy candidate');},
+    finalizeReferenceImage:async(input:{userId:string;entityId:string;refId:string})=>({
+      s3Key:`saved/${input.userId}/entities/${input.entityId}/${input.refId}.png`,cdnUrl:'https://saved.invalid/reference.png',
+    })};
+  const references=new EntityReferenceService(new PostgresEntityRepository(database),jobs,
+    new CreditService(new PostgresCreditRepository(database,database)),{analyze:async()=>{throw new Error('unexpected analysis');}},referenceStorage,
+    {enqueue:async()=>{throw new Error('unexpected legacy queue');}},{perUser:1,global:1},false);
+  return new AgentHumanActionService({repository:new PostgresAgentHumanActionRepository(),artifacts,artifactRepository,references,
+    undo:{} as unknown as AgentUndoService});
 }
 function testDatabase(pool:Pool):DatabaseClient&TransactionRunner{return{
   query:<T extends QueryResultRow=QueryResultRow>(sql:string,values?:readonly unknown[]):Promise<QueryResult<T>>=>pool.query<T>(sql,values?[...values]:undefined),

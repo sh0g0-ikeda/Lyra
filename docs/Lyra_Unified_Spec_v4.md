@@ -81,6 +81,10 @@ never restores an entire old work snapshot over unrelated edits. A reviewed undo
 preview identifies safe and conflicting changes; confirmation revalidates them.
 Image adoption and structural edits participate; successful image charges are
 not refunded merely because a content change is undone.
+Available changes to the same resource within a request form one undo group,
+including character settings and reference-image adoption for the same entity.
+The group must be selected together, with an explicit explanation when selection
+is incomplete. Changes to independent resources remain independently selectable.
 
 Validation starts with failing domain/contract tests and isolated PostgreSQL
 integration tests, then route/worker/mobile tests. Required regressions include
@@ -100,8 +104,12 @@ authorization, billing and backwards compatibility receive independent review.
 ### Work chat agent activation and rollback
 
 This change does not apply migrations, deploy services or distribute Mobile.
-For a later authorized rollout, keep `WORK_CHAT_AGENT_ENABLED=false` while
-applying additive migrations 059, 060 and 061. Runtime catalog attestation must
+For a later authorized rollout, first replace API and existing worker binaries
+with this compatible build while `WORK_CHAT_AGENT_ENABLED=false` and the old
+schema remains in place. Retire pre-agent binaries before applying migrations:
+their strict startup attestation does not recognize the expanded catalog.
+Keep the feature disabled while applying additive migrations 059, 060 and 061.
+Runtime catalog attestation must
 recognize the complete set. Existing Mobile APIs and generation consumers remain
 available. Update image retention/deletion consumers before admitting artifacts;
 keep saved-unreferenced pruning stopped until no old pruning binary remains.
@@ -123,7 +131,8 @@ release is a separate action. Turning admission off retains all chat, job, undo
 and image records. Drain accepted runs and generation jobs with the compatible
 workers before stopping them; a flag change is not cancellation or a schema
 rollback. Do not roll pruning/deletion consumers back to versions that cannot see
-agent image references. Keep migrations in place when rolling API admission back.
+agent image references. Keep migrations in place when rolling API admission back,
+and retain a backend build that recognizes both the old and expanded schemas.
 
 ## 1. Status and authority
 

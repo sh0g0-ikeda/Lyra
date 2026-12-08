@@ -107,6 +107,12 @@ dbDescribe('work agent human actions', () => {
     ]);
     await expect(actions.confirmUndo(scope, preview.undo_id, { digest: preview.digest,
       selected_change_ids: [firstId], idempotency_key: randomUUID() })).rejects.toMatchObject({ code: 'CONFLICT' });
+    await expect(actions.confirmUndo(scope, preview.undo_id, { digest: preview.digest,
+      selected_change_ids: [secondId], idempotency_key: randomUUID() })).rejects.toMatchObject({
+        code: 'CONFLICT', message: '同じ対象の変更はすべて一緒に元に戻してください',
+      });
+    expect((await pool.query(`SELECT generated_image->>'s3_key' AS key FROM pages WHERE id=$1`, [fixture.pageId])).rows[0].key)
+      .toBe('second.png');
     const confirmKey = randomUUID();
     const selection = [secondId, firstId];
     await expect(actions.confirmUndo(scope, preview.undo_id, { digest: preview.digest,
@@ -134,6 +140,12 @@ dbDescribe('work agent human actions', () => {
     const actions = buildActions(database);
     const preview = await actions.previewUndo(scope, fixture.runId);
     expect(preview.changes.every((change) => change.status === 'safe')).toBe(true);
+    await expect(actions.confirmUndo(scope, preview.undo_id, { digest: preview.digest,
+      selected_change_ids: [secondId], idempotency_key: randomUUID() })).rejects.toMatchObject({
+        code: 'CONFLICT', message: '同じ対象の変更はすべて一緒に元に戻してください',
+      });
+    expect((await pool.query(`SELECT max_self_regenerations,settings_version FROM agent_chats WHERE id=$1`, [fixture.chatId])).rows[0])
+      .toEqual({ max_self_regenerations: 4, settings_version: 3 });
     await actions.confirmUndo(scope, preview.undo_id, { digest: preview.digest,
       selected_change_ids: [secondId, firstId], idempotency_key: randomUUID() });
     expect((await pool.query(`SELECT max_self_regenerations,settings_version FROM agent_chats WHERE id=$1`, [fixture.chatId])).rows[0])

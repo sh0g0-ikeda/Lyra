@@ -95,6 +95,7 @@ export class AgentUndoService {
   ): Promise<UndoPreviewChangeMetadata[]> {
     const result: UndoPreviewChangeMetadata[] = [];
     const simulated = new Map<string, string | null>();
+    const verifiedReferenceUndos = new Set<string>();
     const selected = selection ?? new Set(context.changes.filter((change) => change.undoStatus === 'available').map((change) => change.id));
     for (const change of context.changes) {
       if (change.undoStatus === 'undone') {
@@ -112,9 +113,22 @@ export class AgentUndoService {
       const key = resourceKey(change);
       const expected = simulated.get(key);
       try {
+        const referenceUndo=expected===undefined&&isEntitySnapshotChange(change)
+          ? findVerifiedEntityReferenceUndo(context.changes,selected,verifiedReferenceUndos,change):null;
+        if(referenceUndo!==null){
+          // The selected adoption was verified against its exact reference
+          // target revision, which also binds entity.updated_at. Project the
+          // status that reference restoration writes, then require every other
+          // entity field to match the approved edit before accepting the chain.
+          await this.assertEntityAfterReferenceUndo(scope,context,change,referenceUndo,client);
+          simulated.set(key,change.beforeFingerprint);
+          result.push({change_id:change.id,status:'safe',reason:null});
+          continue;
+        }
         if (expected === undefined) await this.assertCurrent(scope, context, change, true, client);
         else if (expected !== change.afterFingerprint) throw new ConflictError('同じ対象の後続変更も一緒にundoしてください');
         simulated.set(key, change.beforeFingerprint);
+        if(isReferenceChange(change))verifiedReferenceUndos.add(change.resourceId);
         result.push({ change_id: change.id, status: 'safe', reason: null });
       } catch (error) {
         if (!(error instanceof ConflictError) && !(error instanceof NotFoundError)) throw error;
@@ -151,6 +165,21 @@ export class AgentUndoService {
       || (strict && snapshotRevision(current) !== change.afterRevision)) throw new ConflictError('作品データが後から変更されています');
   }
 
+  private async assertEntityAfterReferenceUndo(
+    scope:AgentActorScope,context:AgentLockedUndoContext,change:AgentUndoChangeRecord,
+    referenceUndo:AgentUndoChangeRecord,client:DatabaseClient,
+  ):Promise<void>{
+    const after=resourceSnapshot(change.afterSnapshot);
+    const current=await new PostgresAgentWorkRepository(client).snapshot({...scope,workId:context.workId},'entity',after.id);
+    const beforeReference=referenceSnapshot(referenceUndo.beforeSnapshot);
+    const restoredStatus=beforeReference.images.length===0?'draft':'ready';
+    const projected:AgentResourceSnapshot={...current,tables:{...current.tables,
+      entities:(current.tables.entities??[]).map((row)=>row.id===after.id?{...row,status:restoredStatus}:row)}};
+    if(snapshotFingerprint(projected)!==change.afterFingerprint){
+      throw new ConflictError('参照画像の採用前後にキャラ設定が変更されています');
+    }
+  }
+
   private async applyReverse(
     client: DatabaseClient,
     scope: AgentActorScope,
@@ -176,6 +205,7 @@ export class AgentUndoService {
         await this.dependencies.mutationService.undo(client, workScope, mutationReceipt(change, before, after));
       }
       touched.add(key);
+      if(isReferenceChange(change))touched.add(`entity:${change.resourceId}`);
     }
   }
 }
@@ -204,6 +234,13 @@ function validateSelectionDependencies(changes: AgentUndoChangeRecord[], selecte
       if (candidate.dependsOn.includes(change.proposalItemId)) {
         throw new ConflictError('依存する後続変更も一緒にundoしてください');
       }
+      const group = undoGroupKey(change);
+      if (undoGroupKey(candidate) === group) {
+        const message = group.startsWith('entity:')
+          ? '同じキャラの設定と参照画像の変更はすべて一緒にundoしてください'
+          : '同じ対象の変更はすべて一緒に元に戻してください';
+        throw new ConflictError(message);
+      }
     }
   }
 }
@@ -230,6 +267,25 @@ function resourceKey(change: AgentUndoChangeRecord): string {
 
 function isReferenceChange(change: AgentUndoChangeRecord): boolean {
   return inverseOperation(change.inverseCommand) === 'restore_reference_adoption';
+}
+
+function isEntitySnapshotChange(change: AgentUndoChangeRecord): boolean {
+  if (inverseOperation(change.inverseCommand) !== 'restore_snapshot') return false;
+  const after = resourceSnapshot(change.afterSnapshot);
+  return after.kind === 'entity' && after.id === change.resourceId;
+}
+
+function undoGroupKey(change: AgentUndoChangeRecord): string {
+  if (isReferenceChange(change)) return `entity:${change.resourceId}`;
+  return resourceKey(change);
+}
+
+function findVerifiedEntityReferenceUndo(
+  changes:AgentUndoChangeRecord[],selected:ReadonlySet<string>,verified:ReadonlySet<string>,creation:AgentUndoChangeRecord,
+):AgentUndoChangeRecord|null{
+  if(!verified.has(creation.resourceId))return null;
+  return changes.find((candidate)=>selected.has(candidate.id)&&isReferenceChange(candidate)
+    && candidate.resourceId===creation.resourceId&&candidate.dependsOn.includes(creation.proposalItemId))??null;
 }
 
 function isSettingsChange(change: AgentUndoChangeRecord): boolean {
