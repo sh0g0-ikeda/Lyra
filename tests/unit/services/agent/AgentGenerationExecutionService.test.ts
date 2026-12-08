@@ -1,5 +1,5 @@
 import { describe,expect,it,vi } from 'vitest';
-import { AgentGenerationExecutionService } from '../../../../src/services/agent/AgentGenerationExecutionService.js';
+import { AgentGenerationExecutionService, type AgentGenerationTargetRevisionPort } from '../../../../src/services/agent/AgentGenerationExecutionService.js';
 import type { AgentGenerationExecutionContext } from '../../../../src/services/agent/AgentOperationService.js';
 import type { PostgresAgentArtifactRepository } from '../../../../src/repositories/AgentArtifactRepository.js';
 import type { AgentArtifactService } from '../../../../src/services/agent/AgentArtifactService.js';
@@ -150,10 +150,11 @@ function build(overrides:Record<string,unknown>){
   const generation={begin:overrides.begin??vi.fn(),accept:overrides.accept??vi.fn()} as unknown as AgentGenerationService;
   const findJob=(overrides.findJob??vi.fn()) as (jobId:string,userId:string,organizationId?:string|null)=>Promise<unknown>;
   const review=(overrides.reviewer??vi.fn()) as (input:{instruction:string;imageUrl:string;references:Array<{id:string;url:string;label:string}>})=>Promise<{passed:boolean;issues:string[];correction:string}>;
+  const approvedBase=(overrides.approvedBase??generationBase()) as Awaited<ReturnType<AgentGenerationTargetRevisionPort['approved']>>;
   return new AgentGenerationExecutionService(repository,artifacts,generation,
     {findByIdAndUserId:async(jobId,userId,organizationId)=>(await findJob(jobId,userId,organizationId)) as GenerationJob|null}, {review},
     {page:vi.fn().mockResolvedValue(overrides.pageTarget??{targetRevision:'target-r1',operation:'page_regenerate'}),entity:vi.fn().mockResolvedValue('entity-r1'),
-      approved:(overrides.approved as ReturnType<typeof vi.fn>|undefined)??vi.fn().mockResolvedValue(overrides.approvedBase??generationBase()),
+      approved:(overrides.approved as AgentGenerationTargetRevisionPort['approved']|undefined)??vi.fn<AgentGenerationTargetRevisionPort['approved']>().mockResolvedValue(approvedBase),
       dependencyReferenceRevisions:vi.fn().mockResolvedValue(overrides.dependencyReferenceRevisions??{})},'gpt-image-2');
 }
 function context(jobs:AgentGenerationExecutionContext['jobs']=[]):AgentGenerationExecutionContext{return{
