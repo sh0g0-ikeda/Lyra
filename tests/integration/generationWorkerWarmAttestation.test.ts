@@ -1,33 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { copyFile, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { DatabaseClient, TransactionRunner } from '../../src/lib/db.js';
 import { runPendingMigrations, runProduction44Expansion } from '../../src/lib/migrations.js';
 import { attestRuntimeSchema, describeRuntimeSchema, readRuntimeSchemaCatalog } from '../../src/lib/runtimeSchemaAttestation.js';
 import { withPostgresTestMigrationLock } from './postgresTestMigrationLock.js';
+import { runCanonicalMigrationsThrough } from './postgresHistoricalMigrations.js';
 
 const url = process.env.DATABASE_URL;
 const migration = '052_add_generation_worker_warm_control.sql';
 const notesMigration = '053_add_episode_production_notes.sql';
 const noteListMigration = '054_add_episode_production_note_list.sql';
-// This suite attests the historical 052–054 boundary. Apply only migrations
-// through 054 rather than deleting a growing subset of later schema objects.
-async function applyCanonical054(database: DatabaseClient & TransactionRunner): Promise<void> {
-  const temporaryRoot = resolve(tmpdir());
-  const migrationsDir = await mkdtemp(join(temporaryRoot, 'lyra-warm-054-'));
-  if (dirname(resolve(migrationsDir)) !== temporaryRoot) throw new Error('Unexpected temporary migration directory');
-  try {
-    const source = join(process.cwd(), 'migrations');
-    const filenames = (await readdir(source)).filter(filename => /^\d{3}_.*\.sql$/u.test(filename) && filename <= noteListMigration);
-    await Promise.all(filenames.map(filename => copyFile(join(source, filename), join(migrationsDir, filename))));
-    await runPendingMigrations(database, { migrationsDir });
-  } finally {
-    await rm(migrationsDir, { recursive: true, force: true });
-  }
-}
 function isSyntheticTarget(): boolean {
   if (process.env.APP_ENV !== 'test' || url === undefined) return false;
   const address = new URL(url);
@@ -91,7 +76,7 @@ for (const profile of ['canonical', 'expanded'] as const) suites[profile](`gener
     };
     await withPostgresTestMigrationLock(admin, async () => {
       if (profile === 'canonical') {
-        await applyCanonical054(database);
+        await runCanonicalMigrationsThrough(database, noteListMigration);
       }
       if (profile === 'expanded') {
         await runPendingMigrations(database, { migrationsDir: join(process.cwd(), 'tests/fixtures/production44-pg18') });
