@@ -31,6 +31,19 @@ pgDescribe('承認済みの漫画編集と依頼単位の復元', () => {
     await pool.query('INSERT INTO panel_frames(page_id,panel_id,vertices,reading_order) VALUES($1,$2,$3,1)', [page, panel, JSON.stringify([{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }])]);
     return { actorUserId, organizationId: null, workId, chapter, episode, entity, page, panel };
   }
+  async function insertFixturePanel(pageId: string, order: number): Promise<string> {
+    const panelId = randomUUID();
+    await pool.query('INSERT INTO panels(id,page_id,"order",situation_text) VALUES($1,$2,$3,$4)', [panelId, pageId, order, `追加コマ${order}`]);
+    await pool.query('INSERT INTO panel_frames(page_id,panel_id,vertices,reading_order) VALUES($1,$2,$3,$4)', [pageId, panelId,
+      JSON.stringify([{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }]), order]);
+    return panelId;
+  }
+  async function insertFixturePage(episodeId: string, pageNumber: number): Promise<string> {
+    const pageId = randomUUID();
+    await pool.query("INSERT INTO pages(id,episode_id,page_number,status) VALUES($1,$2,$3,'designing')", [pageId, episodeId, pageNumber]);
+    await insertFixturePanel(pageId, 1);
+    return pageId;
+  }
   it('髪色のみ変更した場合に他のキャラ設定を保持し、復元で戻せる', async () => {
     const f = await fixture(); const work = new PostgresAgentWorkRepository(database); const service = new AgentMutationService();
     const before = await work.snapshot(f, 'entity', f.entity);
@@ -66,6 +79,32 @@ pgDescribe('承認済みの漫画編集と依頼単位の復元', () => {
     const removed = await database.transaction((client) => service.execute(client, f, parseAgentCommand({ operation: 'page_structure', target_id: f.episode, payload: { type: 'delete', page_id: f.page } }), removalRevision));
     expect((await pool.query('SELECT id FROM pages WHERE id=$1', [f.page])).rowCount).toBe(0);
     await database.transaction((client) => service.undo(client, f, removed));
+    expect(snapshotFingerprint(await work.snapshot(f, 'episode_pages', f.episode))).toBe(snapshotFingerprint(before));
+  });
+  it('承認版に対してページを途中挿入し、依頼単位のundoで元の順序とグラフへ戻す', async () => {
+    const f = await fixture(); const second = await insertFixturePage(f.episode, 2);
+    const work = new PostgresAgentWorkRepository(database); const service = new AgentMutationService();
+    const before = await work.snapshot(f, 'episode_pages', f.episode);
+    const mutation = await database.transaction((client) => service.execute(client, f,
+      parseAgentCommand({ operation: 'page_structure', target_id: f.episode,
+        payload: { type: 'insert_after', page_id: f.page, panel_count: 2 } }), snapshotRevision(before)));
+    const created = mutation.result.created_page_id;
+    expect(typeof created).toBe('string');
+    expect((await pool.query('SELECT id,page_number FROM pages WHERE episode_id=$1 ORDER BY page_number', [f.episode])).rows)
+      .toEqual([{ id: f.page, page_number: 1 }, { id: created, page_number: 2 }, { id: second, page_number: 3 }]);
+    await database.transaction((client) => service.undo(client, f, mutation));
+    expect(snapshotFingerprint(await work.snapshot(f, 'episode_pages', f.episode))).toBe(snapshotFingerprint(before));
+  });
+  it('承認版に対してページを並べ替え、依頼単位のundoで元の順序へ戻す', async () => {
+    const f = await fixture(); const second = await insertFixturePage(f.episode, 2); const third = await insertFixturePage(f.episode, 3);
+    const work = new PostgresAgentWorkRepository(database); const service = new AgentMutationService();
+    const before = await work.snapshot(f, 'episode_pages', f.episode);
+    const mutation = await database.transaction((client) => service.execute(client, f,
+      parseAgentCommand({ operation: 'page_structure', target_id: f.episode,
+        payload: { type: 'reorder', page_ids: [third, f.page, second] } }), snapshotRevision(before)));
+    expect((await pool.query('SELECT id,page_number FROM pages WHERE episode_id=$1 ORDER BY page_number', [f.episode])).rows)
+      .toEqual([{ id: third, page_number: 1 }, { id: f.page, page_number: 2 }, { id: second, page_number: 3 }]);
+    await database.transaction((client) => service.undo(client, f, mutation));
     expect(snapshotFingerprint(await work.snapshot(f, 'episode_pages', f.episode))).toBe(snapshotFingerprint(before));
   });
   it('コマ修正の場合に正式画像を置換せず内容だけ変更する', async () => {
@@ -159,6 +198,44 @@ pgDescribe('承認済みの漫画編集と依頼単位の復元', () => {
     expect((await pool.query('SELECT id FROM panels WHERE page_id=$1', [f.page])).rowCount).toBe(2);
     await database.transaction((client) => service.undo(client, f, appended));
     expect(snapshotFingerprint(await work.snapshot(f, 'page', f.page))).toBe(snapshotFingerprint(beforePanels));
+  });
+  it('承認版に対してコマを途中挿入し、依頼単位のundoで元のページグラフへ戻す', async () => {
+    const f = await fixture(); const second = await insertFixturePanel(f.page, 2);
+    const work = new PostgresAgentWorkRepository(database); const service = new AgentMutationService();
+    const before = await work.snapshot(f, 'page', f.page);
+    const mutation = await database.transaction((client) => service.execute(client, f,
+      parseAgentCommand({ operation: 'panel_structure', target_id: f.page,
+        payload: { type: 'insert_after', panel_id: f.panel } }), snapshotRevision(before)));
+    const created = mutation.result.created_panel_id;
+    expect(typeof created).toBe('string');
+    expect((await pool.query('SELECT id,"order" FROM panels WHERE page_id=$1 ORDER BY "order"', [f.page])).rows)
+      .toEqual([{ id: f.panel, order: 1 }, { id: created, order: 2 }, { id: second, order: 3 }]);
+    await database.transaction((client) => service.undo(client, f, mutation));
+    expect(snapshotFingerprint(await work.snapshot(f, 'page', f.page))).toBe(snapshotFingerprint(before));
+  });
+  it('承認版に対してコマを削除し、依頼単位のundoで内容と配置を戻す', async () => {
+    const f = await fixture(); const second = await insertFixturePanel(f.page, 2);
+    const work = new PostgresAgentWorkRepository(database); const service = new AgentMutationService();
+    const before = await work.snapshot(f, 'page', f.page);
+    const mutation = await database.transaction((client) => service.execute(client, f,
+      parseAgentCommand({ operation: 'panel_structure', target_id: f.page,
+        payload: { type: 'delete', panel_id: f.panel } }), snapshotRevision(before)));
+    expect((await pool.query('SELECT id,"order" FROM panels WHERE page_id=$1 ORDER BY "order"', [f.page])).rows)
+      .toEqual([{ id: second, order: 1 }]);
+    await database.transaction((client) => service.undo(client, f, mutation));
+    expect(snapshotFingerprint(await work.snapshot(f, 'page', f.page))).toBe(snapshotFingerprint(before));
+  });
+  it('承認版に対してコマを並べ替え、依頼単位のundoで内容と配置を戻す', async () => {
+    const f = await fixture(); const second = await insertFixturePanel(f.page, 2); const third = await insertFixturePanel(f.page, 3);
+    const work = new PostgresAgentWorkRepository(database); const service = new AgentMutationService();
+    const before = await work.snapshot(f, 'page', f.page);
+    const mutation = await database.transaction((client) => service.execute(client, f,
+      parseAgentCommand({ operation: 'panel_structure', target_id: f.page,
+        payload: { type: 'reorder', panel_ids: [third, f.panel, second] } }), snapshotRevision(before)));
+    expect((await pool.query('SELECT id,"order" FROM panels WHERE page_id=$1 ORDER BY "order"', [f.page])).rows)
+      .toEqual([{ id: third, order: 1 }, { id: f.panel, order: 2 }, { id: second, order: 3 }]);
+    await database.transaction((client) => service.undo(client, f, mutation));
+    expect(snapshotFingerprint(await work.snapshot(f, 'page', f.page))).toBe(snapshotFingerprint(before));
   });
 });
 
