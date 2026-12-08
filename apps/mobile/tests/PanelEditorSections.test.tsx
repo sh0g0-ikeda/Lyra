@@ -66,18 +66,21 @@ describe('PanelEditorSections', () => {
   };
   const button = (renderer: ReactTestRenderer, label: string) => renderer.root.findAllByType('button').find((candidate) => candidate.props.accessibilityLabel === label)!;
 
-  it('背景・状況を非表示にして4つの設定triggerを固定順で表示する', () => {
+  it('Spec 2の状況を先頭triggerとして日英で開閉でき、背景UIを復元しない', () => {
     const renderer = render();
     const rendered = JSON.stringify(renderer.toJSON());
-    const labels = ['構図・カメラを設定', 'コマ内キャラクターを設定', 'セリフを設定', '効果・メモを設定'];
+    const labels = ['状況を設定', '構図・カメラを設定', 'コマ内キャラクターを設定', 'セリフを設定', '効果・メモを設定'];
     labels.forEach((label) => expect(rendered).toContain(label));
     for (let index = 0; index < labels.length - 1; index += 1) {
       expect(rendered.indexOf(labels[index]!)).toBeLessThan(rendered.indexOf(labels[index + 1]!));
     }
-    expect(rendered).not.toContain('すべての空欄を埋める必要はありません');
-    expect(rendered).not.toContain('状況・背景を設定');
     expect(rendered).not.toContain('situation-content');
-    act(() => button(renderer, 'セリフを設定').props.onClick());
+    act(() => button(renderer, '状況を設定').props.onClick());
+    expect(JSON.stringify(renderer.toJSON())).toContain('situation-content');
+    act(() => button(renderer, '閉じる').props.onClick());
+    act(() => renderer.update(<PanelEditorSections language="en" panelId="panel-1" sections={sections} />));
+    expect(JSON.stringify(renderer.toJSON())).toContain('Edit Situation');
+    act(() => button(renderer, 'Edit Dialogue').props.onClick());
     expect(JSON.stringify(renderer.toJSON())).toContain('dialogue-content');
     expect(JSON.stringify(renderer.toJSON())).not.toContain('characters-content');
   });
@@ -114,9 +117,10 @@ describe('PanelEditorSections', () => {
     expect(JSON.stringify(renderer.toJSON())).toContain('composition-content');
   });
 
-  it('表示する4つのtriggerはそれぞれ対応するcontentだけを開く', () => {
+  it('表示する5つのtriggerはそれぞれ対応するcontentだけを開く', () => {
     const renderer = render();
     const cases: readonly (readonly [string, string])[] = [
+      ['状況を設定', 'situation-content'],
       ['構図・カメラを設定', 'composition-content'],
       ['コマ内キャラクターを設定', 'characters-content'],
       ['セリフを設定', 'dialogue-content'],
@@ -149,7 +153,7 @@ describe('PanelEditorSections', () => {
     expect(renderer.root.findByType('scroll-view').props.keyboardDismissMode).toBe('on-drag');
   });
 
-  it('親draftの入力はclose、reopen、language切替後も同じ値を使う', () => {
+  it('状況の親draft入力はclose、reopen、language切替後も同じ値を使う', () => {
     function DraftHarness({ language }: { language: 'ja' | 'en' }): React.JSX.Element {
       const [value, setValue] = React.useState('下書き');
       return (
@@ -158,20 +162,20 @@ describe('PanelEditorSections', () => {
           panelId="panel-1"
           sections={{
             ...sections,
-            dialogue: React.createElement('draft-input', { onChangeText: setValue, value })
+            situationAndBackground: React.createElement('draft-input', { onChangeText: setValue, value })
           }}
         />
       );
     }
     let renderer: ReactTestRenderer;
     act(() => { renderer = create(<DraftHarness language="ja" />); });
-    act(() => button(renderer!, 'セリフを設定').props.onClick());
+    act(() => button(renderer!, '状況を設定').props.onClick());
     act(() => renderer!.root.findByType('draft-input').props.onChangeText('未保存の入力'));
     act(() => renderer!.update(<DraftHarness language="en" />));
     expect(renderer!.root.findByType('draft-input').props.value).toBe('未保存の入力');
-    expect(renderer!.root.findByProps({ accessibilityRole: 'header' }).children).toEqual(['Dialogue']);
+    expect(renderer!.root.findByProps({ accessibilityRole: 'header' }).children).toEqual(['Situation']);
     act(() => button(renderer!, 'Close').props.onClick());
-    act(() => button(renderer!, 'Edit Dialogue').props.onClick());
+    act(() => button(renderer!, 'Edit Situation').props.onClick());
     expect(renderer!.root.findByType('draft-input').props.value).toBe('未保存の入力');
   });
 

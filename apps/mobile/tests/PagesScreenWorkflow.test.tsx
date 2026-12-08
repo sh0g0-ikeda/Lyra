@@ -298,6 +298,29 @@ describe('実際のPagesScreenの工程構成', () => {
     expect(openUrl).toHaveBeenCalledWith('https://d2dw83tkmziksr.cloudfront.net/');
   });
 
+  it('状況sectionは役割・サイズ・状況を保存し、背景入力を表示しない', async () => {
+    const retainedBackground = '保存済みの背景';
+    queryData.panels = { panels: [{ ...panels[0], background_note: retainedBackground }] };
+    action.mockResolvedValue({ ...panels[0], situation_text: '雨上がりの駅前', background_note: retainedBackground });
+    await act(async () => { root = create(<PagesScreen />); await Promise.resolve(); });
+    const section = root!.root.findByType('PanelEditorSections').props.sections.situationAndBackground as React.ReactElement<{ children: React.ReactNode }>;
+    const children = React.Children.toArray(section.props.children)
+      .filter((child): child is React.ReactElement<Record<string, unknown>> => React.isValidElement(child));
+    const situation = children.find((child) => child.props.label === '状況');
+    expect(situation).toBeDefined();
+    expect(children.some((child) => child.props.label === '背景')).toBe(false);
+
+    await act(async () => { situation!.props.onChangeText?.('雨上がりの駅前'); });
+    await act(async () => { await root!.root.findByProps({ testID: 'panel-save' }).props.onPress(); });
+
+    expect(action).toHaveBeenCalledWith('panel', expect.objectContaining({
+      panel_role: 'action',
+      panel_size: 'standard',
+      situation_text: '雨上がりの駅前',
+      background_note: retainedBackground
+    }), null);
+  });
+
   it('ページ保存失敗の処理名と保持範囲を保ちrefreshで保存を再送信しない', async () => {
     action.mockRejectedValue(new Error('server detail'));
     await act(async () => { root = create(<PagesScreen />); });
