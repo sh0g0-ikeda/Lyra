@@ -1,0 +1,11 @@
+{
+  "version": "1.0.15",
+  "appStore": {
+    "ja": "ページ管理の「状況」編集画面が表示されない不具合を修正しました。状況、コマの役割、サイズを編集して保存できます。\n\n作品選択と漫画制作フローを見直し、画風指定の保持、キャラクター画像の取込み形式、漫画ビューアからのPDF保存も改善しています。",
+    "en-US": "Restored the Situation editor in Pages, including situation text, panel role, and panel size. Improved work selection, art-style retention, character image imports, and PDF saving from the manga reader."
+  },
+  "googlePlay": {
+    "ja-JP": "ページ・コマ編集で「状況」画面を開けない不具合を修正しました。状況、コマの役割、サイズを編集して保存できます。",
+    "en-US": "Restored the Situation editor in page and panel settings, including panel role and size. Fixed a visibility regression without changing existing saved panel data."
+  }
+}

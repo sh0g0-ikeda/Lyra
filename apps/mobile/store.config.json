@@ -25,7 +25,7 @@
       "ja": {
         "title": "Lyra - AI漫画制作・生成エディタ",
         "subtitle": "脚本・コマ・セリフから漫画画像へ",
-        "description": "Lyraは、脚本やキャラクター、コマごとの指示を編集し、AIでカラーまたは白黒の漫画ページ画像を生成する漫画制作アプリです。読み切りにもシリーズにも対応し、物語の整理から画像・PDF保存までを一つの流れで進められます。\n\n【物語から漫画ページ画像へ】\n・読み切り、またはシリーズとして作品を作成\n・話ごとの脚本を入力し、AIでキャラクター設定や状態を抽出\n・物語をもとにページとコマの案を作成\n・コマの順序や役割、登場キャラクター、状況、構図、カメラ、背景、セリフを編集\n・画風のタイトルや補足を指定\n・編集した指示から、カラーまたは白黒の漫画ページ画像を生成\n\n【キャラクター画像を参照に使う】\n・キャラクター情報を編集\n・AIでキャラクター画像を生成、または手元の画像を取り込み\n・生成または取り込んだキャラクター画像を、漫画ページ生成の参照画像として使用\n\n【保存と利用】\n・生成した漫画ページ画像を端末へ保存\n・漫画ビューアから話ごとのPDFを作成して保存\n・日本語／Englishの表示を切り替え\n・Web版Lyraと同じ作品データを利用\n\n利用にはアカウント登録とログインが必要です。キャラクター画像のAI生成、取り込んだキャラクター画像の解析、漫画ページ画像の生成ではクレジットを使用します。必要量は各操作の実行前に確認画面へ表示されます。AIの提案や自動入力の結果は、画像生成前に確認・編集できます。\n\n利用規約: https://app.lyra-editor.com/terms.html\nプライバシーポリシー: https://app.lyra-editor.com/privacy.html\nApple標準使用許諾契約: https://www.apple.com/legal/internet-services/itunes/dev/stdeula/",
+        "description": "Lyraは、脚本やキャラクター、コマごとの指示を編集し、AIでカラーまたは白黒の漫画ページ画像を生成する漫画制作アプリです。読み切りにもシリーズにも対応し、物語の整理から画像・PDF保存までを一つの流れで進められます。\n\n【物語から漫画ページ画像へ】\n・読み切り、またはシリーズとして作品を作成\n・話ごとの脚本を入力し、AIでキャラクター設定や状態を抽出\n・物語をもとにページとコマの案を作成\n・コマの順序や役割、登場キャラクター、状況、構図、カメラ、セリフを編集\n・画風のタイトルや補足を指定\n・編集した指示から、カラーまたは白黒の漫画ページ画像を生成\n\n【キャラクター画像を参照に使う】\n・キャラクター情報を編集\n・AIでキャラクター画像を生成、または手元の画像を取り込み\n・生成または取り込んだキャラクター画像を、漫画ページ生成の参照画像として使用\n\n【保存と利用】\n・生成した漫画ページ画像を端末へ保存\n・漫画ビューアから話ごとのPDFを作成して保存\n・日本語／Englishの表示を切り替え\n・Web版Lyraと同じ作品データを利用\n\n利用にはアカウント登録とログインが必要です。キャラクター画像のAI生成、取り込んだキャラクター画像の解析、漫画ページ画像の生成ではクレジットを使用します。必要量は各操作の実行前に確認画面へ表示されます。AIの提案や自動入力の結果は、画像生成前に確認・編集できます。\n\n利用規約: https://app.lyra-editor.com/terms.html\nプライバシーポリシー: https://app.lyra-editor.com/privacy.html\nApple標準使用許諾契約: https://www.apple.com/legal/internet-services/itunes/dev/stdeula/",
         "keywords": [
           "マンガ",
           "コミック",
@@ -36,7 +36,7 @@
           "絵コンテ",
           "イラスト"
         ],
-        "releaseNotes": "作品選択と漫画制作フローを見直しました。ページ設計後も画風指定を保持し、キャラクター画像の取込み形式と漫画ビューアからのPDF保存を改善しました。星空を基調にした画面デザインと、画像保存・生成操作の安定性も整えました。",
+        "releaseNotes": "ページ管理の「状況」編集画面が表示されない不具合を修正しました。状況、コマの役割、サイズを編集して保存できます。\n\n作品選択と漫画制作フローを見直し、画風指定の保持、キャラクター画像の取込み形式、漫画ビューアからのPDF保存も改善しています。",
         "promoText": "脚本、キャラ、コマ、セリフ、構図を編集し、カラー／白黒の漫画ページ画像を生成。完成画像や作品PDFを端末へ保存できます。",
         "marketingUrl": "https://lyra-japan-manga.com/",
         "supportUrl": "https://app.lyra-editor.com/support.html",
@@ -46,7 +46,7 @@
       "en-US": {
         "title": "Lyra: AI Manga & Comic Maker",
         "subtitle": "Edit story, panels & dialogue",
-        "description": "Lyra is an AI-assisted manga maker for editing scripts, character references, and panel instructions before generating color or monochrome manga page images. Start a one-shot or series and move from story planning to image and PDF saving in one workflow.\n\nFROM STORY TO MANGA PAGE IMAGES\n• Create a one-shot or series\n• Write an episode script and use AI to extract character details and states\n• Build a page and panel plan from the story\n• Edit panel order and role, assigned characters, situation, composition, camera, background, and dialogue\n• Add an art-style title and notes\n• Generate a color or monochrome manga page image from the edited instructions\n\nUSE CHARACTER IMAGES AS REFERENCES\n• Edit character details\n• Generate a character image with AI or import your own image\n• Use the generated or imported character image as a reference for manga page generation\n\nSAVE AND CONTINUE\n• Save generated manga page images to your device\n• Create and save an episode PDF from the manga reader\n• Switch the interface between Japanese and English\n• Use the same work data as Lyra on the web\n\nAn account and sign-in are required. AI character image generation, analysis of imported character images, and manga page image generation use credits. The required amount is shown for confirmation before each operation. AI suggestions and autofilled fields can be reviewed and edited before image generation.\n\nTerms of Use: https://app.lyra-editor.com/terms-en.html\nPrivacy Policy: https://app.lyra-editor.com/privacy-en.html\nApple Standard EULA: https://www.apple.com/legal/internet-services/itunes/dev/stdeula/",
+        "description": "Lyra is an AI-assisted manga maker for editing scripts, character references, and panel instructions before generating color or monochrome manga page images. Start a one-shot or series and move from story planning to image and PDF saving in one workflow.\n\nFROM STORY TO MANGA PAGE IMAGES\n• Create a one-shot or series\n• Write an episode script and use AI to extract character details and states\n• Build a page and panel plan from the story\n• Edit panel order and role, assigned characters, situation, composition, camera, and dialogue\n• Add an art-style title and notes\n• Generate a color or monochrome manga page image from the edited instructions\n\nUSE CHARACTER IMAGES AS REFERENCES\n• Edit character details\n• Generate a character image with AI or import your own image\n• Use the generated or imported character image as a reference for manga page generation\n\nSAVE AND CONTINUE\n• Save generated manga page images to your device\n• Create and save an episode PDF from the manga reader\n• Switch the interface between Japanese and English\n• Use the same work data as Lyra on the web\n\nAn account and sign-in are required. AI character image generation, analysis of imported character images, and manga page image generation use credits. The required amount is shown for confirmation before each operation. AI suggestions and autofilled fields can be reviewed and edited before image generation.\n\nTerms of Use: https://app.lyra-editor.com/terms-en.html\nPrivacy Policy: https://app.lyra-editor.com/privacy-en.html\nApple Standard EULA: https://www.apple.com/legal/internet-services/itunes/dev/stdeula/",
         "keywords": [
           "storyboard",
           "character",
@@ -59,7 +59,7 @@
           "dialogue",
           "reference"
         ],
-        "releaseNotes": "Refreshed work selection and the manga creation workflow. Improved art-style retention after page planning, expanded character image import support, PDF saving from the manga reader, the starry interface, and the reliability of image saving and generation.",
+        "releaseNotes": "Restored the Situation editor in Pages, including situation text, panel role, and panel size. Improved work selection, art-style retention, character image imports, and PDF saving from the manga reader.",
         "promoText": "Edit scripts, character references, panels, dialogue, and composition; generate color or monochrome manga page images; save images or a manga PDF.",
         "marketingUrl": "https://lyra-japan-manga.com/",
         "supportUrl": "https://app.lyra-editor.com/support-en.html",

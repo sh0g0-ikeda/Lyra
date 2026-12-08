@@ -1,18 +1,18 @@
-# Lyra Mobile 1.0.14 store review notes
+# Lyra Mobile 1.0.15 store review notes
 
 <!-- Spec basis: Lyra Unified Spec v4 sections 2, 4, 6, 7, and 8. This document records review behavior only; it does not change the product contract. -->
 
 ## Submission snapshot
 
-- Release version: 1.0.14.
-- Store-target mobile code source: `998bb1251e66b4856a877f42d6633ed09feeff32`.
-- iOS: signed 1.0.14 build 48 was submitted on December 8, 2026 at 01:46 JST.
-  App Store Connect confirmed **Waiting for Review**, submission
-  `335712e8-54f8-4442-ac03-6134ba13a96a`. Automatic release after approval is enabled.
-- Android release target: production AAB 1.0.14, version code 116, from the same
-  verified code source. EAS build: `cbd1dc98-5933-4b26-9344-148408bf6229`.
-  Final artifact and Google Play submission outcomes are recorded in PR #283.
-- Production services for this release are deployed: API/Web 190 and Worker 118.
+- Release version: 1.0.15. Current build and submission outcomes are recorded in PR #284.
+- Fix source: `af64a0474faecbe140a94af7759f5bbd3df46704`.
+- The previous iOS 1.0.14 build 48 review submission was withdrawn on December 8,
+  2026 after discovering the missing Situation editor. Do not resubmit build 48.
+- The existing Android production version 1.0.14 (116), APK 115 and iOS TestFlight
+  48 received the matching-runtime Situation fix through their update channels.
+  Older native runtime versions are excluded.
+- The new store binaries must contain the same fix and use marketing/runtime
+  version 1.0.15. No backend, Web, API, DB or native-module change is part of this repair.
 - Eight unique phone screenshots have been replaced: iPhone source images 1–4
   in the required medium and optional large/Face ID display sizes, and Android
   source images 5–8 in order. English uses the same new phone images. Existing
@@ -28,7 +28,7 @@ Lyra is an authenticated manga creation editor. A user can create a one-shot or
 series, enter an episode story, prepare character references, edit page and
 panel instructions, and generate color or monochrome manga page images. The
 editable inputs include panel order and role, assigned characters, situation,
-composition, camera, background, and dialogue. Generated page output is a
+composition, camera, and dialogue. Generated page output is a
 flattened image; the app does not claim layer editing of that image.
 
 Generated page images can be saved to the device. The manga reader also has an
@@ -37,7 +37,7 @@ is disabled in the production build and must not be used as a review path.
 
 The visible interface can switch between Japanese and English from the Account
 screen. Organization workspace management, scene editing, and StoryAI episode
-improvement are not part of the 1.0.14 public mobile review workflow.
+improvement are not part of the 1.0.15 public mobile review workflow.
 
 ## Suggested review flow
 
@@ -50,8 +50,9 @@ improvement are not part of the 1.0.14 public mobile review workflow.
    The accepted generated or imported image is automatically confirmed for use
    as a manga-page reference; there is no separate manual candidate-selection
    step in this flow.
-5. Open Pages. Review or edit the art-style notes and the visible panel,
-   composition, camera, background, and dialogue instructions.
+5. Open Pages. Open Situation and review or edit the situation text, panel role,
+   and size. Art-style notes, composition, camera, and dialogue remain editable.
+   Background and time inputs remain hidden; saved background data is retained.
 6. Choose color or monochrome in the generation quote, review the required
    credit amount, confirm, and generate the manga page image.
 7. Save an individual generated page image, or open the manga reader and use

@@ -2842,14 +2842,6 @@ export function PagesScreen(): React.JSX.Element {
                   onChangeText={setSituationText}
                   value={situationText}
                 />
-                <FormField
-                  editable={canEdit}
-                  label={t(language, 'background')}
-                  maxLength={2000}
-                  multiline
-                  onChangeText={setBackgroundNote}
-                  value={backgroundNote}
-                />
               </>
             ),
             compositionAndCamera: (

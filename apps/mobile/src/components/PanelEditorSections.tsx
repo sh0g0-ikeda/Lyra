@@ -44,6 +44,7 @@ interface SectionDefinition {
 }
 
 const definitions: readonly SectionDefinition[] = [
+  { key: 'situationAndBackground', labelKey: 'component.panelEditorSections.situationAndBackground' },
   { key: 'compositionAndCamera', labelKey: 'component.panelEditorSections.compositionAndCamera' },
   { key: 'characters', labelKey: 'component.panelEditorSections.characters' },
   { key: 'dialogue', labelKey: 'component.panelEditorSections.dialogue' },
