@@ -3,12 +3,14 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AgentChatScreen } from '@/screens/AgentChatScreen';
+import { encodeUint8ArrayToBase64 } from '@/lib/encodeUint8ArrayToBase64';
 
-const mocks = vi.hoisted(() => ({ request: vi.fn(), queries: vi.fn(), routeParams: undefined as { agentChatId?: string; agentRunId?: string } | undefined, setParams: vi.fn(), workspaceChapterId: null as string | null, workspaceWorkId: '' }));
+const mocks = vi.hoisted(() => ({ request: vi.fn(), queries: vi.fn(), pickImage: vi.fn(), prepareImage: vi.fn(), routeParams: undefined as { agentChatId?: string; agentRunId?: string } | undefined, setParams: vi.fn(), workspaceChapterId: null as string | null, workspaceWorkId: '' }));
 const id = '11111111-1111-4111-8111-111111111111';
 const candidateId = '22222222-2222-4222-8222-222222222222';
 vi.mock('expo-crypto', () => ({ randomUUID: () => id }));
-vi.mock('expo-image-picker', () => ({ launchImageLibraryAsync: vi.fn() }));
+vi.mock('expo-image-picker', () => ({ launchImageLibraryAsync: mocks.pickImage }));
+vi.mock('@/lib/prepareEntityReferenceImage', () => ({ prepareEntityReferenceImage: mocks.prepareImage }));
 vi.mock('@tanstack/react-query', () => ({ useQuery: mocks.queries }));
 vi.mock('@react-navigation/native', () => ({ useNavigation: () => ({ setParams: mocks.setParams }), useRoute: () => ({ params: mocks.routeParams }) }));
 vi.mock('react-native', () => ({ AppState: { addEventListener: () => ({ remove: vi.fn() }) }, FlatList: ({ data, renderItem, ListFooterComponent }: { data: unknown[]; renderItem: (input: { item: unknown }) => React.ReactNode; ListFooterComponent: React.ReactNode }) => <>{data.map((item) => renderItem({ item }))}{ListFooterComponent}</>, Image: 'image', Pressable: 'button', StyleSheet: { create: <T,>(value: T): T => value }, Text: 'text', TextInput: 'input', View: 'view' }));
@@ -25,12 +27,23 @@ const proposal = { id, run_id: id, version: 1, digest: 'a'.repeat(64), status: '
 const artifact = { id: candidateId, chat_id: id, run_id: id, kind: 'candidate', status: 'candidate', purpose: 'result', mime_type: 'image/png', size_bytes: 10, image_url: 'https://signed.example/candidate.png', thumbnail_url: null, revision: 2, target_type: 'page', target_id: id, target_revision: 'page-v2', source_artifact_ids: [], regeneration_count: 1, review: { passed: true, issues: [] }, created_at: at, retained_until: null };
 const run = { id, chat_id: id, request_message_id: id, status: 'waiting_user', wait_reason: 'additional_credit', state_version: 1, created_at: at, updated_at: at, proposal, steps: [], candidates: [artifact], error: null, can_undo: true };
 
+describe('encodeUint8ArrayToBase64', () => {
+  it.each([
+    [[], ''],
+    [[0], 'AA=='],
+    [[0, 1], 'AAE='],
+    [[0, 1, 2], 'AAEC'],
+  ])('入力%jをpadding込みでbase64へ変換する', (input, expected) => {
+    expect(encodeUint8ArrayToBase64(Uint8Array.from(input))).toBe(expected);
+  });
+});
+
 async function render(): Promise<ReactTestRenderer> { let renderer: ReactTestRenderer | null = null; await act(async () => { renderer = create(<AgentChatScreen />); }); return renderer as ReactTestRenderer; }
 function button(renderer: ReactTestRenderer, label: string): { props: { onClick: () => void } } { const result = renderer.root.findAll((node) => node.type === 'button' && node.children.join('') === label)[0]; if (result === undefined) throw new Error(`missing button ${label}`); return result as unknown as { props: { onClick: () => void } }; }
 
 describe('AgentChatScreen 操作受入', () => {
   beforeEach(() => {
-    mocks.request.mockReset(); mocks.queries.mockReset(); mocks.setParams.mockReset(); mocks.routeParams = undefined; mocks.workspaceWorkId = id; mocks.workspaceChapterId = null;
+    mocks.request.mockReset(); mocks.queries.mockReset(); mocks.pickImage.mockReset(); mocks.prepareImage.mockReset(); mocks.setParams.mockReset(); mocks.routeParams = undefined; mocks.workspaceWorkId = id; mocks.workspaceChapterId = null;
     mocks.queries.mockImplementation(({ queryKey }: { queryKey: unknown[] }) => {
       const key = String(queryKey[0]);
       if (key === 'agent-capabilities') return { data: { enabled: true, contract_version: 1, max_self_regenerations: 5, max_upload_bytes: 5 * 1024 * 1024 }, refetch: vi.fn() };
@@ -46,6 +59,58 @@ describe('AgentChatScreen 操作受入', () => {
     expect(mocks.request.mock.calls.some(([path]) => String(path).includes('/decision'))).toBe(false);
     await act(async () => { button(renderer, '承認').props.onClick(); });
     expect(mocks.request.mock.calls.some(([path]) => String(path).includes('/decision'))).toBe(true);
+  });
+
+  it('範囲外の変更を含む提案では承認前に固定の影響警告を表示し、範囲内だけなら表示しない', async () => {
+    const renderer = await render();
+    const warning = '選択中の範囲外にも変更が含まれます。影響先を確認して承認してください。';
+    const texts = renderer.root.findAllByType('text').map((node) => node.children.join(''));
+    expect(texts).toContain(warning);
+    const nodes = renderer.root.findAll(() => true);
+    const warningIndex = nodes.findIndex((node) => node.type === 'text' && node.children.join('') === warning);
+    const approveIndex = nodes.findIndex((node) => node.type === 'button' && node.children.join('') === '承認');
+    expect(warningIndex).toBeLessThan(approveIndex);
+
+    const prior = mocks.queries.getMockImplementation()!;
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [], next_cursor: null, runs: [{ ...run, proposal: { ...proposal, outside_scope: false } }] }, refetch: vi.fn() }
+      : prior(input));
+    const withinScope = await render();
+    expect(withinScope.root.findAllByType('text').map((node) => node.children.join(''))).not.toContain(warning);
+  });
+
+  it('HEIC選択時は変換済みJPEGの実bytesとMIMEを一致させて添付する', async () => {
+    const dispose = vi.fn();
+    mocks.pickImage.mockResolvedValue({ canceled: false, assets: [{ uri: 'file:///photo.heic', mimeType: 'image/heic' }] });
+    mocks.prepareImage.mockResolvedValue({
+      file: { readBytes: async () => Uint8Array.from([0xff, 0xd8, 0xff]) },
+      mimeType: 'image/jpeg', sizeBytes: 3, dispose,
+    });
+    const renderer = await render();
+    await act(async () => { button(renderer, '画像').props.onClick(); });
+    expect(mocks.prepareImage).toHaveBeenCalledWith('file:///photo.heic');
+    const upload = mocks.request.mock.calls.find(([path]) => String(path).includes('/attachments'));
+    expect(upload?.[2]).toMatchObject({ body: { data_url: 'data:image/jpeg;base64,/9j/', purpose: 'composition' } });
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it('画像準備中に画面を離れた場合は古い会話へ添付せず変換cacheを破棄する', async () => {
+    const dispose = vi.fn();
+    let finishPreparation: ((value: unknown) => void) | undefined;
+    mocks.pickImage.mockResolvedValue({ canceled: false, assets: [{ uri: 'file:///photo.heic', mimeType: 'image/heic' }] });
+    mocks.prepareImage.mockImplementation(() => new Promise((resolve) => { finishPreparation = resolve; }));
+    const renderer = await render();
+    await act(async () => { button(renderer, '画像').props.onClick(); await Promise.resolve(); });
+    await act(async () => { renderer.unmount(); });
+    await act(async () => {
+      finishPreparation?.({
+        file: { readBytes: async () => Uint8Array.from([0xff, 0xd8, 0xff]) },
+        mimeType: 'image/jpeg', sizeBytes: 3, dispose,
+      });
+      await Promise.resolve();
+    });
+    expect(mocks.request.mock.calls.some(([path]) => String(path).includes('/attachments'))).toBe(false);
+    expect(dispose).toHaveBeenCalledOnce();
   });
 
   it('途中失敗した依頼で完了・失敗・未実行の対象と理由を区別して表示する', async () => {
