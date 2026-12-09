@@ -78,12 +78,12 @@ function AgentChatSession(): React.JSX.Element {
   const activeChatIdRef = useRef<string | null>(null);
   // A notification deliberately carries only work/chat IDs. Capture the already
   // selected hierarchy on entry; only a later explicit selection change drops it.
-  const pushedSelectionRef = useRef({
+  const [pushedBaseline] = useState(() => ({
     organizationId: selection.organizationId,
     workId: selection.workId,
     chapterId: selection.chapterId,
     episodeId: selection.episodeId,
-  });
+  }));
   const busyActionIds = useRef(new Set<string>());
   const idempotencyKeys = useRef(new Map<string, string>());
   const scope = useMemo<AgentScope | null>(() => {
@@ -98,7 +98,6 @@ function AgentChatSession(): React.JSX.Element {
   const capability = useQuery({ queryKey: ['agent-capabilities'], queryFn: () => agentApi.getCapabilities(), staleTime: 60_000 });
   const runtimeAvailable = capability.data?.enabled === true || capability.data?.drain_enabled === true;
   const chat = useQuery({ enabled: pushedChatId === undefined && runtimeAvailable && scope !== null, queryKey: ['agent-chat', organizationId, scope?.type, scope?.id], queryFn: () => agentApi.resolveChat(scope as AgentScope) });
-  const pushedBaseline = pushedSelectionRef.current;
   const pushedSelectionChanged = pushedChatId !== undefined && (pushedBaseline.organizationId !== selection.organizationId || pushedBaseline.workId !== selection.workId || pushedBaseline.chapterId !== selection.chapterId || pushedBaseline.episodeId !== selection.episodeId);
   // Do not leave even one interactive render that can submit into a stale push chat.
   const selectedChatId = pushedSelectionChanged ? undefined : pushedChatId ?? chat.data?.chat.id;
