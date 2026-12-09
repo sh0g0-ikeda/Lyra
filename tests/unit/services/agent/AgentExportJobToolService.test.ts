@@ -217,13 +217,13 @@ function dependencies() {
       createDownload: vi.fn(),
     },
     pageExports: { exportGeneratedImage: vi.fn() },
-    savedEntityImages: { read: vi.fn(async () => []) },
+    savedEntityImages: { read: vi.fn<AgentExportJobToolDependencies['savedEntityImages']['read']>(async () => []) },
     jobs: { getJob: vi.fn(async () => job()), cancelJob: vi.fn(async () => job({ status: 'cancelled' })), hideJobFromHistory: vi.fn(async () => undefined) },
     assertJobInWork: vi.fn(async () => {}),
     retries: { retry: vi.fn(async () => ({ jobId: retryJobId })) },
     artifacts: {
       get: vi.fn(async () => artifact()),
-      saveTrustedImage: vi.fn(async () => artifact()),
+      saveTrustedImage: vi.fn<AgentExportJobToolDependencies['artifacts']['saveTrustedImage']>(async () => artifact()),
     },
     messages: { appendAttachment: vi.fn(async () => undefined) },
   } satisfies AgentExportJobToolDependencies;

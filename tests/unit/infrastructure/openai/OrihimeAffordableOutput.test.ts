@@ -7,7 +7,7 @@ const outputBudget = { inputTokens: 4000, requestedOutputTokens: 24000, minimumO
 const request = { model:'gpt-6.1-terra', input:'短い相談', max_output_tokens:24000 };
 function response(body: unknown) { return new Response(JSON.stringify(body), {headers:{'Content-Type':'application/json'}}); }
 function fixture() {
-  const meter = {replay:vi.fn(async()=>null), reserve:vi.fn(async()=>({id:'reservation',effectiveMaxOutputTokens:4096})),
+  const meter = {replay:vi.fn<NonNullable<OpenAIMeteringPort['replay']>>(async()=>null), reserve:vi.fn(async()=>({id:'reservation',effectiveMaxOutputTokens:4096})),
     settle:vi.fn(async()=>{}),release:vi.fn(async()=>{}),hold:vi.fn(async()=>{})} satisfies OpenAIMeteringPort;
   const fetchFn=vi.fn<typeof fetch>(async()=>response({status:'completed',output_text:'回答'}));
   const client=new OpenAIClient({apiKey:'test-only',baseUrl:'https://example.invalid',timeoutMs:1000,fetchFn});
