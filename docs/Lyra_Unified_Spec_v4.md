@@ -170,13 +170,24 @@ authorization, billing and backwards compatibility receive independent review.
 
 ### Work chat agent activation and rollback
 
-This change does not apply migrations, deploy services or distribute Mobile.
-For a later authorized rollout, first replace API and existing worker binaries
+The December 9 audit follow-up authorizes production deployment and the internal
+APK with native completion notifications deferred. Keep
+`PUSH_NOTIFICATIONS_ENABLED=false`; opening the chat shows its persisted progress
+and results. Store submission and OTA publication remain outside this rollout.
+For the authorized rollout, first replace API and existing worker binaries
 with this compatible build while both `WORK_CHAT_AGENT_ENABLED=false` and
 `WORK_CHAT_AGENT_DRAIN_ENABLED=false` and the old
 schema remains in place. Retire pre-agent binaries before applying migrations:
 their strict startup attestation does not recognize the expanded catalog.
 Keep the feature disabled while applying additive migrations 059, 060 and 061.
+For the existing `production44_expanded_pg18_v1` database through migration 058,
+the general lineage-bridge command is not the release entrypoint: its bridge
+precondition rejects this already expanded lineage. Likewise, the historical
+production44 expansion command ends at migration 050. Use an audited one-off
+runner with exact pre/post schema attestation, pinned hashes for only 059–061,
+the existing migration lock and journal primitives, and a rehearsal on the same
+expanded PostgreSQL 18 schema. Never rewrite prior receipts or relax attestation
+to make either historical command proceed.
 Runtime catalog attestation must
 recognize the complete set. Existing Mobile APIs and generation consumers remain
 available. Update image retention/deletion consumers before admitting artifacts;
