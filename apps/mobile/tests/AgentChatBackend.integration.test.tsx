@@ -121,6 +121,7 @@ suite('モバイルチャット画面と実バックエンドの3つの受け入
       await refresh(harness);
       expect(await runStatus(harness, runId)).toBe('waiting_user');
       expect((await billing(harness)).debits).toBe(0);
+      await eventually(() => expect(findButton(harness, '承認').props.disabled).toBe(false));
       await click(harness, '承認');
       await processNext(harness);
 
@@ -138,6 +139,7 @@ suite('モバイルチャット画面と実バックエンドの3つの受け入
       await refresh(harness);
       expect(await runStatus(harness, runId)).toBe('waiting_user');
       expect((await billing(harness)).debits).toBe(1);
+      await eventually(() => expect(findButton(harness, '承認').props.disabled).toBe(false));
       await click(harness, '承認');
       await processNext(harness);
 
