@@ -1,12 +1,23 @@
-import { describe, expect, it, vi } from 'vitest';
-import { createGenerationBatchRuntime } from '../../../../src/infrastructure/generation/GenerationBatchRuntime.js';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { parseEnv } from '../../../../src/lib/env.js';
 import type { DatabaseClient, TransactionRunner } from '../../../../src/lib/db.js';
 
-const warmRuntime = vi.hoisted(() => ({ resolve: vi.fn(() => null) }));
+const warmRuntime = { resolve: vi.fn(() => null) };
 vi.mock('../../../../src/infrastructure/aws/GenerationWorkerWarmRuntime.js', () => ({
-  resolveGenerationWorkerWarmService: warmRuntime.resolve,
+  resolveGenerationWorkerWarmService: () => warmRuntime.resolve(),
 }));
+// This suite verifies batch/warm composition, not the independently covered
+// fenced-reference AWS adapter. Keep Bun from resolving that optional SDK graph.
+vi.mock('../../../../src/infrastructure/state/FencedStateReferenceRuntime.js', () => ({
+  createFencedStateReferenceRuntime: () => null,
+}));
+const { createGenerationBatchRuntime } = await import('../../../../src/infrastructure/generation/GenerationBatchRuntime.js');
+
+afterAll(async () => {
+  if (!('Bun' in globalThis)) return;
+  const bunTest = await import(/* @vite-ignore */ ['bun', 'test'].join(':')) as { mock: { restore(): void } };
+  bunTest.mock.restore();
+});
 
 // Rollout must be able to boot against pre-055 databases with this feature off.
 // Invalid enabled configurations fail before database or provider access.
