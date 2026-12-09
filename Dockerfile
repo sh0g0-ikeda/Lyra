@@ -24,6 +24,8 @@ COPY apps/web ./
 # Web consumes canonical schemas outside apps/web; match the reviewed local
 # dependency resolution without copying backend code into the browser bundle.
 COPY packages /app/packages
+# The Web TypeScript project checks its decoder regression tests during build.
+COPY tests/fixtures/image-import /app/tests/fixtures/image-import
 COPY --from=deps /app/node_modules /app/node_modules
 ARG VITE_API_BASE_URL=
 ARG VITE_COGNITO_DOMAIN=https://ap-northeast-1wizlzlgmm.auth.ap-northeast-1.amazoncognito.com
