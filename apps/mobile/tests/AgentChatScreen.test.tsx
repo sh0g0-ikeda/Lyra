@@ -36,6 +36,10 @@ describe('encodeUint8ArrayToBase64', () => {
   ])('入力%jをpadding込みでbase64へ変換する', (input, expected) => {
     expect(encodeUint8ArrayToBase64(Uint8Array.from(input))).toBe(expected);
   });
+  it('添付上限の5MBを分割してもバイトを欠落させない', () => {
+    const bytes = Uint8Array.from({ length: 5 * 1024 * 1024 }, (_, index) => index % 256);
+    expect(encodeUint8ArrayToBase64(bytes)).toBe(Buffer.from(bytes).toString('base64'));
+  });
 });
 
 async function render(): Promise<ReactTestRenderer> { let renderer: ReactTestRenderer | null = null; await act(async () => { renderer = create(<AgentChatScreen />); }); return renderer as ReactTestRenderer; }
