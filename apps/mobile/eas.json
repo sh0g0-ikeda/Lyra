@@ -113,7 +113,7 @@
     "production-apk": {
       "extends": "production",
       "distribution": "internal",
-      "channel": "ui-refresh-downloads-apk-20261207",
+      "channel": "work-chat-agent-apk-20261209",
       "env": {
         "EXPO_PUBLIC_APP_VARIANT": "default",
         "EXPO_PUBLIC_MOBILE_SMOKE_TEST": "0"

@@ -5,9 +5,11 @@
 This additive feature implements the authorized mobile-first work/chapter/episode
 chat editor. Design basis: sections 3–8, 10 and 11 below. The implementation base
 is `0e390db9` (PR 284), not the older root checkout or main; the root checkout has
-unrelated dirty files and remains untouched. Implementation and verification are
-authorized; production deployment, production data writes, store submission and
-OTA publication are not part of this change.
+unrelated dirty files and remains untouched. The December 9 follow-up authorizes
+production deployment and a production-connected internal APK only after renewed
+functional and released-Mobile compatibility audits pass. Production deployment
+follows the staged activation contract below. Store submission and OTA publication
+are not part of this change.
 PR review targets `codex/restore-panel-situation-20261208` (PR 284 head),
 so this feature's diff does not include the unrelated release stack above main.
 
@@ -72,8 +74,9 @@ and push capabilities are refreshed from the server.
 
 Validation covers these regression tests, authenticated unmodified released
 clients on old/expanded persistence paths, full CI, and independent integrated
-review. Production deployment and real-device/provider validation remain
-separate from this local repair and audit.
+review. Release validation additionally exercises the actual provider with
+synthetic inputs and checks production configuration and database invariants.
+Real-device validation is reported separately from automated compatibility checks.
 
 Agent orchestration and candidate generation have separate worker entrypoints.
 The candidate consumer uses a dedicated SQS queue and private artifact storage;
@@ -141,6 +144,14 @@ Available changes to the same resource within a request form one undo group,
 including character settings and reference-image adoption for the same entity.
 The group must be selected together, with an explicit explanation when selection
 is incomplete. Changes to independent resources remain independently selectable.
+
+The release audit hardens the proposal boundary: existing content edits require
+complete official target reads, including contiguous paginated chunks. A blind
+proposal is read and replanned within a fixed repair budget before it can reach
+human approval. Direct editing requests should proceed to a proposal rather than
+merely offer to prepare one later. Mobile displays the server-computed scope
+expansion warning before approval and validates/converts attachment bytes before
+upload; leaving the selected chat cancels an attachment still being prepared.
 
 Validation starts with failing domain/contract tests and isolated PostgreSQL
 integration tests, then route/worker/mobile tests. Required regressions include
