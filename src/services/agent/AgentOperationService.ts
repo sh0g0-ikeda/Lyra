@@ -11,7 +11,8 @@ import {
   AgentMutationService, type AgentMutationReceipt, type PreparedAgentMutation,
 } from './AgentMutationService.js';
 import {
-  parseStoredCommand, readApprovedGenerationBase, readGenerationContinuation, type AgentGenerationBaseRevision,
+  parseStoredCommand, readApprovedGenerationBase, readApprovedGenerationTerms, readGenerationContinuation,
+  type AgentApprovedGenerationTerms, type AgentGenerationBaseRevision,
 } from './AgentProposalService.js';
 
 export interface AgentGenerationExecutionContext {
@@ -24,6 +25,7 @@ export interface AgentGenerationExecutionContext {
   dependencySteps: AgentStepRecord[];
   continuationSteps: AgentStepRecord[];
   approvedAmountCredits: number;
+  approvedGenerationTerms: AgentApprovedGenerationTerms | null;
   expectedRevision: string;
   approvedGenerationBase: AgentGenerationBaseRevision;
   jobs: AgentStepJobRecord[];
@@ -201,7 +203,8 @@ export class AgentOperationService {
     const outcome = await this.generation.execute({
       scope: input.scope, chat: input.chat, claim: input.claim, step, item, command,
       dependencySteps, continuationSteps, approvedAmountCredits: item.amountCredits, expectedRevision,
-      approvedGenerationBase:readApprovedGenerationBase(item.command),jobs,
+      approvedGenerationBase:readApprovedGenerationBase(item.command),
+      approvedGenerationTerms:readApprovedGenerationTerms(item.command),jobs,
     });
     if (outcome.kind === 'additional_credit') return { kind: 'additional_credit', step, plan: outcome.plan };
     if (outcome.kind === 'waiting_job') {

@@ -23,7 +23,7 @@ export interface AgentProposalPricingPort {
     command: AgentCommand;
     baseRevision: string;
     dependencies?: Array<{id: string; command: AgentCommand}>;
-  }): Promise<{ amountCredits: number }>;
+  }): Promise<{ amountCredits: number; generationTerms?: AgentApprovedGenerationTerms }>;
 }
 
 export interface AgentProposalScopePort {
@@ -44,6 +44,11 @@ export interface AgentGenerationBaseRevision {
     referenceFingerprint: string | null;
     referenceTargetRevision: string | null;
   }>;
+}
+
+export interface AgentApprovedGenerationTerms {
+  imageModel: string;
+  amountCredits: number;
 }
 
 export interface AgentSettingsRevisionPort {
@@ -74,6 +79,7 @@ export interface AgentApprovedCommandEnvelope {
   before_values: Record<string, unknown>;
   continues_step_id?: string;
   generation_base?: AgentGenerationBaseRevision;
+  generation_terms?: { image_model: string; amount_credits: number };
 }
 
 export class AgentProposalService {
@@ -119,6 +125,8 @@ export class AgentProposalService {
           .map((candidate) => ({id:idMap.get(candidate.id)!,command:remapGenerationDependencies(candidate.command,candidate.dependsOn,idMap)})),
       });
       if (!Number.isFinite(quote.amountCredits) || quote.amountCredits < 0) throw new ValidationError('Invalid agent operation price');
+      const generationTerms = command.operation === 'generate_page' || command.operation === 'generate_reference'
+        ? requireGenerationTerms(quote) : undefined;
       const itemId = idMap.get(operation.id)!;
       const dependencies = operation.dependsOn.map((id) => idMap.get(id)!);
       const previousResourceItem = lastByResource.get(base.resourceKey);
@@ -137,7 +145,7 @@ export class AgentProposalService {
         afterSummary: boundedSummary(operation.label, command),
         amountCredits: quote.amountCredits,
         dependsOn: dependencies,
-        command: toApprovedCommandEnvelope(command, base.beforeValues, input.continuationStepId, base.generationBase),
+        command: toApprovedCommandEnvelope(command, base.beforeValues, input.continuationStepId, base.generationBase, generationTerms),
       });
     }
     validateCommandDependencies(items);
@@ -283,11 +291,14 @@ export function parseStoredCommand(value: unknown): AgentCommand {
 function settingsRevision(version: number): string { return `settings:${version}`; }
 export function toApprovedCommandEnvelope(
   command: AgentCommand, beforeValues: Record<string, unknown>, continuationStepId?: string,
-  generationBase?: AgentGenerationBaseRevision,
+  generationBase?: AgentGenerationBaseRevision, generationTerms?: AgentApprovedGenerationTerms,
 ): AgentApprovedCommandEnvelope {
   return { approved_command: command, before_values: beforeValues,
     ...(continuationStepId === undefined ? {} : {continues_step_id:continuationStepId}),
-    ...(generationBase === undefined ? {} : {generation_base:generationBase}) };
+    ...(generationBase === undefined ? {} : {generation_base:generationBase}),
+    ...(generationTerms === undefined ? {} : {generation_terms:{
+      image_model:generationTerms.imageModel,amount_credits:generationTerms.amountCredits,
+    }}) };
 }
 export function readApprovedGenerationBase(value: unknown): AgentGenerationBaseRevision {
   if (!isRecord(value) || !isRecord(value.generation_base)) throw new ValidationError('Approved generation inputs are missing');
@@ -307,6 +318,16 @@ export function readApprovedGenerationBase(value: unknown): AgentGenerationBaseR
   if (new Set(entities.map((entry)=>entry.entityId)).size!==entities.length) throw new ValidationError('Approved generation entity inputs are duplicated');
   return {targetRevision:base.targetRevision,entities};
 }
+export function readApprovedGenerationTerms(value: unknown): AgentApprovedGenerationTerms | null {
+  if (!isRecord(value) || value.generation_terms === undefined) return null;
+  if (!isRecord(value.generation_terms)) throw new ValidationError('Approved generation terms are invalid');
+  const terms=value.generation_terms;
+  if (typeof terms.image_model !== 'string' || terms.image_model.length < 1 || terms.image_model.length > 256
+    || !Number.isSafeInteger(terms.amount_credits) || (terms.amount_credits as number) < 0) {
+    throw new ValidationError('Approved generation terms are invalid');
+  }
+  return {imageModel:terms.image_model,amountCredits:terms.amount_credits as number};
+}
 export function readGenerationContinuation(value: unknown): string | null {
   if (!isRecord(value) || value.continues_step_id === undefined) return null;
   if (typeof value.continues_step_id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(value.continues_step_id)) {
@@ -316,6 +337,16 @@ export function readGenerationContinuation(value: unknown): string | null {
 }
 function boundedSummary(label: string, command: AgentCommand): string {
   return canonicalJson({ label, changes: command.payload }).slice(0, 4000);
+}
+
+function requireGenerationTerms(
+  quote:{amountCredits:number;generationTerms?:AgentApprovedGenerationTerms},
+):AgentApprovedGenerationTerms{
+  const terms=quote.generationTerms;
+  if(terms===undefined || terms.amountCredits!==quote.amountCredits || typeof terms.imageModel!=='string'
+    || terms.imageModel.length<1 || terms.imageModel.length>256 || !Number.isSafeInteger(terms.amountCredits)
+    || terms.amountCredits<0) throw new ValidationError('Invalid approved generation terms');
+  return terms;
 }
 function targetType(command: AgentCommand): AgentProposalItemRecord['targetType'] {
   switch (command.operation) {

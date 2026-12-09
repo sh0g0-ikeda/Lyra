@@ -20,11 +20,15 @@ export class AgentGenerationPricingService implements AgentProposalPricingPort {
     private readonly generation: AgentGenerationPricePreviewPort,
     private readonly references: AgentGenerationReferenceCountPort,
     private readonly other: AgentProposalPricingPort,
+    private readonly imageModel: string,
   ) {}
 
-  public quote(input: { scope: AgentWorkScope; command: AgentCommand; baseRevision: string; dependencies?:Array<{id:string;command:AgentCommand}> }): Promise<{ amountCredits: number }> {
+  public async quote(input: { scope: AgentWorkScope; command: AgentCommand; baseRevision: string; dependencies?:Array<{id:string;command:AgentCommand}> }): Promise<{
+    amountCredits: number; generationTerms?: {imageModel:string;amountCredits:number};
+  }> {
     if(input.command.operation!=='generate_page'&&input.command.operation!=='generate_reference')return this.other.quote(input);
-    return this.references.count({scope:input.scope,command:input.command,baseRevision:input.baseRevision,dependencies:input.dependencies}).then((referenceCount)=>
-      this.generation.previewAgent({operation:input.command.operation==='generate_page'?'page_generate':'entity_preview',referenceCount}));
+    const referenceCount=await this.references.count({scope:input.scope,command:input.command,baseRevision:input.baseRevision,dependencies:input.dependencies});
+    const preview=this.generation.previewAgent({operation:input.command.operation==='generate_page'?'page_generate':'entity_preview',referenceCount});
+    return {...preview,generationTerms:{imageModel:this.imageModel,amountCredits:preview.amountCredits}};
   }
 }

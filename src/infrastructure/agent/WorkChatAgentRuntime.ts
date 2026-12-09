@@ -93,7 +93,7 @@ export function createWorkChatAgentRuntime(
     resolveOpenAIImageRuntimeProvenance(environment.OPENAI_IMAGE_MODEL,true));
   const mutation = new AgentMutationService(new OpenAIStyleReferenceCompiler(client),profile);
   const proposalContext = new AgentProposalContextRepository(database,profile);
-  const pricing = new AgentGenerationPricingService(quotes,proposalContext,{quote:async () => ({amountCredits:0})});
+  const pricing = new AgentGenerationPricingService(quotes,proposalContext,{quote:async () => ({amountCredits:0})},GPT_IMAGE_25_SUNBURST);
   const proposals = new AgentProposalService(repository,database,mutation,pricing,proposalContext,proposalContext);
   const planner = overrides.planner ?? new OpenAIAgentPlanner(client);
   const context = new AgentContextService(database,{signedUrl:(key) => images.signedUrl(key),artifact:async(scope,id) => {

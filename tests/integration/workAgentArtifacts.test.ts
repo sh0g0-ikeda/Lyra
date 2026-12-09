@@ -11,6 +11,7 @@ import { AgentArtifactService } from '../../src/services/agent/AgentArtifactServ
 import { EntityReferenceService } from '../../src/services/entity/EntityReferenceService.js';
 import { PostgresEntityRepository } from '../../src/repositories/EntityRepository.js';
 import { PostgresGenerationJobRepository } from '../../src/repositories/GenerationJobRepository.js';
+import { PostgresGenerationQuoteRepository } from '../../src/repositories/GenerationQuoteRepository.js';
 import { withPostgresTestMigrationLock } from './postgresTestMigrationLock.js';
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -307,6 +308,26 @@ dbDescribe('work agent image artifacts', () => {
     await expect(service.accept(context,{quoteId:freshQuoteId,requestKey,artifactId})).resolves.toEqual({jobId});
     expect(quotes.issue).toHaveBeenCalledOnce();
     expect(quotes.accept).toHaveBeenCalledOnce();
+  });
+
+  it('1日超の未accept quoteを定期削除するとagent receiptもCASCADEで消える',async()=>{
+    const fixture=await createFixture(pool);
+    const artifactId=randomUUID(),quoteId=randomUUID();
+    await pool.query(`INSERT INTO agent_image_artifacts(id,chat_id,run_id,step_id,owner_user_id,work_id,kind,status,purpose,mime_type,size_bytes,
+      target_type,target_id,target_revision) VALUES($1,$2,$3,$4,$5,$6,'candidate','candidate','result','image/png',1,'page',$7,'target-pruned')`,
+    [artifactId,fixture.chatId,fixture.runId,fixture.stepId,fixture.userId,fixture.workId,fixture.pageId]);
+    await pool.query(`INSERT INTO generation_quotes(id,token_hash,user_id,operation,target_id,request,plan,expires_at) VALUES
+      ($1,$2,$3,'page_generate',$4,'{}','{}',NOW()-INTERVAL '2 days')`,
+    [quoteId,'e'.repeat(64),fixture.userId,fixture.pageId]);
+    const artifacts=new PostgresAgentArtifactRepository(database);
+    const context={actorUserId:fixture.userId,organizationId:null,workId:fixture.workId,chatId:fixture.chatId,
+      runId:fixture.runId,stepId:fixture.stepId,leaseToken:randomUUID()};
+    await artifacts.saveQuoteReceipt(context,{quoteId,quoteToken:'p'.repeat(43),artifactId,amountCredits:3,
+      inputRevision:'input-pruned',imageModel:'approved-image-model'});
+    await expect(artifacts.findQuoteReceiptForArtifact(context,artifactId)).resolves.not.toBeNull();
+
+    await expect(new PostgresGenerationQuoteRepository(database).pruneUnaccepted()).resolves.toBe(1);
+    await expect(artifacts.findQuoteReceiptForArtifact(context,artifactId)).resolves.toBeNull();
   });
 
   it('明示採用はentity referenceとartifactを同一TXで更新し、staleとreplayを安全に扱う', async () => {

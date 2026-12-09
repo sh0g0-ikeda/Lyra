@@ -21,6 +21,48 @@ describe('AgentGenerationExecutionService',()=>{
     expect(accept).toHaveBeenCalledTimes(1);
   });
 
+  // audit04 cleanup boundary: a short-lived quote receipt is not the source of
+  // truth for human-approved commercial terms. Missing/changed model binding
+  // must re-propose, while an already accepted durable job is always replayed.
+  it('receipt保存前にruntime modelが承認時から変わればquoteを発行せず再承認に戻す',async()=>{
+    const begin=vi.fn(),accept=vi.fn();
+    const input=context();
+    input.approvedGenerationTerms={imageModel:'approved-image-model',amountCredits:3};
+    const service=build({begin,accept});
+    await expect(service.execute(input)).resolves.toMatchObject({kind:'additional_credit'});
+    expect(begin).not.toHaveBeenCalled();
+    expect(accept).not.toHaveBeenCalled();
+  });
+
+  it('model bindingのない旧proposalは未acceptなら現行modelを推測せず再承認に戻す',async()=>{
+    const begin=vi.fn(),accept=vi.fn();
+    const input=context();
+    input.approvedGenerationTerms=null;
+    const service=build({begin,accept});
+    await expect(service.execute(input)).resolves.toMatchObject({kind:'additional_credit'});
+    expect(begin).not.toHaveBeenCalled();
+    expect(accept).not.toHaveBeenCalled();
+  });
+
+  it('新規quoteが承認済みmodelと異なれば同額でもacceptせず再承認に戻す',async()=>{
+    const begin=vi.fn().mockResolvedValue({quoteId:id(20),amountCredits:3,inputRevision:'input',imageModel:'changed-image-model'});
+    const accept=vi.fn();
+    const service=build({begin,accept});
+    await expect(service.execute(context())).resolves.toMatchObject({kind:'additional_credit'});
+    expect(begin).toHaveBeenCalledOnce();
+    expect(accept).not.toHaveBeenCalled();
+  });
+
+  it('旧proposalでもaccept済みjobがstepに保存済みならmodel bindingなしで既存jobを再利用する',async()=>{
+    const begin=vi.fn(),accept=vi.fn();
+    const input=context([{stepId:id(8),jobId:id(21),status:'queued',attemptNumber:0,purpose:'initial'}]);
+    input.approvedGenerationTerms=null;
+    const service=build({begin,accept,findByGenerationJob:vi.fn().mockResolvedValue(record()),findJob:vi.fn().mockResolvedValue({id:id(21),status:'queued'})});
+    await expect(service.execute(input)).resolves.toMatchObject({kind:'waiting_job',jobId:id(21)});
+    expect(begin).not.toHaveBeenCalled();
+    expect(accept).not.toHaveBeenCalled();
+  });
+
   it('初回生成で承認後にpage全体revisionが変わっていればquoteを発行しない',async()=>{
     const begin=vi.fn();
     const service=build({begin,approvedBase:generationBase({targetRevision:'external-page-revision'})});
@@ -190,7 +232,9 @@ function context(jobs:AgentGenerationExecutionContext['jobs']=[]):AgentGeneratio
   item:{id:id(7),proposalId:id(30),ordinal:0,operation:'generate_page',targetType:'page',targetId:id(6),baseRevision:'base',label:'generate',
     beforeSummary:'',afterSummary:'',amountCredits:3,dependsOn:[],command:{}},
   command:{operation:'generate_page',target_id:id(6),payload:{instructions:'make it bright',source_artifact_ids:[id(15)],render_style:'color',source_candidate_items:[]}},
-  dependencySteps:[],continuationSteps:[],approvedAmountCredits:3,expectedRevision:'base',approvedGenerationBase:generationBase(),jobs,
+  dependencySteps:[],continuationSteps:[],approvedAmountCredits:3,
+  approvedGenerationTerms:{imageModel:'gpt-image-2',amountCredits:3},
+  expectedRevision:'base',approvedGenerationBase:generationBase(),jobs,
 };}
 function generationBase(overrides:{targetRevision?:string;entities?:Array<{
   entityId:string;entityRevision:string;referenceFingerprint:string|null;referenceTargetRevision:string|null;

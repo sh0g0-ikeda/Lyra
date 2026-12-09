@@ -56,7 +56,12 @@ accepted work is settled.
 
 Page-image adoption rechecks the shared character/reference inputs under locks.
 Unaccepted expired generation quotes recover only within the approved input,
-model and price; changed conditions require renewed review. Terminal failures
+model and price; changed conditions require renewed review. The approved model
+is persisted in the proposal command envelope and included in its human-approved
+digest, independently of short-lived quote receipts. Receipt pruning or a crash
+before receipt persistence cannot silently select a different model. Legacy
+generation proposals without that binding require fresh review before admission;
+already accepted jobs still replay without a second charge. Terminal failures
 distinguish completed, failed and unexecuted operations. Maintenance excludes
 agent markers and, when its schema is attested, durable agent job references
 before pagination and deletion, preserving ordinary expired-job pruning.

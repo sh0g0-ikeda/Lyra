@@ -108,11 +108,14 @@ export class AgentGenerationExecutionService implements AgentGenerationExecution
       || JSON.stringify(pending.sourceArtifactIds)!==JSON.stringify(sourceArtifactIds))){
       throw new ConflictError('Pending generation candidate no longer matches the approved attempt');
     }
+    const receipt=pending===null?null:await this.artifactRepository.findQuoteReceiptForArtifact(generationContext(context),artifactId);
+    if(!approvedTermsMatchRuntime(context,this.imageModel)){
+      return{kind:'additional_credit',plan:priceChangedPlan(context.command,targetId,sourceArtifactIds)};
+    }
     if(pending===null)await this.artifactRepository.create({...artifactScope(context),id:artifactId,runId:context.claim.run.id,stepId:context.step.id,
       kind:'candidate',status:'candidate',purpose:targetType==='page'?'result':'character',mimeType:'image/png',sizeBytes:1,
       targetType,targetId,targetRevision,sourceArtifactIds,regenerationCount});
     const request = quoteRequest(context.command,targetId,this.imageModel,pageTarget?.operation);
-    const receipt=await this.artifactRepository.findQuoteReceiptForArtifact(generationContext(context),artifactId);
     const agentInput={instructions:context.command.payload.instructions,sourceArtifactIds};
     let quote:{quoteId:string;amountCredits:number;inputRevision:string;imageModel:string|null};
     if(receipt===null){
@@ -125,7 +128,7 @@ export class AgentGenerationExecutionService implements AgentGenerationExecution
       quote={quoteId:receipt.quoteId,amountCredits:receipt.amountCredits,inputRevision:receipt.inputRevision,imageModel:receipt.imageModel};
     }
     await this.assertApprovedInputsCurrent(context,targetId);
-    if (quote.amountCredits !== context.approvedAmountCredits) return {kind:'additional_credit',plan:priceChangedPlan(context.command,targetId,sourceArtifactIds)};
+    if (!quoteMatchesApprovedTerms(context,quote)) return {kind:'additional_credit',plan:priceChangedPlan(context.command,targetId,sourceArtifactIds)};
     const accepted = await this.generation.accept(generationContext(context),{
       quoteId:quote.quoteId,requestKey:context.step.idempotencyKey,artifactId,
     });
@@ -210,6 +213,17 @@ function quoteRequest(command: GenerationCommand,targetId:string,imageModel:stri
   return command.operation==='generate_page'
     ? {operation:pageOperation??'page_generate',targetId,imageModel,renderStyle:command.payload.render_style}
     : {operation:'entity_preview',targetId,imageModel};
+}
+function approvedTermsMatchRuntime(context:AgentGenerationExecutionContext,imageModel:string):boolean{
+  const terms=context.approvedGenerationTerms;
+  return terms!==null&&terms.imageModel===imageModel&&terms.amountCredits===context.approvedAmountCredits;
+}
+function quoteMatchesApprovedTerms(
+  context:AgentGenerationExecutionContext,
+  quote:{amountCredits:number;imageModel:string|null},
+):boolean{
+  const terms=context.approvedGenerationTerms;
+  return terms!==null&&quote.amountCredits===terms.amountCredits&&quote.imageModel===terms.imageModel;
 }
 function priceChangedPlan(command: GenerationCommand,targetId:string,sourceArtifactIds:string[]): AgentPlan {
   const resolved:GenerationCommand=command.operation==='generate_page'

@@ -6,7 +6,7 @@ import { runPendingMigrations } from '../../src/lib/migrations.js';
 import { PostgresAgentRepository } from '../../src/repositories/AgentRepository.js';
 import { AgentProposalContextRepository } from '../../src/repositories/AgentProposalContextRepository.js';
 import { AgentMutationService } from '../../src/services/agent/AgentMutationService.js';
-import { AgentProposalService, parseStoredCommand } from '../../src/services/agent/AgentProposalService.js';
+import { AgentProposalService, parseStoredCommand, readApprovedGenerationTerms } from '../../src/services/agent/AgentProposalService.js';
 import { AgentOperationService, type AgentGenerationExecutionPort } from '../../src/services/agent/AgentOperationService.js';
 import { AGENT_SETTINGS_CONTEXT_ORIGIN, AgentRunProcessor } from '../../src/services/agent/AgentRunProcessor.js';
 import type { AgentPlan, AgentPlannerPort } from '../../src/services/agent/AgentPlanner.js';
@@ -59,7 +59,7 @@ pgDescribe('作品チャットagentの永続run実行', () => {
     const proposalContext=new AgentProposalContextRepository(database);
     const proposals = new AgentProposalService(
       repository, database, mutation,
-      { quote: async () => ({ amountCredits: 0 }) },
+      { quote: async () => ({ amountCredits: 0, generationTerms:{imageModel:'gpt-image-2',amountCredits:0} }) },
       { isOutsideScope: async () => false,readGenerationBase:(input)=>proposalContext.readGenerationBase(input) },
       { read: async (client, input) => {
         const result = await client.query<{ settings_version: number; max_self_regenerations: number }>(
@@ -159,6 +159,8 @@ pgDescribe('作品チャットagentの永続run実行', () => {
     expect(reference.operation === 'generate_reference' && reference.payload.created_by_item).toBe(proposal!.items[0]!.id);
     expect(page.operation === 'generate_page' && page.payload.source_candidate_items).toEqual([proposal!.items[1]!.id]);
     expect(proposal!.items[2]!.dependsOn).toContain(proposal!.items[1]!.id);
+    expect(readApprovedGenerationTerms(proposal!.items[1]!.command)).toEqual({imageModel:'gpt-image-2',amountCredits:0});
+    expect(readApprovedGenerationTerms(proposal!.items[2]!.command)).toEqual({imageModel:'gpt-image-2',amountCredits:0});
   });
 
   it('キャラPATCHを承認後に実行し、兄弟設定とundo journalを保持する', async () => {
