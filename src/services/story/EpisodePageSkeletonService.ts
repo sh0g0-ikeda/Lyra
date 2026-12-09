@@ -20,7 +20,7 @@ import {
 import { MAX_NEW_EPISODE_PAGES } from '../../../packages/api-contract/src/episodePageLimits.js';
 
 export interface EpisodePageSkeletonJobRepository
-  extends Pick<GenerationJobRepository, 'create' | 'attachQueueMessageId' | 'markFailed'> {
+  extends Pick<GenerationJobRepository, 'create' | 'findByIdAndUserId' | 'attachQueueMessageId' | 'markFailed'> {
   finalizeCancellation(jobId: string): Promise<boolean>;
   findActiveEpisodePageSkeletonJob(
     userId: string,
@@ -41,12 +41,18 @@ export interface EnqueueEpisodePageSkeletonResult {
   jobId: string;
 }
 
+export interface EpisodePageSkeletonAgentAdmission {
+  reservedJobId: string;
+  onJobPersisted(jobId: string): Promise<void>;
+}
+
 export interface EpisodePageSkeletonServicePort {
   enqueueEpisodePageSkeleton(
     userId: string,
     episodeId: string,
     input: EnqueueEpisodePageSkeletonInput,
     organizationId?: string | null,
+    agentAdmission?: EpisodePageSkeletonAgentAdmission,
   ): Promise<EnqueueEpisodePageSkeletonResult>;
 }
 
@@ -72,11 +78,29 @@ export class EpisodePageSkeletonService implements EpisodePageSkeletonServicePor
     episodeId: string,
     input: EnqueueEpisodePageSkeletonInput,
     organizationId: string | null = null,
+    agentAdmission?: EpisodePageSkeletonAgentAdmission,
   ): Promise<EnqueueEpisodePageSkeletonResult> {
+    if (agentAdmission !== undefined) {
+      const existing = await this.generationJobRepository.findByIdAndUserId(
+        agentAdmission.reservedJobId, userId, organizationId,
+      );
+      if (existing !== null) {
+        if (existing.jobType !== 'episode_page_skeleton' || existing.params.episode_id !== episodeId) {
+          throw new ConflictError('Agent page skeleton job ID was reused');
+        }
+        await agentAdmission.onJobPersisted(existing.id);
+        if (existing.status === 'queued' && existing.sqsMessageId === null) {
+          try { await this.enqueuePersistedJob(existing.id); }
+          catch { /* The committed agent link remains eligible for dispatch recovery. */ }
+        }
+        return { jobId: existing.id };
+      }
+    }
     await this.ensureNoActiveJob(userId, episodeId, organizationId);
 
-    const reservedJobId = randomUUID();
+    const reservedJobId = agentAdmission?.reservedJobId ?? randomUUID();
     let createdJobId: string | null = null;
+    let agentLinked = false;
 
     try {
       const job = await this.generationJobRepository.create({
@@ -99,14 +123,15 @@ export class EpisodePageSkeletonService implements EpisodePageSkeletonServicePor
         capacityLimits: this.capacityLimits,
       });
       createdJobId = job.id;
-
-      const enqueueResult = await this.queue.enqueue({ jobId: job.id });
-      if (enqueueResult.messageId !== null) {
-        await this.persistQueueMessageId(job.id, enqueueResult.messageId);
-      }
+      await agentAdmission?.onJobPersisted(job.id);
+      agentLinked = agentAdmission !== undefined;
+      await this.enqueuePersistedJob(job.id);
 
       return { jobId: job.id };
     } catch (error) {
+      // A committed agent link owns recovery. Preserve queued state if SQS
+      // acceptance is unknown; recovery resends this same idempotent job ID.
+      if (agentLinked && createdJobId !== null) return { jobId: createdJobId };
       if (createdJobId !== null) {
         await this.generationJobRepository.markFailed(
           createdJobId,
@@ -124,6 +149,11 @@ export class EpisodePageSkeletonService implements EpisodePageSkeletonServicePor
 
       throw new ConfigurationError('Failed to enqueue episode page skeleton job');
     }
+  }
+
+  private async enqueuePersistedJob(jobId: string): Promise<void> {
+    const enqueueResult = await this.queue.enqueue({ jobId });
+    if (enqueueResult.messageId !== null) await this.persistQueueMessageId(jobId, enqueueResult.messageId);
   }
 
   private async ensureNoActiveJob(userId: string, episodeId: string, organizationId: string | null): Promise<void> {

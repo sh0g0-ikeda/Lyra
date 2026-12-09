@@ -260,8 +260,13 @@ function requireMutationCommand(command: AgentCommand): AgentMutationCommand {
     command.operation === 'generate_page'
     || command.operation === 'generate_reference'
     || command.operation === 'update_settings'
+    || command.operation === 'autofill_episode_characters'
+    || command.operation === 'generate_episode_page_skeleton'
+    || command.operation === 'autofill_episode_pages_from_story'
+    || command.operation === 'autofill_page_from_scenes'
+    || command.operation === 'execute_work_action'
   ) {
-    throw new ValidationError('Generation and chat settings are not content mutations');
+    throw new ValidationError('Generation, autofill and chat settings require their dedicated executor');
   }
   return command;
 }

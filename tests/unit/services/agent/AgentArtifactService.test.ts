@@ -13,6 +13,23 @@ const clientRequestId = '00000000-0000-4000-8000-000000000004';
 const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
 
 describe('AgentArtifactService', () => {
+  it('user uploadは5MB超を拒否しtrusted saved imageだけ20MBまで許可する', async () => {
+    const repository = repositoryStub();
+    const storage = storageStub();
+    const service = new AgentArtifactService(repository as never, storage);
+    const saved = artifact({ uploadState: 'ready', sizeBytes: 5 * 1024 * 1024 + 1 });
+    repository.reserveUpload.mockResolvedValue({ artifact: saved, shouldStore: false });
+    const large = Buffer.concat([png.subarray(0, 8), Buffer.alloc(5 * 1024 * 1024)]);
+
+    await expect(service.upload(scope, {
+      clientRequestId, data: large, mimeType: 'image/png', purpose: 'character',
+    })).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+    await expect(service.saveTrustedImage(scope, {
+      clientRequestId, data: large, mimeType: 'image/png', purpose: 'result',
+    })).resolves.toMatchObject({ id: saved.id });
+    expect(repository.reserveUpload).toHaveBeenCalledWith(expect.objectContaining({ ingestTrust: 'trusted_saved' }));
+  });
+
   it('宣言 MIME と実バイトが違うアップロードを保存前に拒否する', async () => {
     const repository = repositoryStub();
     const storage = storageStub();

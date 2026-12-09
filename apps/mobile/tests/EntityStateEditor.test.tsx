@@ -86,6 +86,25 @@ describe('EntityStateEditor', () => {
     expect(test.api.saveNamedEntityState).toHaveBeenCalledWith('entity', 'state', { name: '治療後', description: '左頬に傷' }, null);
     expect(test.api.generateEntityStateReference).not.toHaveBeenCalled();
   });
+  it('未編集の同じ状態はagent更新後のserver snapshotへ同期する', () => {
+    const renderer = render();
+    test.states = [{ ...state, name: 'agent更新', description: '新しい説明', updated_at: '2026-01-02T00:00:00Z' }];
+    act(() => renderer.update(<EntityStateEditor entity={entity} parentDirty={false} parentBusy={false} availableCredits={10} initialCandidate={{ entityId: 'entity', stateId: 'state', name: '別の候補名', description: '上書きしない' }} />));
+
+    expect(renderer.root.findAllByType('field').find((node) => node.props.label === '状態名')?.props.value).toBe('agent更新');
+    expect((test.dirtyRegistration as { dirty: boolean }).dirty).toBe(false);
+  });
+  it('状態のlocal編集はagent更新後も保持しserver競合時は保存しない', async () => {
+    const renderer = render();
+    act(() => renderer.root.findAllByType('field').find((node) => node.props.label === '状態名')!.props.onChangeText('local更新'));
+    test.states = [{ ...state, name: 'agent更新', updated_at: '2026-01-02T00:00:00Z' }];
+    act(() => renderer.update(<EntityStateEditor entity={entity} parentDirty={false} parentBusy={false} availableCredits={10} initialCandidate={{ entityId: 'entity', stateId: 'state', name: '別の候補名', description: '上書きしない' }} />));
+
+    expect(renderer.root.findAllByType('field').find((node) => node.props.label === '状態名')?.props.value).toBe('local更新');
+    expect((test.dirtyRegistration as { dirty: boolean }).dirty).toBe(true);
+    await act(async () => { await action(renderer, '状態を保存').props.onPress(); });
+    expect(test.api.saveNamedEntityState).not.toHaveBeenCalled();
+  });
   it('server見積の7クレジットを確認してからのみ受付し旧previewAPIを呼ばない', async () => {
     test.session = { capabilities: { entity_state_reference_generation: true, generation_quotes: true } };
     const renderer = render();

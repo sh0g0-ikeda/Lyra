@@ -12,9 +12,11 @@ import { PostgresAgentWorkRepository } from '../../repositories/AgentWorkReposit
 import { PostgresAgentArtifactRepository } from '../../repositories/AgentArtifactRepository.js';
 import type { AgentApplicationPort, AgentSettingsRequest, AgentUploadRequest } from './AgentApplicationPort.js';
 import type { AgentArtifactService, AgentArtifactView } from './AgentArtifactService.js';
-import type { AgentActorScope, AgentChatRecord, AgentMessageRecord, AgentProposalRecord, AgentRepositoryPort } from './AgentRepository.js';
+import type { AgentActorScope, AgentChatRecord, AgentMessageRecord, AgentProposalRecord, AgentRepositoryPort, AgentStepRecord } from './AgentRepository.js';
 import { AgentProposalService, parseStoredCommand } from './AgentProposalService.js';
 import { AGENT_SETTINGS_CONTEXT_ORIGIN } from './AgentRunProcessor.js';
+import { projectAgentChoiceCard } from './AgentChoiceService.js';
+import { orihimeDownloadCardSchema, type OrihimeDownloadCard, type OrihimeMessagesResponse } from '../../../packages/api-contract/src/orihime.js';
 
 export interface AgentHumanActionPort {
   adopt(scope: AgentActorScope, artifactId: string, input: AgentAdoptCandidate): Promise<AgentArtifactView>;
@@ -50,7 +52,22 @@ export class AgentApplicationService implements AgentApplicationPort {
   }
 
   public async messages(scope: AgentActorScope, chatId: string, query: { limit: number; cursor: string | null }): Promise<AgentMessagesResponse> {
+    const { choice_cards: _cards, downloads: _downloads, ...response } = await this.readMessages(scope, chatId, query, false);
+    return response;
+  }
+
+  public async episodeMessages(scope: AgentActorScope, chatId: string, query: { limit: number; cursor: string | null }): Promise<AgentMessagesResponse> {
+    const { choice_cards: _cards, downloads: _downloads, ...response } = await this.readMessages(scope, chatId, query, true);
+    return response;
+  }
+
+  public async episodeMessagesWithChoiceCards(scope: AgentActorScope, chatId: string, query: { limit: number; cursor: string | null }): Promise<OrihimeMessagesResponse> {
+    return this.readMessages(scope, chatId, query, true);
+  }
+
+  private async readMessages(scope: AgentActorScope, chatId: string, query: { limit: number; cursor: string | null }, orihime: boolean): Promise<OrihimeMessagesResponse> {
     const chat = await this.requireChat(scope, chatId);
+    if (orihime && chat.scope.type !== 'episode') throw new ValidationError('Orihime requires the current episode');
     if (!Number.isInteger(query.limit) || query.limit < 1 || query.limit > 100) throw new ValidationError('Invalid message page size');
     const beforeSequence = query.cursor === null ? undefined : parseMessageCursor(query.cursor);
     // Up to twenty recent runs remain visible while browsing old messages;
@@ -62,19 +79,34 @@ export class AgentApplicationService implements AgentApplicationPort {
     const recentRuns = await this.dependencies.repository.listRuns({ ...scope, chatId, limit: 20 });
     const runIds = [...new Set([...messages.flatMap((message) => message.runId === null ? [] : [message.runId]), ...recentRuns.map((run) => run.id)])];
     const runs: AgentRun[] = [];
-    for (const runId of runIds) runs.push(await this.getRun(scope, runId));
+    const downloads: OrihimeDownloadCard[] = [];
+    for (const runId of runIds) runs.push(await this.getRun(scope, runId, orihime ? downloads : undefined));
     // A user can attach at most four references per message. Candidate images
     // are included in run records and are not downloaded twice in this array.
-    const referenceIds = [...new Set(messages.filter((message) => message.role === 'user').flatMap((message) => message.attachmentIds))];
+    const referenceIds = [...new Set(messages.flatMap((message) => message.attachmentIds))].slice(0, 400);
     const artifacts = referenceIds.length === 0 ? [] : await this.dependencies.artifacts.listByIds({ ...scope, workId: chat.workId }, referenceIds);
     return { chat: publicAgentChat(chat), messages: messages.map(publicAgentMessage), runs,
+      ...(orihime ? { downloads: downloads.slice(-100) } : {}),
+      choice_cards: orihime ? messages.flatMap((message) => {
+        const card = projectAgentChoiceCard(message.context);
+        return card === null ? [] : [card];
+      }) : [],
       artifacts: artifacts.map(publicAgentArtifact), next_cursor: hasMore ? String(messages[0]!.sequence) : null };
   }
 
   public async send(scope: AgentActorScope, chatId: string, untrustedInput: AgentSendMessage): Promise<AgentMessageReceipt> {
+    return this.enqueueMessage(scope, chatId, untrustedInput, false);
+  }
+
+  public async sendOrihime(scope: AgentActorScope, chatId: string, untrustedInput: AgentSendMessage): Promise<AgentMessageReceipt> {
+    return this.enqueueMessage(scope, chatId, untrustedInput, true);
+  }
+
+  private async enqueueMessage(scope: AgentActorScope, chatId: string, untrustedInput: AgentSendMessage, orihime: boolean): Promise<AgentMessageReceipt> {
     this.requireAdmission();
     const input = parse(agentSendMessageSchema, untrustedInput);
     const chat = await this.requireChat(scope, chatId);
+    if (orihime && chat.scope.type !== 'episode') throw new ValidationError('Orihime requires the current episode');
     const workScope = { ...scope, workId: chat.workId };
     const works = new PostgresAgentWorkRepository(this.dependencies.database);
     if (input.context?.entity_id !== undefined) await works.snapshot(workScope, 'entity', input.context.entity_id);
@@ -84,7 +116,9 @@ export class AgentApplicationService implements AgentApplicationPort {
       if (input.context.page_id !== undefined && pageId !== input.context.page_id) throw new ValidationError('Selected panel does not belong to the selected page');
     }
     const receipt = await this.dependencies.repository.enqueueUserMessage({ ...scope, chatId,
-      clientRequestId: input.client_request_id, text: input.text, attachmentIds: input.attachment_ids, context: input.context },
+      clientRequestId: input.client_request_id, text: input.text, attachmentIds: input.attachment_ids,
+      context: orihime ? { ...input.context, origin: 'orihime_v2' } : input.context,
+      ...(orihime ? { rejectWhileBusy: true } : {}) },
     async (client, attachmentIds) => {
       const found = await new PostgresAgentArtifactRepository(this.dependencies.database).listByIds(workScope, [...attachmentIds], client);
       if (found.length !== attachmentIds.length || found.some((artifact) => artifact.status === 'discarded' || artifact.s3Key === null)) {
@@ -94,7 +128,7 @@ export class AgentApplicationService implements AgentApplicationPort {
     return { message: publicAgentMessage(receipt.message), run: await this.getRun(scope, receipt.run.id) };
   }
 
-  public async getRun(scope: AgentActorScope, runId: string): Promise<AgentRun> {
+  public async getRun(scope: AgentActorScope, runId: string, downloads?: OrihimeDownloadCard[]): Promise<AgentRun> {
     this.requireAvailable();
     const context = await this.dependencies.repository.findRequestContext({ ...scope, runId });
     if (context === null) throw new NotFoundError('Agent run not found');
@@ -106,6 +140,7 @@ export class AgentApplicationService implements AgentApplicationPort {
       this.dependencies.artifacts.listByRun({ ...scope, chatId: context.chat.id, workId: context.chat.workId }, runId),
     ]);
     const run = context.run;
+    downloads?.push(...publicOrihimeDownloads(runId, steps));
     return { id: run.id, chat_id: run.chatId, request_message_id: run.requestMessageId, status: run.status,
       wait_reason: run.waitReason, state_version: run.stateVersion, created_at: run.createdAt.toISOString(),
       updated_at: run.updatedAt.toISOString(), proposal: proposal === null ? null : publicAgentProposal(proposal),
@@ -194,6 +229,15 @@ export function publicAgentChat(chat: AgentChatRecord): AgentChat {
 export function publicAgentMessage(message: AgentMessageRecord): AgentMessage {
   return { id: message.id, chat_id: message.chatId, sequence: message.sequence, role: message.role, text: message.text,
     run_id: message.runId, attachment_ids: message.attachmentIds, created_at: message.createdAt.toISOString() };
+}
+export function publicOrihimeDownloads(runId: string, steps: readonly AgentStepRecord[]): OrihimeDownloadCard[] {
+  return steps.flatMap((step) => {
+    const result = asRecord(step.result);
+    if (step.status !== 'completed' || result.workflow !== 'export_episode' || result.status !== 'completed') return [];
+    const parsed = orihimeDownloadCardSchema.safeParse({ id: step.id, run_id: runId, job_id: result.job_id,
+      filename: result.filename, format: result.format });
+    return parsed.success ? [parsed.data] : [];
+  });
 }
 export function publicAgentArtifact(artifact: AgentArtifactView): AgentArtifact {
   return { id: artifact.id, chat_id: artifact.chatId, run_id: artifact.runId, kind: artifact.kind, status: artifact.status,

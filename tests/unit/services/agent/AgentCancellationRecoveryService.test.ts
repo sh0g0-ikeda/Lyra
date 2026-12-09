@@ -7,7 +7,8 @@ import type {AgentRunClaim} from '../../../../src/services/agent/AgentRepository
 describe('AgentCancellationRecoveryService',()=>{
   it('現在membershipなしでもlocked runに結び付くjobをserver scopeで精算する',async()=>{
     let read=0;
-    const database={query:vi.fn(),transaction:async<T>(work:(client:DatabaseClient)=>Promise<T>)=>work({query:async<T extends QueryResultRow>()=>{
+    const database={query:vi.fn(),transaction:async<T>(work:(client:DatabaseClient)=>Promise<T>)=>work({query:async<T extends QueryResultRow>(sql:string)=>{
+      if(sql.startsWith('UPDATE episode_export_jobs'))return{rows:[],rowCount:0,command:'UPDATE',oid:0,fields:[]};
       read+=1;
       if(read%2===1)return{rows:[{id:'run',cancel_requested_at:new Date()}] as unknown as T[],rowCount:1,command:'SELECT',oid:0,fields:[]};
       return{rows:[{step_id:'step',step_status:'waiting_job',job_id:'job',job_status:read<4?'queued':'cancelled'}] as unknown as T[],rowCount:1,command:'SELECT',oid:0,fields:[]};

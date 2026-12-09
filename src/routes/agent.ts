@@ -11,11 +11,13 @@ import {
 import { NotFoundError, ValidationError } from '../domain/errors/index.js';
 import type { OrganizationServicePort } from '../services/organization/OrganizationService.js';
 import type { AgentApplicationPort } from '../services/agent/AgentApplicationPort.js';
+import type { OrihimeApplicationPort } from '../services/agent/OrihimeApplicationPort.js';
 import type { AppEnv } from '../types/app.js';
 import { formatZodValidationError } from '../lib/validationErrorFormatter.js';
 import { parseOptionalOrganizationId, requireOrganizationCapability } from './organizationRouteHelpers.js';
 import { assertMobileResponseContract } from './mobileResponseContract.js';
 import { readJsonBody, REQUEST_BODY_LIMITS } from './requestBody.js';
+import { createOrihimeRoutes } from './orihime.js';
 
 const idSchema = z.string().uuid();
 const messageQuerySchema = z.object({ limit: z.coerce.number().int().min(1).max(100).default(100), cursor: z.string().regex(/^\d+$/u).max(256).nullable().default(null) }).strict();
@@ -24,6 +26,7 @@ export interface AgentRouteDependencies {
   authMiddleware: MiddlewareHandler<AppEnv>;
   rateLimitMiddleware: MiddlewareHandler<AppEnv>;
   service?: AgentApplicationPort;
+  orihime?: OrihimeApplicationPort;
   organizationService?: OrganizationServicePort;
 }
 
@@ -43,6 +46,7 @@ export function createAgentRoutes(dependencies: AgentRouteDependencies): Hono<Ap
   app.post('/undos/:id/confirm', async (c) => { const scope = await actorScope(c, dependencies); const body = parse(agentUndoConfirmSchema, await bodyJson(c, 'Agent undo confirmation')); return c.json(assertMobileResponseContract(z.object({ run: agentRunSchema }).strict(), { run: await service(dependencies).confirmUndo(scope, id(c.req.param('id')), body) })); });
   app.post('/chats/:id/attachments', async (c) => { const scope = await actorScope(c, dependencies); const body = parse(agentUploadImageSchema, await readJsonBody(c, { maxBytes: REQUEST_BODY_LIMITS.ENTITY_IMPORT_JSON_BYTES, description: 'Agent image attachment' })); return c.json(assertMobileResponseContract(z.object({ artifact: agentArtifactSchema }).strict(), { artifact: await service(dependencies).upload(scope, id(c.req.param('id')), body) })); });
   app.post('/chats/:id/settings', async (c) => { const scope = await actorScope(c, dependencies); const body = parse(agentSettingsRequestSchema, await bodyJson(c, 'Agent settings')); return c.json(assertMobileResponseContract(agentMessageReceiptSchema, await service(dependencies).settings(scope, id(c.req.param('id')), body)), 202); });
+  app.route('/', createOrihimeRoutes(dependencies));
   return app;
 }
 

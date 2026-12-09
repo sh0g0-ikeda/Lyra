@@ -58,16 +58,16 @@ dbDescribe('work agent image artifacts', () => {
     });
 
     const repository = new PostgresPageGenerationExecutionRepository(database);
-    await expect(repository.completePageGeneration(completion(candidateJobId,fixture.userId,fixture.pageId,'candidate.png',{
+    await expect(repository.completePageGeneration({...completion(candidateJobId,fixture.userId,fixture.pageId,'candidate.png',{
       artifactId:candidateArtifactId,chatId:fixture.chatId,runId:fixture.runId,stepId:fixture.stepId,workId:fixture.workId,
       targetRevision:'target-r1',sourceArtifactIds:[],regenerationCount:0,previousStatus:'generated',previousGenerationMode:'standard',
-    }))).resolves.toBe(true);
+    }),artifactSizeBytes:6*1024*1024})).resolves.toBe(true);
 
     expect((await pool.query(`SELECT generated_image,status,generation_mode FROM pages WHERE id=$1`,[fixture.pageId])).rows[0]).toEqual({
       generated_image:{s3_key:'official.png'},status:'generated',generation_mode:'standard',
     });
-    expect((await pool.query(`SELECT status,s3_key,thumbnail_s3_key,generation_job_id,mime_type,size_bytes FROM agent_image_artifacts WHERE id=$1`,[candidateArtifactId])).rows[0]).toEqual({
-      status:'candidate',s3_key:'candidate.png',thumbnail_s3_key:'candidate.png.thumb.webp',generation_job_id:candidateJobId,mime_type:'image/png',size_bytes:123,
+    expect((await pool.query(`SELECT status,s3_key,thumbnail_s3_key,generation_job_id,mime_type,size_bytes,provenance->>'ingest_trust' AS ingest_trust FROM agent_image_artifacts WHERE id=$1`,[candidateArtifactId])).rows[0]).toEqual({
+      status:'candidate',s3_key:'candidate.png',thumbnail_s3_key:'candidate.png.thumb.webp',generation_job_id:candidateJobId,mime_type:'image/png',size_bytes:6*1024*1024,ingest_trust:'trusted_saved',
     });
 
     const ordinaryPageId = randomUUID();
@@ -105,6 +105,33 @@ dbDescribe('work agent image artifacts', () => {
     await pool.query(`INSERT INTO users(id,supabase_id,email) VALUES($1,$2,$3)`,[foreignUserId,foreignUserId,`${foreignUserId}@example.invalid`]);
     await expect(repository.listByIds({actorUserId:foreignUserId,organizationId:null,workId:fixture.workId},[first.artifact.id]))
       .rejects.toMatchObject({code:'NOT_FOUND'});
+  });
+
+  it('user uploadは5MB制約を維持しserver trusted saved imageだけ20MBまで冪等保存する', async () => {
+    const fixture = await createFixture(pool);
+    const repository = new PostgresAgentArtifactRepository(database);
+    const service = new AgentArtifactService(repository, {
+      store: async (input) => ({
+        s3Key:`saved/${input.userId}/agent/${input.workId}/${input.artifactId}/reference.png`,
+        thumbnailS3Key:`saved/${input.userId}/agent/${input.workId}/${input.artifactId}/thumbnail.webp`,
+      }),
+      signedUrl: async (key) => `https://signed.invalid/${key}`,
+    });
+    const scope={actorUserId:fixture.userId,organizationId:null,workId:fixture.workId,chatId:fixture.chatId};
+    const clientRequestId=randomUUID();
+    const data=Buffer.concat([Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]),Buffer.alloc(5*1024*1024)]);
+    await expect(service.upload(scope,{clientRequestId:randomUUID(),data,mimeType:'image/png',purpose:'character'}))
+      .rejects.toMatchObject({code:'VALIDATION_ERROR'});
+    const first=await service.saveTrustedImage(scope,{clientRequestId,data,mimeType:'image/png',purpose:'result'});
+    const replay=await service.saveTrustedImage(scope,{clientRequestId,data,mimeType:'image/png',purpose:'result'});
+    expect(replay.id).toBe(first.id);
+    const stored=(await pool.query<{provenance:Record<string,unknown>;size_bytes:number}>(
+      'SELECT provenance,size_bytes FROM agent_image_artifacts WHERE id=$1',[first.id])).rows[0];
+    expect(stored).toEqual({provenance:{ingest_trust:'trusted_saved'},size_bytes:data.length});
+    await expect(pool.query(`UPDATE agent_image_artifacts SET provenance='{}'::jsonb WHERE id=$1`,[first.id]))
+      .rejects.toMatchObject({code:'23514'});
+    await expect(pool.query(`UPDATE agent_image_artifacts SET size_bytes=$2 WHERE id=$1`,[first.id,20*1024*1024+1]))
+      .rejects.toMatchObject({code:'23514'});
   });
 
   it('unresolvedへfenceされたuploadはlate finalizeを拒否し同じrequest再送で回復する', async () => {
@@ -388,6 +415,51 @@ dbDescribe('work agent image artifacts', () => {
     expect((await pool.query(`SELECT status FROM agent_image_artifacts WHERE id=$1`,[entityStaleArtifactId])).rows[0].status).toBe('candidate');
   });
 
+  it('添付referenceは正式referenceとartifact bindを同一TXでrollbackし成功後はreplayする',async()=>{
+    const fixture=await createFixture(pool);const entityId=randomUUID();const artifactId=randomUUID();
+    await pool.query(`INSERT INTO entities(id,work_id,user_id,entity_type,name) VALUES($1,$2,$3,'character','Upload')`,[entityId,fixture.workId,fixture.userId]);
+    await pool.query('INSERT INTO reference_sets(entity_id) VALUES($1)',[entityId]);
+    const sourceKey=`saved/${fixture.userId}/agent/${fixture.workId}/${artifactId}/reference.png`;
+    await pool.query(`INSERT INTO agent_image_artifacts(id,chat_id,owner_user_id,work_id,kind,status,purpose,mime_type,size_bytes,
+      upload_state,s3_key,client_request_id,content_sha256,revision) VALUES($1,$2,$3,$4,'reference','available','character','image/png',9,'ready',$5,$6,$7,1)`,
+    [artifactId,fixture.chatId,fixture.userId,fixture.workId,sourceKey,randomUUID(),'a'.repeat(64)]);
+    const references=buildReferenceService(database);const artifacts=new AgentArtifactService(new PostgresAgentArtifactRepository(database),{
+      store:async()=>({s3Key:'unused',thumbnailS3Key:null}),signedUrl:async(key)=>`https://example.invalid/${key}`});
+    const scope={actorUserId:fixture.userId,organizationId:null,workId:fixture.workId,chatId:fixture.chatId};
+    const targetRevision=await references.readAdoptionTargetRevision(fixture.userId,entityId,null);
+    const prepared=await artifacts.prepareUploadedReference(scope,{artifactId,entityId,expectedArtifactRevision:1,
+      expectedTargetRevision:targetRevision,keepRefIds:[],primary:{source:'attachment'}},references);
+    const idempotencyKey=randomUUID();
+    await expect(database.transaction(async(client)=>{
+      await artifacts.commitUploadedReference(scope,{prepared,entityId,expectedArtifactRevision:1,idempotencyKey},references,client);
+      throw new Error('injected receipt failure');
+    })).rejects.toThrow('injected receipt failure');
+    expect((await pool.query('SELECT status,target_id FROM agent_image_artifacts WHERE id=$1',[artifactId])).rows[0])
+      .toEqual({status:'available',target_id:null});
+    expect((await pool.query('SELECT jsonb_array_length(reference_images)::int n FROM reference_sets WHERE entity_id=$1',[entityId])).rows[0].n).toBe(0);
+
+    const adopted=await database.transaction((client)=>artifacts.commitUploadedReference(scope,
+      {prepared,entityId,expectedArtifactRevision:1,idempotencyKey},references,client));
+    expect(adopted).toMatchObject({artifact:{status:'available',targetId:entityId},target:{primaryRefId:artifactId}});
+    await expect(database.transaction((client)=>artifacts.commitUploadedReference(scope,
+      {prepared,entityId,expectedArtifactRevision:1,idempotencyKey},references,client)))
+      .resolves.toMatchObject({artifact:{status:'available',revision:2,targetId:entityId}});
+
+    const staleArtifactId=randomUUID();const staleKey=`saved/${fixture.userId}/agent/${fixture.workId}/${staleArtifactId}/reference.png`;
+    await pool.query(`INSERT INTO agent_image_artifacts(id,chat_id,owner_user_id,work_id,kind,status,purpose,mime_type,size_bytes,
+      upload_state,s3_key,client_request_id,content_sha256,revision) VALUES($1,$2,$3,$4,'reference','available','character','image/png',9,'ready',$5,$6,$7,1)`,
+    [staleArtifactId,fixture.chatId,fixture.userId,fixture.workId,staleKey,randomUUID(),'b'.repeat(64)]);
+    const freshRevision=await references.readAdoptionTargetRevision(fixture.userId,entityId,null);
+    const stalePrepared=await artifacts.prepareUploadedReference(scope,{artifactId:staleArtifactId,entityId,expectedArtifactRevision:1,
+      expectedTargetRevision:freshRevision,keepRefIds:[artifactId],primary:{source:'attachment'}},references);
+    await pool.query(`UPDATE entities SET name='Changed',updated_at=updated_at+INTERVAL '1 second' WHERE id=$1`,[entityId]);
+    await expect(database.transaction((client)=>artifacts.commitUploadedReference(scope,
+      {prepared:stalePrepared,entityId,expectedArtifactRevision:1,idempotencyKey:randomUUID()},references,client)))
+      .rejects.toMatchObject({code:'CONFLICT'});
+    expect((await pool.query('SELECT target_id,revision FROM agent_image_artifacts WHERE id=$1',[staleArtifactId])).rows[0])
+      .toEqual({target_id:null,revision:1});
+  });
+
   it('entity workerは全出力を候補artifactへ保存し、不正markerではjobをterminal化しない', async () => {
     const fixture = await createFixture(pool);
     const entityId = randomUUID();
@@ -455,7 +527,7 @@ function buildReferenceService(database:DatabaseClient&TransactionRunner):Entity
     {consumeCredits:async()=>{},refundCredits:async()=>{},getBalance:async()=>({monthlyCredits:0,purchasedCredits:0,totalCredits:0})} as never,
     {analyze:async()=>({suggestedFields:{},promptSupplement:''})},
     {storeImportedImage:async()=>({s3Key:'unused',cdnUrl:'https://example.invalid/unused'}),storeGeneratedCandidate:async()=>({s3Key:'unused',cdnUrl:'https://example.invalid/unused'}),
-      finalizeReferenceImage:async({userId,entityId,refId}:{userId:string;entityId:string;refId:string})=>({s3Key:`users/${userId}/entities/${entityId}/references/${refId}.png`,cdnUrl:`https://example.invalid/${refId}.png`})},
+      finalizeReferenceImage:async({userId,entityId,refId}:{userId:string;entityId:string;refId:string})=>({s3Key:`saved/${userId}/entities/${entityId}/references/${refId}.png`,cdnUrl:`https://example.invalid/${refId}.png`})},
     {enqueue:async()=>({messageId:null})},
   );
 }

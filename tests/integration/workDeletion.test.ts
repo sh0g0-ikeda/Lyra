@@ -266,10 +266,17 @@ suite('永久作品削除の独立DB契約',()=>{
   await db.pool.query("INSERT INTO entities(id,work_id,user_id,name) VALUES($1,$2,$3,'old confirmation')",[entity,f.work,f.user]);
   await db.pool.query('DELETE FROM organization_members WHERE organization_id=$1 AND user_id=$2',[org,oldActor.user]);
   const oldPage=`saved/${oldActor.user}/pages/${f.page}_final.png`,oldEntity=`saved/${oldActor.user}/entities/${entity}/previous-confirmation.png`;
-  const foreign=`saved/${oldActor.user}/pages/${other.page}_final.png`,erased:string[]=[];
+  const immutablePage=`saved/${oldActor.user}/pages/${f.page}_final/${'a'.repeat(64)}.png`;
+  const foreign=`saved/${oldActor.user}/pages/${other.page}_final.png`,foreignImmutable=`saved/${oldActor.user}/pages/${other.page}_final/${'b'.repeat(64)}.png`,erased:string[]=[];
   const request=await repository.request(editor.user,f.work,org);await db.pool.query("UPDATE work_deletion_requests SET next_retry_at=now()+interval '1 day' WHERE status<>'completed' AND id<>$1",[request.id]);
-  await new WorkDeletionService(repository,{scanPrefix:async input=>({keys:input.prefix==='saved/'?[oldPage,oldEntity,foreign]:[],next:null}),erase:async key=>{erased.push(key);}}).recoverPendingRequests(1);
-  expect((await repository.find(editor.user,request.id,org)).status).toBe('completed');expect(erased.sort()).toEqual([f.key,oldPage,oldEntity].sort());expect(erased).not.toContain(foreign);
+  await new WorkDeletionService(repository,{scanPrefix:async input=>({keys:input.prefix==='saved/'?[oldPage,oldEntity,immutablePage,foreign,foreignImmutable]:[],next:null}),erase:async key=>{erased.push(key);}}).recoverPendingRequests(1);
+  expect((await repository.find(editor.user,request.id,org)).status).toBe('completed');expect(erased.sort()).toEqual([f.key,oldPage,oldEntity,immutablePage].sort());expect(erased).not.toContain(foreign);expect(erased).not.toContain(foreignImmutable);
+ });
+ it('immutable final page namespaceのhash外pathを作品所有画像へ拡張しない',async()=>{
+  const f=await fixture();const invalid=`saved/${f.user}/pages/${f.page}_final/not-a-content-hash.png`;
+  const request=await repository.request(f.user,f.work,null);await db.pool.query("UPDATE work_deletion_requests SET next_retry_at=now()+interval '1 day' WHERE status<>'completed' AND id<>$1",[request.id]);
+  let erased=false;await new WorkDeletionService(repository,{scanPrefix:async input=>({keys:input.prefix==='saved/'?[invalid]:[],next:null}),erase:async()=>{erased=true;}}).recoverPendingRequests(1);
+  expect(erased).toBe(false);expect((await repository.find(f.user,request.id,null)).status).toBe('pending_external_action');
  });
  it('owner scopeに帰属不能な旧resource objectがあれば完全消去と報告せず止める',async()=>{
   const f=await fixture();const orphan=`saved/${f.user}/entities/${randomUUID()}/unmapped.png`;

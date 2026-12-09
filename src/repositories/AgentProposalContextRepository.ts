@@ -6,6 +6,7 @@ import type {
   AgentGenerationBaseRevision, AgentProposalScopePort, AgentSettingsRevisionPort,
 } from '../services/agent/AgentProposalService.js';
 import type { AgentGenerationReferenceCountPort } from '../services/agent/AgentGenerationPricingService.js';
+import { targetType as commandTargetType } from '../services/agent/AgentProposalService.js';
 import { PostgresAgentWorkRepository, snapshotRevision, type AgentResourceSnapshot, type AgentWorkScope } from './AgentWorkRepository.js';
 import { PostgresAgentRepository } from './AgentRepository.js';
 import { PostgresAgentHumanActionRepository, referenceFingerprint } from './AgentHumanActionRepository.js';
@@ -33,12 +34,15 @@ export class AgentProposalContextRepository implements AgentProposalScopePort, A
     const selected=input.chat.scope;
     if (input.command.operation === 'update_settings') return input.command.target_id !== input.chat.id;
     if (selected.type === 'work') return false;
-    if (['create_entity','update_entity','generate_reference'].includes(input.command.operation)) return true;
     const command=input.command;
-    if (command.operation === 'update_story' && command.payload.layer === 'work') return true;
-    if (command.operation === 'update_story' && command.payload.layer === 'chapter') return selected.type !== 'chapter' || selected.id !== command.target_id;
+    if (command.operation === 'execute_work_action'
+      && ['show_saved_image', 'show_page_image', 'show_entity_images', 'get_generation_batch_status', 'list_work_deletions', 'get_work_deletion_status'].includes(command.payload.action)) return false;
+    const targetKind = commandTargetType(command);
+    if (targetKind === 'work' || targetKind === 'entity' || command.operation === 'autofill_episode_characters') return true;
+    if (targetKind === 'chapter') return selected.type !== 'chapter' || selected.id !== command.target_id;
+    if (command.operation === 'execute_work_action' && command.payload.action === 'move_episode') return true;
     let episodeId:string;
-    if (command.operation === 'page_structure' || (command.operation === 'update_story' && command.payload.layer === 'episode')) episodeId=command.target_id;
+    if (targetKind === 'episode') episodeId=command.target_id;
     else {
       const pageId=command.operation === 'update_panel' ? await new PostgresAgentWorkRepository(this.database).panelPageId(input.scope,command.target_id) : command.target_id;
       const page=(await this.database.query<{episode_id:string}>('SELECT p.episode_id FROM pages p JOIN episodes e ON e.id=p.episode_id JOIN chapters c ON c.id=e.chapter_id WHERE p.id=$1::uuid AND c.work_id=$2::uuid',[pageId,input.scope.workId])).rows[0];

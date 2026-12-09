@@ -2,11 +2,13 @@ import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { z } from 'zod';
 import { ConfigurationError, ValidationError } from '../../domain/errors/index.js';
 import type { AgentImageStoragePort } from '../../services/agent/AgentArtifactService.js';
+import { AGENT_TRUSTED_SAVED_IMAGE_MAX_BYTES, AGENT_USER_UPLOAD_MAX_BYTES } from '../../services/agent/AgentArtifactService.js';
 import type { AsyncImageUrlSigner } from './CloudFrontImageUrlSigner.js';
 import { SharpPageThumbnailRenderer } from '../image/SharpPageThumbnailRenderer.js';
 
 const STORAGE_TIMEOUT_MS = 15_000;
-const identity = z.object({artifactId:z.string().uuid(),userId:z.string().uuid(),workId:z.string().uuid()});
+const identity = z.object({artifactId:z.string().uuid(),userId:z.string().uuid(),workId:z.string().uuid(),
+  ingestTrust:z.enum(['user_upload','trusted_saved'])});
 interface AgentImageS3Client { send(command: PutObjectCommand, options?: {abortSignal: AbortSignal}): Promise<unknown> }
 
 /** Durable upload identity gives uncertain writes the same exact destination on
@@ -21,7 +23,10 @@ export class S3AgentImageStorage implements AgentImageStoragePort {
   ) {}
 
   public async store(input: Parameters<AgentImageStoragePort['store']>[0]): Promise<{s3Key:string;thumbnailS3Key:string}> {
-    if (!identity.safeParse(input).success || input.data.length === 0 || input.data.length > 5 * 1024 * 1024) {
+    const ingestTrust = input.ingestTrust ?? 'user_upload';
+    const limit = ingestTrust === 'trusted_saved'
+      ? AGENT_TRUSTED_SAVED_IMAGE_MAX_BYTES : AGENT_USER_UPLOAD_MAX_BYTES;
+    if (!identity.safeParse({...input,ingestTrust}).success || input.data.length === 0 || input.data.length > limit) {
       throw new ValidationError('Invalid agent image upload');
     }
     let thumbnail: Awaited<ReturnType<SharpPageThumbnailRenderer['render']>>;

@@ -9,6 +9,12 @@ const enabled = {
   SQS_QUEUE_URL_GENERATION:'https://sqs.ap-northeast-1.amazonaws.com/123/legacy-generation',
   WORK_CHAT_AGENT_QUEUE_URL:'https://sqs.ap-northeast-1.amazonaws.com/123/agent-generation',
 };
+const orihimeEnabled = {
+  ...enabled,
+  ORIHIME_ENABLED: true,
+  ENTITY_IMPORT_ANALYSIS_ENABLED: true,
+  ENTITY_STATE_REFERENCE_GENERATION_ENABLED: true,
+};
 describe('作品chat agentの起動互換性', () => {
   it('新規受付OFFでもdrain中は独立queueと生成精算設定を必要とする', () => {
     const draining = {...enabled, WORK_CHAT_AGENT_ENABLED:false, WORK_CHAT_AGENT_DRAIN_ENABLED:true};
@@ -29,5 +35,13 @@ describe('作品chat agentの起動互換性', () => {
   });
   it('独立したdurable queueと既存の生成精算機能が揃った場合に起動する', () => {
     expect(() => assertProductionRuntimeConfig(enabled,'test')).not.toThrow();
+  });
+  it.each(['ENTITY_IMPORT_ANALYSIS_ENABLED','ENTITY_STATE_REFERENCE_GENERATION_ENABLED'] as const)(
+    'Orihime有効時は%sが無効なら料金承認前に起動を拒否する', (key) => {
+      expect(() => assertProductionRuntimeConfig({...orihimeEnabled,[key]:false},'test')).toThrow(/Orihime.*reference/iu);
+    });
+  it('旧agentだけの場合はreference能力flagを必須にしない', () => {
+    expect(() => assertProductionRuntimeConfig({...enabled,ORIHIME_ENABLED:false,
+      ENTITY_IMPORT_ANALYSIS_ENABLED:false,ENTITY_STATE_REFERENCE_GENERATION_ENABLED:false},'test')).not.toThrow();
   });
 });

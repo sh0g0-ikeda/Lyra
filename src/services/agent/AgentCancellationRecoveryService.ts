@@ -53,6 +53,18 @@ export class AgentCancellationRecoveryService implements AgentCancellationRecove
           AND status IN ('running','waiting_job','waiting_user','cancel_requested') FOR SHARE`,[claim.run.id,claim.leaseToken]);
       if(run.rows[0]===undefined)return null;
       if(run.rows[0].cancel_requested_at===null)return allowNotRequested?null:null;
+      // Export admission uses this same run lock. Cancel only the immutable
+      // step-bound export; ordinary editor exports and completed files survive.
+      await client.query(`UPDATE episode_export_jobs exports SET status='canceled',progress_stage='canceled',
+        completed_at=NOW(),updated_at=NOW(),processing_lease_token=NULL,processing_lease_expires_at=NULL,last_heartbeat_at=NULL
+        FROM agent_run_steps step JOIN agent_proposal_items item ON item.id=step.proposal_item_id
+        WHERE step.run_id=$1::uuid AND step.result->>'workflow'='export_episode'
+          AND step.result->>'job_id'=exports.id::text AND exports.idempotency_key=step.id::text
+          AND exports.episode_id=step.target_id AND step.target_type='episode'
+          AND item.command->'approved_command'->>'operation'='execute_work_action'
+          AND item.command->'approved_command'->'payload'->>'action'='export_episode'
+          AND exports.user_id=$2::uuid AND exports.organization_id IS NOT DISTINCT FROM $3::uuid
+          AND exports.status IN ('queued','processing')`,[claim.run.id,claim.run.actorUserId,claim.run.organizationId]);
       const result=await client.query<RecoveryRow>(`SELECT step.id AS step_id,step.status AS step_status,
         link.job_id,job.status AS job_status FROM agent_run_steps step
         LEFT JOIN agent_step_generation_jobs link ON link.step_id=step.id

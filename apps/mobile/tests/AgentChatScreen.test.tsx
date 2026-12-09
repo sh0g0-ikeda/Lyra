@@ -3,26 +3,32 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AgentChatScreen } from '@/screens/AgentChatScreen';
+import { ImagePreviewModal } from '@/components/ImagePreviewModal';
+import { ApiError } from '@/lib/api';
 import { encodeUint8ArrayToBase64 } from '@/lib/encodeUint8ArrayToBase64';
 
-const mocks = vi.hoisted(() => ({ request: vi.fn(), queries: vi.fn(), pickImage: vi.fn(), prepareImage: vi.fn(), routeParams: undefined as { agentChatId?: string; agentRunId?: string } | undefined, setParams: vi.fn(), workspaceChapterId: null as string | null, workspaceWorkId: '' }));
+const mocks = vi.hoisted(() => ({ request: vi.fn(), queries: vi.fn(), balanceRefetch: vi.fn(), pickImage: vi.fn(), prepareImage: vi.fn(), routeParams: undefined as { agentChatId?: string; agentRunId?: string } | undefined, setParams: vi.fn(), navigate: vi.fn(), updateSelection: vi.fn(), workspaceChapterId: null as string | null, workspaceEpisodeId: '', workspaceWorkId: '' }));
 const id = '11111111-1111-4111-8111-111111111111';
 const candidateId = '22222222-2222-4222-8222-222222222222';
+const choiceId = '33333333-3333-4333-8333-333333333333';
+const secondChoiceId = '44444444-4444-4444-8444-444444444444';
 vi.mock('expo-crypto', () => ({ randomUUID: () => id }));
 vi.mock('expo-image-picker', () => ({ launchImageLibraryAsync: mocks.pickImage }));
 vi.mock('@/lib/prepareEntityReferenceImage', () => ({ prepareEntityReferenceImage: mocks.prepareImage }));
-vi.mock('@tanstack/react-query', () => ({ useQuery: mocks.queries }));
-vi.mock('@react-navigation/native', () => ({ useNavigation: () => ({ setParams: mocks.setParams }), useRoute: () => ({ params: mocks.routeParams }) }));
-vi.mock('react-native', () => ({ AppState: { addEventListener: () => ({ remove: vi.fn() }) }, FlatList: ({ data, renderItem, ListFooterComponent }: { data: unknown[]; renderItem: (input: { item: unknown }) => React.ReactNode; ListFooterComponent: React.ReactNode }) => <>{data.map((item) => renderItem({ item }))}{ListFooterComponent}</>, Image: 'image', Pressable: 'button', StyleSheet: { create: <T,>(value: T): T => value }, Text: 'text', TextInput: 'input', View: 'view' }));
-vi.mock('@/components/Screen', () => ({ Screen: ({ children }: { children: React.ReactNode }) => <>{children}</> }));
+vi.mock('@/lib/download', () => ({ downloadAuthenticatedFile: vi.fn() }));
+const cacheMocks = vi.hoisted(() => ({ invalidate: vi.fn(async (input: unknown) => { void input; }) }));
+vi.mock('@tanstack/react-query', () => ({ useQuery: mocks.queries, useQueryClient: () => ({ invalidateQueries: cacheMocks.invalidate }) }));
+vi.mock('@react-navigation/native', () => ({ useNavigation: () => ({ setParams: mocks.setParams, navigate: mocks.navigate }), useRoute: () => ({ params: mocks.routeParams }) }));
+vi.mock('react-native', () => ({ AppState: { addEventListener: () => ({ remove: vi.fn() }) }, FlatList: ({ data, renderItem, ListFooterComponent, ListEmptyComponent }: { data: unknown[]; renderItem: (input: { item: unknown }) => React.ReactNode; ListFooterComponent?: React.ReactNode; ListEmptyComponent?: React.ReactNode }) => <>{data.map((item) => renderItem({ item }))}{data.length === 0 ? ListEmptyComponent : null}{ListFooterComponent}</>, Image: 'image', Modal: ({ children, visible }: { children: React.ReactNode; visible: boolean }) => visible ? <>{children}</> : null, Pressable: ({ children, onPress, ...props }: { children: React.ReactNode; onPress?: () => void }) => <button {...props} onClick={onPress}>{children}</button>, StyleSheet: { create: <T,>(value: T): T => value }, Switch: ({ accessibilityLabel, disabled, onValueChange, value }: { accessibilityLabel: string; disabled?: boolean; onValueChange: (value: boolean) => void; value: boolean }) => <button {...{ accessibilityLabel }} disabled={disabled} onClick={() => onValueChange(!value)}>{value ? 'オン' : 'オフ'}</button>, Text: 'text', TextInput: 'input', View: 'view' }));
+vi.mock('@/components/Screen', () => ({ Screen: ({ children, footer }: { children: React.ReactNode; footer?: React.ReactNode }) => <>{children}{footer}</> }));
 vi.mock('@/components/PrimaryButton', () => ({ PrimaryButton: ({ label, onPress, disabled }: { label: string; onPress: () => void; disabled?: boolean }) => <button disabled={disabled} onClick={onPress}>{label}</button> }));
-vi.mock('@/components/WorkspaceContextPicker', () => ({ WorkspaceContextPicker: () => null, useWorkspaceContextSelection: () => ({ selectedWorkId: mocks.workspaceWorkId || id, selectedChapterId: mocks.workspaceChapterId, selectedEpisodeId: null }) }));
+vi.mock('@/components/WorkspaceContextPicker', () => ({ useWorkspaceContextSelection: () => ({ selectedWorkId: mocks.workspaceWorkId || id, selectedChapterId: mocks.workspaceChapterId, selectedEpisodeId: mocks.workspaceEpisodeId || id }) }));
 vi.mock('@/components/RecordPicker', () => ({ RecordPicker: () => null }));
 vi.mock('@/components/ImagePreviewModal', () => ({ ImagePreviewModal: () => null }));
-vi.mock('@/state/appState', () => ({ useAppState: () => ({ api: { agentRequest: mocks.request, getEntities: vi.fn(), getPages: vi.fn(), getPanels: vi.fn() }, selection: { organizationId: null, workId: mocks.workspaceWorkId || id, chapterId: mocks.workspaceChapterId, episodeId: null }, language: 'ja' }) }));
+vi.mock('@/state/appState', () => ({ useAppState: () => ({ api: { agentRequest: mocks.request }, updateSelection: mocks.updateSelection, selection: { organizationId: null, workId: mocks.workspaceWorkId || id, chapterId: mocks.workspaceChapterId, episodeId: mocks.workspaceEpisodeId || id }, language: 'ja', sessionKey: 'session' }) }));
 
 const at = '2026-12-09T00:00:00.000Z';
-const chat = { id, work_id: id, scope: { type: 'work', id }, created_at: at, updated_at: at, max_self_regenerations: 2 };
+const chat = { id, work_id: id, scope: { type: 'episode', id }, created_at: at, updated_at: at, max_self_regenerations: 2 };
 const proposal = { id, run_id: id, version: 1, digest: 'a'.repeat(64), status: 'pending', summary: '赤髪に変更します', impact: '全ページ', outside_scope: true, amount_credits: 3, changes: [{ id, operation: 'update_entity', label: '髪色', target_type: 'entity', target_id: id, base_revision: '1', before_summary: '黒', after_summary: '赤', amount_credits: 3, depends_on: [], change_details: '{"変更前":{"entity_type":"character"},"変更内容":{"free_description":"赤い髪"}}' }], created_at: at, expires_at: at };
 const artifact = { id: candidateId, chat_id: id, run_id: id, kind: 'candidate', status: 'candidate', purpose: 'result', mime_type: 'image/png', size_bytes: 10, image_url: 'https://signed.example/candidate.png', thumbnail_url: null, revision: 2, target_type: 'page', target_id: id, target_revision: 'page-v2', source_artifact_ids: [], regeneration_count: 1, review: { passed: true, issues: [] }, created_at: at, retained_until: null };
 const run = { id, chat_id: id, request_message_id: id, status: 'waiting_user', wait_reason: 'additional_credit', state_version: 1, created_at: at, updated_at: at, proposal, steps: [], candidates: [artifact], error: null, can_undo: true };
@@ -43,19 +49,219 @@ describe('encodeUint8ArrayToBase64', () => {
 });
 
 async function render(): Promise<ReactTestRenderer> { let renderer: ReactTestRenderer | null = null; await act(async () => { renderer = create(<AgentChatScreen />); }); return renderer as ReactTestRenderer; }
-function button(renderer: ReactTestRenderer, label: string): { props: { onClick: () => void } } { const result = renderer.root.findAll((node) => node.type === 'button' && node.children.join('') === label)[0]; if (result === undefined) throw new Error(`missing button ${label}`); return result as unknown as { props: { onClick: () => void } }; }
+function button(renderer: ReactTestRenderer, label: string): { props: { onClick: () => void } } { const result = renderer.root.findAll((node) => node.type === 'button' && (node.children.join('') === label || node.props.accessibilityLabel === label))[0]; if (result === undefined) throw new Error(`missing button ${label}`); return result as unknown as { props: { onClick: () => void } }; }
+
+function idleConversation(): void {
+  const prior = mocks.queries.getMockImplementation()!;
+  mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+    ? { data: { chat, messages: [], artifacts: [], runs: [], next_cursor: null, choice_cards: [] }, refetch: vi.fn() }
+    : prior(input));
+}
 
 describe('AgentChatScreen 操作受入', () => {
   beforeEach(() => {
-    mocks.request.mockReset(); mocks.queries.mockReset(); mocks.pickImage.mockReset(); mocks.prepareImage.mockReset(); mocks.setParams.mockReset(); mocks.routeParams = undefined; mocks.workspaceWorkId = id; mocks.workspaceChapterId = null;
+    cacheMocks.invalidate.mockClear();
+    mocks.request.mockReset(); mocks.queries.mockReset(); mocks.balanceRefetch.mockReset(); mocks.pickImage.mockReset(); mocks.prepareImage.mockReset(); mocks.setParams.mockReset(); mocks.navigate.mockReset(); mocks.updateSelection.mockReset(); mocks.updateSelection.mockResolvedValue(true); mocks.routeParams = undefined; mocks.workspaceWorkId = id; mocks.workspaceChapterId = null; mocks.workspaceEpisodeId = id;
     mocks.queries.mockImplementation(({ queryKey }: { queryKey: unknown[] }) => {
       const key = String(queryKey[0]);
       if (key === 'agent-capabilities') return { data: { enabled: true, contract_version: 1, max_self_regenerations: 5, max_upload_bytes: 5 * 1024 * 1024 }, refetch: vi.fn() };
       if (key === 'agent-chat') return { data: { chat }, refetch: vi.fn() };
-      if (key === 'agent-messages') return { data: { chat, messages: [], runs: [run], artifacts: [], next_cursor: null }, refetch: vi.fn() };
+      if (key === 'agent-messages') return { data: { chat, messages: [], runs: [run], artifacts: [], next_cursor: null, choice_cards: [] }, refetch: vi.fn() };
+      if (key === 'orihime-balance') return { data: { balance_percent: 50, carry_percent: 0, auto_charge_enabled: true, available_lyra_credits: 12, credits_per_full_charge: 10, percent_per_credit: 10, can_manage_settings: true, can_charge: true }, refetch: mocks.balanceRefetch };
       return { data: { entities: [] }, refetch: vi.fn() };
     });
     mocks.request.mockResolvedValue({ run, artifact, message: { id, chat_id: id, sequence: 1, role: 'user', text: '', run_id: id, attachment_ids: [], created_at: at } });
+  });
+
+  it('保存済みstepが増えた時に同じ利用者と請求scopeの編集cacheを更新し重複pollでは繰り返さない', async () => {
+    let current = { ...run, steps: [] as { id: string; status: string }[] };
+    const prior = mocks.queries.getMockImplementation()!;
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [], next_cursor: null, runs: [current] }, refetch: vi.fn() } : prior(input));
+    const renderer = await render();
+    expect(cacheMocks.invalidate).not.toHaveBeenCalled();
+    current = { ...current, steps: [{ id, status: 'completed' }] };
+    await act(async () => { renderer.update(<AgentChatScreen />); });
+    expect(cacheMocks.invalidate).toHaveBeenCalledOnce();
+    const input = cacheMocks.invalidate.mock.calls[0]?.[0] as { predicate: (query: { queryKey: unknown[] }) => boolean };
+    expect(input.predicate({ queryKey: ['pages', 'session', id, 'personal'] })).toBe(true);
+    expect(input.predicate({ queryKey: ['entity-reference-set', 'session', id, 'personal'] })).toBe(true);
+    expect(input.predicate({ queryKey: ['pages', 'other-session', id, 'personal'] })).toBe(false);
+    expect(input.predicate({ queryKey: ['pages', 'session', id, 'other-org'] })).toBe(false);
+    expect(input.predicate({ queryKey: ['organization-members', 'session', 'personal'] })).toBe(false);
+    await act(async () => { renderer.update(<AgentChatScreen />); });
+    expect(cacheMocks.invalidate).toHaveBeenCalledOnce();
+  });
+
+  it('初期表示は現在地・会話・添付付き入力だけを中心にし、対象や再生成を事前選択させない', async () => {
+    const renderer = await render();
+    const texts = renderer.root.findAllByType('text').map((node) => node.children.join(''));
+    expect(texts).toContain('現在の作業場所');
+    expect(texts).not.toContain('会話の対象（任意）: 「このキャラ」「このコマ」を正しく指定できます。');
+    expect(texts).not.toContain('画像の自己再生成: 2 回（初回を含め最大 3 回）');
+    expect(texts).not.toContain('添付画像の用途');
+    expect(button(renderer, '画像を添付')).toBeDefined();
+    expect(button(renderer, '織姫の設定を開く')).toBeDefined();
+    expect(texts).toContain('50%');
+  });
+
+  it('残高APIが未導入なら仮の50%を表示しない', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'orihime-balance'
+      ? { data: null, refetch: mocks.balanceRefetch }
+      : prior(input));
+    const renderer = await render();
+    const texts = renderer.root.findAllByType('text').map((node) => node.children.join(''));
+    expect(texts).not.toContain('50%');
+    expect(texts).toContain('残高 --');
+  });
+
+  it('削除後404でも所有者の削除受付が確認できた場合に完了案内から作品一覧へ戻れる', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => {
+      if (input.queryKey[0] === 'agent-messages') return { ...prior(input), error: new ApiError('Not found', 404, 'NOT_FOUND') };
+      if (input.queryKey[0] === 'agent-work-deletions') return { data: { deletions: [{ deletion_id: candidateId, work_id: id, status: 'pending', blocker_code: null }] } };
+      return prior(input);
+    });
+    const renderer = await render();
+    expect(renderer.root.findAllByType('text').map((node) => node.children.join(''))).toContain('作品の永久削除を受け付けました。削除の進行状況は作品一覧で確認できます。');
+    expect(renderer.root.findAllByType('input')).toHaveLength(0);
+    await act(async () => { button(renderer, '作品一覧へ戻る').props.onClick(); });
+    expect(mocks.updateSelection).toHaveBeenCalledWith({ workId: null, chapterId: null, episodeId: null, pageId: null, entityId: null }, { skipDirtyCheck: true });
+    expect(mocks.navigate).toHaveBeenCalledWith('Story');
+  });
+
+  it('404だけでは削除成功と扱わず別作品の削除受付で選択を変更しない', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => {
+      if (input.queryKey[0] === 'agent-messages') return { ...prior(input), error: new ApiError('Not found', 404, 'NOT_FOUND') };
+      if (input.queryKey[0] === 'agent-work-deletions') return { data: { deletions: [{ deletion_id: candidateId, work_id: secondChoiceId, status: 'completed', blocker_code: null }] } };
+      return prior(input);
+    });
+    const renderer = await render();
+    expect(renderer.root.findAllByType('text').map((node) => node.children.join(''))).toContain('Not found');
+    expect(mocks.updateSelection).not.toHaveBeenCalled();
+    expect(renderer.root.findByType('input').props.editable).toBe(false);
+  });
+
+  it('設定画面で実残高・利用可能credit・carryを表示し、許可された自動充電設定を更新する', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'orihime-balance'
+      ? { data: { balance_percent: 35, carry_percent: 5, auto_charge_enabled: true, available_lyra_credits: 10, credits_per_full_charge: 10, percent_per_credit: 10, can_manage_settings: true, can_charge: true }, refetch: mocks.balanceRefetch }
+      : prior(input));
+    mocks.request.mockResolvedValue({ balance: { balance_percent: 35, carry_percent: 5, auto_charge_enabled: false, available_lyra_credits: 10, credits_per_full_charge: 10, percent_per_credit: 10, can_manage_settings: true, can_charge: true } });
+    const renderer = await render();
+    await act(async () => { button(renderer, '織姫の設定を開く').props.onClick(); });
+    const texts = renderer.root.findAllByType('text').map((node) => node.children.join(''));
+    expect(texts).toContain('残高 35%');
+    expect(texts).toContain('利用可能なLyraクレジット 10');
+    expect(texts).toContain('繰越 5%');
+    await act(async () => { button(renderer, '自動充電').props.onClick(); });
+    expect(mocks.request.mock.calls.find(([path]) => String(path).includes('/orihime/settings'))?.[2]).toMatchObject({ method: 'PUT', body: { auto_charge_enabled: false, idempotency_key: id } });
+    expect(mocks.balanceRefetch).toHaveBeenCalled();
+  });
+
+  it('手動充電は1credit=10%、満充電はbalanceとcarryから必要creditを切り上げる', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'orihime-balance'
+      ? { data: { balance_percent: 35, carry_percent: 5, auto_charge_enabled: true, available_lyra_credits: 10, credits_per_full_charge: 10, percent_per_credit: 10, can_manage_settings: true, can_charge: true }, refetch: mocks.balanceRefetch }
+      : prior(input));
+    mocks.request.mockResolvedValue({ balance: { balance_percent: 100, carry_percent: 0, auto_charge_enabled: true, available_lyra_credits: 4, credits_per_full_charge: 10, percent_per_credit: 10, can_manage_settings: true, can_charge: true } });
+    const renderer = await render();
+    await act(async () => { button(renderer, '織姫の設定を開く').props.onClick(); });
+    await act(async () => { button(renderer, '1クレジットで10%充電').props.onClick(); });
+    expect(mocks.request.mock.calls.find(([path]) => String(path).includes('/orihime/charge'))?.[2]).toMatchObject({ body: { credits: 1, idempotency_key: id } });
+    mocks.request.mockClear();
+    await act(async () => { button(renderer, '6クレジットで満充電').props.onClick(); });
+    expect(mocks.request.mock.calls.find(([path]) => String(path).includes('/orihime/charge'))?.[2]).toMatchObject({ body: { credits: 6, idempotency_key: id } });
+  });
+
+  it('充電の連打は同じ処理を二重送信しない', async () => {
+    let finish: ((value: unknown) => void) | undefined;
+    mocks.request.mockImplementation((path: string) => String(path).includes('/orihime/charge') ? new Promise((resolve) => { finish = resolve; }) : Promise.resolve({ run }));
+    const renderer = await render();
+    await act(async () => { button(renderer, '織姫の設定を開く').props.onClick(); });
+    const charge = button(renderer, '1クレジットで10%充電');
+    await act(async () => { charge.props.onClick(); charge.props.onClick(); await Promise.resolve(); });
+    expect(mocks.request.mock.calls.filter(([path]) => String(path).includes('/orihime/charge'))).toHaveLength(1);
+    await act(async () => { finish?.({ balance: { balance_percent: 60, carry_percent: 0, auto_charge_enabled: true, available_lyra_credits: 11, credits_per_full_charge: 10, percent_per_credit: 10, can_manage_settings: true, can_charge: true } }); await Promise.resolve(); });
+  });
+
+  it('runに紐づく選択肢をボタンで送り、同じrunを再開して新規messageを作らない', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    const choiceCard = { id: choiceId, run_id: id, version: 2, digest: 'b'.repeat(64), prompt: 'どちらの雰囲気にしますか？', options: [{ id: candidateId, label: '静かな夜', description: '青い月明かり' }, { id: secondChoiceId, label: '明るい朝' }], expires_at: at };
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [], next_cursor: null, runs: [{ ...run, proposal: null, candidates: [], wait_reason: 'clarification' }], choice_cards: [choiceCard] }, refetch: vi.fn() }
+      : prior(input));
+    mocks.request.mockResolvedValue({ run: { ...run, proposal: null, candidates: [], status: 'running', wait_reason: null } });
+    const renderer = await render();
+    expect(renderer.root.findAllByType('text').map((node) => node.children.join(''))).toContain('どちらの雰囲気にしますか？');
+    await act(async () => { button(renderer, '静かな夜').props.onClick(); });
+    const decision = mocks.request.mock.calls.find(([path]) => String(path).includes(`/v2/choices/${choiceId}/decision`));
+    expect(decision?.[2]).toMatchObject({ body: { option_id: candidateId, expected_version: 2, choice_digest: 'b'.repeat(64), idempotency_key: id } });
+    expect(mocks.request.mock.calls.some(([path]) => String(path).includes(`/chats/${id}/messages`))).toBe(false);
+    expect(mocks.balanceRefetch).toHaveBeenCalled();
+  });
+
+  it('runの実行完了を受け取った時に残高を更新する', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    let currentRun = { ...run, status: 'running' as const, wait_reason: null, proposal: null, candidates: [] };
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [], next_cursor: null, runs: [currentRun], choice_cards: [] }, refetch: vi.fn() }
+      : prior(input));
+    const renderer = await render();
+    expect(mocks.balanceRefetch).not.toHaveBeenCalled();
+    currentRun = { ...currentRun, status: 'completed' };
+    await act(async () => { renderer.update(<AgentChatScreen />); });
+    expect(mocks.balanceRefetch).toHaveBeenCalledOnce();
+  });
+
+  it('設定権限がない場合は自動充電switchを変更できない', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'orihime-balance'
+      ? { data: { balance_percent: 50, carry_percent: 0, auto_charge_enabled: true, available_lyra_credits: 10, credits_per_full_charge: 10, percent_per_credit: 10, can_manage_settings: false, can_charge: true }, refetch: mocks.balanceRefetch }
+      : prior(input));
+    const renderer = await render();
+    await act(async () => { button(renderer, '織姫の設定を開く').props.onClick(); });
+    const autoCharge = button(renderer, '自動充電') as unknown as { props: { disabled: boolean; onClick: () => void } };
+    expect(autoCharge.props.disabled).toBe(true);
+    await act(async () => { autoCharge.props.onClick(); });
+    expect(mocks.request.mock.calls.some(([path]) => String(path).includes('/orihime/settings'))).toBe(false);
+  });
+
+  it('対象を手動選択せず自然文を送信する', async () => {
+    idleConversation();
+    const renderer = await render();
+    const input = renderer.root.findByType('input');
+    await act(async () => { input.props.onChangeText('主人公の髪を赤くして'); });
+    await act(async () => { button(renderer, '送信').props.onClick(); });
+    const sent = mocks.request.mock.calls.find(([path]) => String(path).includes(`/chats/${id}/messages`));
+    expect(sent?.[2]).toMatchObject({ body: { text: '主人公の髪を赤くして', attachment_ids: [] } });
+    expect((sent?.[2] as { body: { context?: unknown } }).body.context).toBeUndefined();
+  });
+
+  it('実行中は内部進捗を表示せず、新しい依頼を停止まで入力できない', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [], next_cursor: null, runs: [{ ...run, status: 'running', wait_reason: null, steps: [{ id, ordinal: 0, label: '内部処理', operation: 'hidden', status: 'running', job_id: null, error: null }] }] }, refetch: vi.fn() }
+      : prior(input));
+    const renderer = await render();
+    expect(renderer.root.findByType('input').props.editable).toBe(false);
+    const texts = renderer.root.findAllByType('text').map((node) => node.children.join(''));
+    expect(texts).toContain('…');
+    expect(texts).not.toContain('内部処理：実行中');
+    expect((button(renderer, '停止') as unknown as { props: { disabled: boolean } }).props.disabled).toBe(false);
+    await act(async () => { renderer.root.findByType('input').props.onChangeText('追加で変更'); });
+    await act(async () => { button(renderer, '送信').props.onClick(); });
+    expect(mocks.request.mock.calls.some(([path]) => String(path).includes('/messages'))).toBe(false);
+  });
+
+  it('承認待ちでも停止するまでは追加指示を送信しない', async () => {
+    const renderer = await render();
+    expect(renderer.root.findByType('input').props.editable).toBe(false);
+    await act(async () => { renderer.root.findByType('input').props.onChangeText('別の編集'); });
+    await act(async () => { button(renderer, '送信').props.onClick(); });
+    expect(mocks.request.mock.calls.some(([path]) => String(path).includes('/messages'))).toBe(false);
   });
 
   it('追加費用の提案は明示承認または却下まで決定APIを送らない', async () => {
@@ -63,6 +269,22 @@ describe('AgentChatScreen 操作受入', () => {
     expect(mocks.request.mock.calls.some(([path]) => String(path).includes('/decision'))).toBe(false);
     await act(async () => { button(renderer, '承認').props.onClick(); });
     expect(mocks.request.mock.calls.some(([path]) => String(path).includes('/decision'))).toBe(true);
+  });
+
+  it('承認カードは変更内容と影響を示し内部JSONを表示しない', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [], next_cursor: null, runs: [{ ...run, proposal: { ...proposal,
+        changes: [{ ...proposal.changes[0], before_summary: '{"structured_fields":{"hair":"black"}}',
+          after_summary: '{"payload":{"hair":"red"}}' }] } }] }, refetch: vi.fn() }
+      : prior(input));
+    const renderer = await render();
+    const visible = renderer.root.findAllByType('text').map((node) => node.children.join('')).join('\n');
+    expect(visible).toContain('赤髪に変更します');
+    expect(visible).toContain('全ページ');
+    expect(visible).toContain('髪色');
+    expect(visible).not.toContain('structured_fields');
+    expect(visible).not.toContain('"payload"');
   });
 
   it('範囲外の変更を含む提案では承認前に固定の影響警告を表示し、範囲内だけなら表示しない', async () => {
@@ -84,6 +306,7 @@ describe('AgentChatScreen 操作受入', () => {
   });
 
   it('HEIC選択時は変換済みJPEGの実bytesとMIMEを一致させて添付する', async () => {
+    idleConversation();
     const dispose = vi.fn();
     mocks.pickImage.mockResolvedValue({ canceled: false, assets: [{ uri: 'file:///photo.heic', mimeType: 'image/heic' }] });
     mocks.prepareImage.mockResolvedValue({
@@ -91,7 +314,7 @@ describe('AgentChatScreen 操作受入', () => {
       mimeType: 'image/jpeg', sizeBytes: 3, dispose,
     });
     const renderer = await render();
-    await act(async () => { button(renderer, '画像').props.onClick(); });
+    await act(async () => { button(renderer, '画像を添付').props.onClick(); });
     expect(mocks.prepareImage).toHaveBeenCalledWith('file:///photo.heic');
     const upload = mocks.request.mock.calls.find(([path]) => String(path).includes('/attachments'));
     expect(upload?.[2]).toMatchObject({ body: { data_url: 'data:image/jpeg;base64,/9j/', purpose: 'composition' } });
@@ -99,12 +322,13 @@ describe('AgentChatScreen 操作受入', () => {
   });
 
   it('画像準備中に画面を離れた場合は古い会話へ添付せず変換cacheを破棄する', async () => {
+    idleConversation();
     const dispose = vi.fn();
     let finishPreparation: ((value: unknown) => void) | undefined;
     mocks.pickImage.mockResolvedValue({ canceled: false, assets: [{ uri: 'file:///photo.heic', mimeType: 'image/heic' }] });
     mocks.prepareImage.mockImplementation(() => new Promise((resolve) => { finishPreparation = resolve; }));
     const renderer = await render();
-    await act(async () => { button(renderer, '画像').props.onClick(); await Promise.resolve(); });
+    await act(async () => { button(renderer, '画像を添付').props.onClick(); await Promise.resolve(); });
     await act(async () => { renderer.unmount(); });
     await act(async () => {
       finishPreparation?.({
@@ -166,19 +390,42 @@ describe('AgentChatScreen 操作受入', () => {
       .toBe((decisions[1]?.[2] as { body: { idempotency_key: string } }).body.idempotency_key);
   });
 
-  it('候補採用と再生成設定は専用の承認待ちAPIへ送る', async () => {
+  it('生成候補を関係する依頼の下だけに一度表示する', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [
+        { id, chat_id: id, sequence: 1, role: 'user', text: '生成して', run_id: id, attachment_ids: [], created_at: at },
+        { id: choiceId, chat_id: id, sequence: 2, role: 'assistant', text: '確認してください', run_id: id, attachment_ids: [], created_at: at },
+      ], runs: [{ ...run, candidates: [artifact] }], artifacts: [artifact], next_cursor: null, choice_cards: [] }, refetch: vi.fn() }
+      : prior(input));
     const renderer = await render();
-    await act(async () => { button(renderer, 'この候補を採用').props.onClick(); button(renderer, '設定を提案').props.onClick(); });
-    expect(mocks.request.mock.calls.some(([path]) => String(path).includes(`/candidates/${candidateId}/adopt`))).toBe(true);
-    expect(mocks.request.mock.calls.some(([path]) => String(path).includes('/settings'))).toBe(true);
+    expect(renderer.root.findAllByType('button').filter((node) => node.children.join('') === 'この候補を採用')).toHaveLength(1);
   });
 
-  it('提案の全文詳細を展開し、waiting_userでも停止できる', async () => {
+  it('候補採用は会話中の承認操作として送信し、再生成設定を露出しない', async () => {
     const renderer = await render();
-    const detail = renderer.root.findAll((node) => node.type === 'button' && node.props.accessibilityRole === 'button')[0];
-    if (detail === undefined) throw new Error('missing detail toggle');
-    await act(async () => { detail.props.onPress(); });
-    expect(renderer.root.findAllByType('text').some((node) => node.children.join('').includes('キャラクター種別'))).toBe(true);
+    await act(async () => { button(renderer, 'この候補を採用').props.onClick(); });
+    expect(mocks.request.mock.calls.some(([path]) => String(path).includes(`/candidates/${candidateId}/adopt`))).toBe(true);
+    expect(mocks.request.mock.calls.some(([path]) => String(path).includes('/settings'))).toBe(false);
+  });
+
+  it('採用済みの生成画像も会話に残り、拡大できるが再採用ボタンは出さない', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], runs: [{ ...run, candidates: [{ ...artifact, status: 'adopted' }] }], artifacts: [], next_cursor: null, choice_cards: [] }, refetch: vi.fn() }
+      : prior(input));
+    const renderer = await render();
+    expect(renderer.root.findAllByType('image').some((node) => node.props.source?.uri === artifact.image_url)).toBe(true);
+    expect(renderer.root.findAllByType('text').some((node) => node.children.join('').includes('採用済み'))).toBe(true);
+    expect(renderer.root.findAllByType('button').some((node) => node.children.join('') === 'この候補を採用')).toBe(false);
+    await act(async () => { button(renderer, '生成画像を拡大').props.onClick(); });
+    expect(renderer.root.findByType(ImagePreviewModal).props.uri).toBe(artifact.image_url);
+  });
+
+  it('提案は人間向けの変更要約だけを表示し、waiting_userでも停止できる', async () => {
+    const renderer = await render();
+    expect(renderer.root.findAllByType('text').some((node) => node.children.join('').includes('キャラクター種別'))).toBe(false);
+    expect(renderer.root.findAllByType('text').some((node) => node.children.join('').includes('髪色: 黒 → 赤'))).toBe(true);
     await act(async () => { button(renderer, '停止').props.onClick(); });
     expect(mocks.request.mock.calls.some(([path]) => String(path).includes(`/runs/${id}/cancel`))).toBe(true);
   });
@@ -221,9 +468,9 @@ describe('AgentChatScreen 操作受入', () => {
     expect(renderer.root.findAllByType('text').some((node) => node.children.join('').includes('競合のため戻せません: 後続編集'))).toBe(true);
     const undoChoice = renderer.root.findAll((node) => node.type === 'button' && node.props.accessibilityRole === 'checkbox')[0];
     if (undoChoice === undefined) throw new Error('missing undo choice');
-    await act(async () => { undoChoice.props.onPress(); });
+    await act(async () => { undoChoice.props.onClick(); });
     expect((button(renderer, '選択した変更を戻す') as unknown as { props: { disabled: boolean } }).props.disabled).toBe(true);
-    await act(async () => { undoChoice.props.onPress(); });
+    await act(async () => { undoChoice.props.onClick(); });
     await act(async () => { button(renderer, '選択した変更を戻す').props.onClick(); });
     const confirm = mocks.request.mock.calls.find(([path]) => String(path).includes(`/undos/${id}/confirm`));
     expect(confirm?.[2]).toMatchObject({ body: { selected_change_ids: [id] } });
@@ -234,15 +481,6 @@ describe('AgentChatScreen 操作受入', () => {
     const renderer = await render();
     expect(renderer.root.findAllByType('text').some((node) => node.children.join('').includes('既存の機能はそのまま使えます'))).toBe(true);
     expect(button(renderer, '送信').props).toMatchObject({ disabled: true });
-  });
-
-  it('保存済み自己再生成回数を再表示する', async () => {
-    const prior = mocks.queries.getMockImplementation()!;
-    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
-      ? { data: { chat: { ...chat, max_self_regenerations: 0 }, messages: [], runs: [], artifacts: [], next_cursor: null }, refetch: vi.fn() }
-      : prior(input));
-    const renderer = await render();
-    expect(renderer.root.findAllByType('text').map((node) => node.children.join(''))).toContain('画像の自己再生成: 0 回（初回を含め最大 1 回）');
   });
 
   it('pushで開いた会話は後から作品を切り替えた時だけrouteを解除する', async () => {

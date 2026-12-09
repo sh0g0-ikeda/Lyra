@@ -3,6 +3,11 @@ import { createGenerationBatchRuntime } from '../../../../src/infrastructure/gen
 import { parseEnv } from '../../../../src/lib/env.js';
 import type { DatabaseClient, TransactionRunner } from '../../../../src/lib/db.js';
 
+const warmRuntime = vi.hoisted(() => ({ resolve: vi.fn(() => null) }));
+vi.mock('../../../../src/infrastructure/aws/GenerationWorkerWarmRuntime.js', () => ({
+  resolveGenerationWorkerWarmService: warmRuntime.resolve,
+}));
+
 // Rollout must be able to boot against pre-055 databases with this feature off.
 // Invalid enabled configurations fail before database or provider access.
 describe('GenerationBatchRuntime', () => {
@@ -48,5 +53,18 @@ describe('GenerationBatchRuntime', () => {
     expect(() => createGenerationBatchRuntime(environment, database, 'canonical'))
       .toThrow('Generation batches require generation job cancellation');
     expect(query).not.toHaveBeenCalled();
+  });
+
+  it('transaction-bound runtimeは注入warmを使いglobal env/db resolverへ触れない', () => {
+    const environment = parseEnv({
+      APP_ENV: 'test', GENERATION_BATCHES_ENABLED: 'true', GENERATION_QUOTES_ENABLED: 'true',
+      GENERATION_JOB_CANCELLATION_ENABLED: 'true', OPENAI_IMAGE_SUNBURST_ENABLED: 'true',
+      S3_BUCKET_IMAGES: 'batch-runtime-test',
+      SQS_QUEUE_URL_GENERATION: 'https://sqs.ap-northeast-1.amazonaws.com/123/test',
+      LOCAL_IMAGE_FALLBACK_ENABLED: 'false',
+    });
+
+    expect(createGenerationBatchRuntime(environment, database, 'canonical', { warm: null })).toBeDefined();
+    expect(warmRuntime.resolve).not.toHaveBeenCalled();
   });
 });

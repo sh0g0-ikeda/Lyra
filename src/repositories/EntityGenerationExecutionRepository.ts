@@ -5,6 +5,7 @@ import type { GenerationJob } from '../domain/types/job.js';
 import type { DatabaseClient, TransactionRunner } from '../lib/db.js';
 import { sanitizePersistedErrorMessage } from '../lib/errorSanitizer.js';
 import { ConfigurationError } from '../domain/errors/index.js';
+import { STORED_RASTER_IMAGE_MAX_BYTES } from '../domain/generation/RasterImageInput.js';
 import { buildPersistedPromptDiagnostics } from '../lib/promptDiagnostics.js';
 import {
   enqueueTerminalGenerationJobNotificationAfterRegistryLock,
@@ -148,7 +149,7 @@ export class PostgresEntityGenerationExecutionRepository implements EntityGenera
         if (input.candidates.length === 0) throw new ConfigurationError('Agent entity generation produced no image candidate');
         if (input.candidates[0]?.artifactId!==marker.artifactId || input.candidates.some((candidate) => candidate.mimeType === undefined || candidate.sizeBytes === undefined
           || candidate.artifactId === undefined || candidate.thumbnailS3Key === undefined
-          || candidate.sizeBytes < 1 || candidate.sizeBytes > 5 * 1024 * 1024)) {
+          || candidate.sizeBytes < 1 || candidate.sizeBytes > STORED_RASTER_IMAGE_MAX_BYTES)) {
           throw new ConfigurationError('Agent entity candidate metadata is incomplete');
         }
         const params = toRecord(currentJob.params);
@@ -161,7 +162,7 @@ export class PostgresEntityGenerationExecutionRepository implements EntityGenera
              AND owner_user_id=$11::uuid AND organization_id IS NOT DISTINCT FROM $12::uuid
              AND status='candidate' AND target_type='entity' AND target_id=$13::uuid AND target_revision=$14
              AND (generation_job_id IS NULL OR generation_job_id=$2::uuid) RETURNING id`,
-          [marker.artifactId,input.jobId,primary.s3Key,primary.mimeType,primary.sizeBytes,JSON.stringify({ cdn_url:primary.cdnUrl,...toImageProvenanceRecord(input) }),
+          [marker.artifactId,input.jobId,primary.s3Key,primary.mimeType,primary.sizeBytes,JSON.stringify({ ingest_trust:'trusted_saved',cdn_url:primary.cdnUrl,...toImageProvenanceRecord(input) }),
             marker.chatId,marker.runId,marker.stepId,marker.workId,input.userId,currentJob.organization_id,marker.targetId,marker.targetRevision,primary.thumbnailS3Key],
         );
         if (updated.rows[0] === undefined) return false;
@@ -176,7 +177,7 @@ export class PostgresEntityGenerationExecutionRepository implements EntityGenera
                 regeneration_count,provenance || $7::jsonb,retained_until
                FROM agent_image_artifacts WHERE id=$1::uuid`,
             [marker.artifactId,candidate.artifactId,input.jobId,candidate.s3Key,candidate.mimeType,candidate.sizeBytes,
-              JSON.stringify({ cdn_url:candidate.cdnUrl,...toImageProvenanceRecord(input) }),candidate.thumbnailS3Key],
+              JSON.stringify({ ingest_trust:'trusted_saved',cdn_url:candidate.cdnUrl,...toImageProvenanceRecord(input) }),candidate.thumbnailS3Key],
           );
         }
       }

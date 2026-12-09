@@ -94,6 +94,43 @@ describe('Story stale draft retry', () => {
     confirmReload.mockReset();
     queryClient.invalidateQueries.mockReset();
   });
+
+  it('未編集の話はagent更新後のserver snapshotへ同期する', async () => {
+    await render();
+    episode = { ...episode, title: 'Agent title', story_full_draft: 'Agent story', updated_at: 'agent-revision' };
+    await render();
+
+    expect(field('タイトル').props.value).toBe('Agent title');
+    expect(body().props.value).toBe('Agent story');
+    expect(registration.dirty).toBe(false);
+  });
+
+  it('未編集のproduction notesはagent更新後に本文へ同期しdirtyを残さない', async () => {
+    productionNotesEnabled = true;
+    episode = { ...episode, production_notes_enabled: true, production_notes: ['「A」と「B」は同じコマ。'] };
+    await render();
+    episode = { ...episode, production_notes: ['「A」と「B」は別のコマ。'], updated_at: 'agent-revision' };
+    await render();
+
+    expect(body().props.value).toContain('「A」と「B」は別のコマ。');
+    expect(body().props.value).not.toContain('「A」と「B」は同じコマ。');
+    expect(registration.dirty).toBe(false);
+  });
+
+  it('話のlocal編集はagent更新後も保持し旧baseline revisionで保存する', async () => {
+    await render();
+    await act(async () => field('タイトル').props.onChangeText('Local title'));
+    episode = { ...episode, title: 'Agent title', updated_at: 'agent-revision' };
+    await render();
+
+    expect(field('タイトル').props.value).toBe('Local title');
+    expect(registration.dirty).toBe(true);
+    await act(async () => registration.save());
+    expect(updateEpisode).toHaveBeenCalledWith('episode', expect.objectContaining({
+      expected_updated_at: 'cached-revision',
+      title: 'Local title',
+    }), null);
+  });
   afterEach(async () => { await act(async () => root?.unmount()); root = undefined; });
 
   it('新しい話で21ページを入力した場合は保存せず入力を保持する', async () => {

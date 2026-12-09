@@ -46,9 +46,9 @@ import { runImageProviderAttempts } from '../generation/ImageProviderAttempts.js
 import { generationFailureDiagnostic } from '../generation/GenerationFailureDiagnostic.js';
 import { StructuredOpenAIResponseError } from '../../infrastructure/openai/StructuredOpenAIResponse.js';
 import type { StoredImageLoaderPort } from '../../infrastructure/aws/S3StoredImageLoader.js';
-import { OPENAI_INPUT_IMAGE_MAX_BYTES } from '../../domain/constants/imageInput.js';
 import { parseAgentGenerationInput, type AgentGenerationInput } from '../../domain/agent/AgentGenerationInput.js';
 import type { AgentImageStoragePort } from '../agent/AgentArtifactService.js';
+import { normalizeAgentProviderImage } from '../../infrastructure/image/AgentProviderImageNormalizer.js';
 
 export interface PageGenerationPlanInput {
   jobId: string;
@@ -727,7 +727,7 @@ async function storeAgentPageCandidate(
   mimeType:string,
 ):Promise<StoredPageImage>{
   if(storage===undefined)throw new ConfigurationError('Agent candidate image storage is not configured');
-  const stored=await storage.store({artifactId:marker.artifactId,userId,workId:marker.workId,data,mimeType:artifactMimeType(mimeType)});
+  const stored=await storage.store({artifactId:marker.artifactId,userId,workId:marker.workId,data,mimeType:artifactMimeType(mimeType),ingestTrust:'trusted_saved'});
   if(stored.thumbnailS3Key===null)throw new ConfigurationError('Agent candidate thumbnail was not stored');
   return {s3Key:stored.s3Key,thumbnailS3Key:stored.thumbnailS3Key,cdnUrl:await storage.signedUrl(stored.s3Key)};
 }
@@ -1178,12 +1178,12 @@ async function loadAgentPageInputImages(
   return Promise.all(input.references.map(async(reference)=>{
     requireOpenAIImageInputCompatible({imageModel:reference.image_model,providerModelId:reference.provider_model_id,provider:reference.provider});
     const loaded=await loader.loadByS3Key(reference.s3_key);
-    if(loaded.mimeType!==reference.mime_type||loaded.imageData.length!==reference.size_bytes||loaded.imageData.length>OPENAI_INPUT_IMAGE_MAX_BYTES){
+    if(loaded.mimeType!==reference.mime_type||loaded.imageData.length!==reference.size_bytes){
       throw new ValidationError('Agent page reference changed after admission');
     }
-    assertRasterImageInput(loaded.imageData,loaded.mimeType);
+    const providerImage=await normalizeAgentProviderImage(loaded);
     return {role:'entity_reference' as const,label:`Agent ${reference.purpose} reference`,
-      dataUrl:`data:${loaded.mimeType};base64,${loaded.imageData.toString('base64')}`,
+      dataUrl:`data:${providerImage.mimeType};base64,${providerImage.imageData.toString('base64')}`,
       ...(reference.subject_entity_id===null?{}:{reference:{entityId:reference.subject_entity_id,stateId:null,
         refId:reference.artifact_id,s3Key:reference.s3_key,imageModel:reference.image_model,
         providerModelId:reference.provider_model_id,provider:reference.provider,subjectLabel:`Agent ${reference.purpose}`}})};

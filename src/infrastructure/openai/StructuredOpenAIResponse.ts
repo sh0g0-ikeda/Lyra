@@ -40,6 +40,7 @@ export interface StructuredOpenAIRequest<T> {
   client: OpenAIClient;
   model: string;
   maxOutputTokens: number;
+  minimumOutputTokens?: number;
   schemaName: string;
   jsonSchema: Record<string, unknown>;
   responseSchema: ZodType<T>;
@@ -70,7 +71,7 @@ export async function requestStructuredOpenAIResponse<T>(
     input: options.input,
     ...(options.reasoningEffort === undefined ? {} : { reasoning: { effort: options.reasoningEffort } }),
   };
-  const response = await options.client.postJson<OpenAICompilerResponse>('/responses', payload)
+  const response = await options.client.postJson<OpenAICompilerResponse>('/responses', payload, options.minimumOutputTokens === undefined ? {} : {minimumOutputTokens:options.minimumOutputTokens})
     .catch((error: unknown) => {
       recordAuditRequestMetrics(options, performance.now() - requestStartedAt, null);
       throw error;

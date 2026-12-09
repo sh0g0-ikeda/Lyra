@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ConflictError, NotFoundError, ValidationError } from '../../../../src/domain/errors/index.js';
+import { ConflictError, NotFoundError, ResourceStaleError, ValidationError } from '../../../../src/domain/errors/index.js';
 import type { Balloon } from '../../../../src/domain/types/balloon.js';
 import type {
   GeneratedPageImage,
@@ -170,6 +170,32 @@ class FakeFinalPageImageStorage implements FinalPageImageStoragePort {
 }
 
 describe('PageFinalizeService', () => {
+  it('confirm の外部画像処理をprepareしDB更新をapplyへ分離する', async () => {
+    const pageRepository = new FakePageRepository();
+    const storage = new FakeFinalPageImageStorage();
+    const service = buildService({ pageRepository, storage });
+
+    const prepared = await service.prepareConfirmPage('user-1', 'page-1');
+    expect(pageRepository.generatedImageUpdate).toBeNull();
+    expect(storage.lastCopyInput).not.toBeNull();
+
+    await service.applyPreparedConfirmPage(prepared);
+    expect(pageRepository.generatedImageUpdate).toMatchObject({ status: 'confirmed' });
+  });
+
+  it('prepare後にpageが変われば外部画像を再生成せずapplyをstale拒否する', async () => {
+    const pageRepository = new FakePageRepository();
+    const storage = new FakeFinalPageImageStorage();
+    const service = buildService({ pageRepository, storage });
+    const prepared = await service.prepareConfirmPage('user-1', 'page-1');
+    const copyInput = storage.lastCopyInput;
+    pageRepository.context = buildPageContext({ status: 'editing' });
+
+    await expect(service.applyPreparedConfirmPage(prepared)).rejects.toEqual(new ResourceStaleError());
+    expect(storage.lastCopyInput).toBe(copyInput);
+    expect(pageRepository.generatedImageUpdate).toBeNull();
+  });
+
   it('balloon がない generated page は copy で confirm する', async () => {
     const pageRepository = new FakePageRepository();
     const balloonRepository = new FakeBalloonRepository();

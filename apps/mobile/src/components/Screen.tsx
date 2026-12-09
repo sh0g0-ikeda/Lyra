@@ -31,6 +31,8 @@ interface ScreenProps extends PropsWithChildren {
   scrollViewRef?: RefObject<ScrollView | null>;
   testID?: string;
   footer?: ReactNode;
+  /** Conversation lists own their scrolling; keep their composer outside it. */
+  scroll?: boolean;
 }
 
 export function Screen({
@@ -44,6 +46,7 @@ export function Screen({
   scrollViewRef,
   testID,
   footer,
+  scroll = true,
   children
 }: ScreenProps): React.JSX.Element {
   const { language, online, setLanguage } = useNetworkStatus();
@@ -51,6 +54,17 @@ export function Screen({
   const embedded = useContext(EmbeddedScreenContext);
   const showLanguageSwitcher = chrome === 'language' || (chrome === 'auto' && session === null);
   const showChrome = !embedded && chrome !== 'none' && showLanguageSwitcher;
+  const content = <>
+    {showHeader ? (
+      <View style={styles.header}>
+        {eyebrow === undefined ? null : <Text style={styles.eyebrow}>{eyebrow}</Text>}
+        <Text accessibilityRole="header" style={styles.title}>{title}</Text>
+        {subtitle === undefined ? null : <Text style={styles.subtitle}>{subtitle}</Text>}
+      </View>
+    ) : null}
+    {online ? null : <Notice message={t(language, 'shared.screen.offline')} tone="warning" />}
+    {children}
+  </>;
   return (
     <SafeAreaView edges={embedded ? [] : ['top', 'bottom', 'left', 'right']} style={[styles.safeArea, embedded ? styles.embeddedSafeArea : null]} testID={testID}>
       {embedded ? null : <SpaceBackground />}
@@ -86,7 +100,7 @@ export function Screen({
             </View>
           ) : null}
         </View>}
-        <ScrollView
+        {scroll ? <ScrollView
           automaticallyAdjustKeyboardInsets
           contentInsetAdjustmentBehavior="automatic"
           contentContainerStyle={[styles.content, embedded ? styles.embeddedContent : null]}
@@ -105,21 +119,8 @@ export function Screen({
           }
           ref={scrollViewRef}
         >
-          {showHeader ? (
-            <View style={styles.header}>
-              {eyebrow === undefined ? null : <Text style={styles.eyebrow}>{eyebrow}</Text>}
-              <Text accessibilityRole="header" style={styles.title}>{title}</Text>
-              {subtitle === undefined ? null : <Text style={styles.subtitle}>{subtitle}</Text>}
-            </View>
-          ) : null}
-          {online ? null : (
-            <Notice
-              message={t(language, 'shared.screen.offline')}
-              tone="warning"
-            />
-          )}
-          {children}
-        </ScrollView>
+          {content}
+        </ScrollView> : <View style={styles.fixedContent}>{content}</View>}
         {footer === undefined ? null : <View style={{ padding: spacing.md, borderTopWidth: 1, borderTopColor: colors.border }}>{footer}</View>}
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -127,6 +128,7 @@ export function Screen({
 }
 
 const styles = StyleSheet.create({
+  fixedContent: { flex: 1, minHeight: 0, padding: spacing.md, gap: spacing.sm },
   chrome: { paddingHorizontal: spacing.md, paddingVertical: spacing.xs },
   content: {
     gap: spacing.sm,

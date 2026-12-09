@@ -5,6 +5,7 @@ import { ValidationError } from '../../domain/errors/index.js';
 import type {
   StorePurchaseState,
   VerifiedStorePurchase,
+  VerifiedStorePriceEvidence,
 } from '../../domain/storePurchase.js';
 import type {
   GooglePlayPurchaseVerifierPort,
@@ -16,6 +17,7 @@ export interface GooglePlayDeveloperApiPort {
   getOneTimeProductPurchase(purchaseToken: string): Promise<unknown>;
   acknowledgeSubscription(purchaseToken: string, productId: string): Promise<void>;
   consumeProduct(purchaseToken: string, productId: string): Promise<void>;
+  getOrder?(orderId: string): Promise<unknown>;
 }
 
 export interface GooglePlayDeveloperClientConfig {
@@ -57,6 +59,10 @@ export class GooglePlayDeveloperClient implements GooglePlayPurchaseVerifierPort
           'GET',
           config.timeoutMs,
         ),
+      // Financial permission can be unavailable while purchase verification is
+      // allowed. This bounded optional read must never prevent fulfillment.
+      getOrder: (orderId) => requestData(auth, `${baseUrl}/orders/${encodeURIComponent(orderId)}`,
+        'GET', Math.min(config.timeoutMs, STORE_ORDER_PRICE_TIMEOUT_MS), true),
       acknowledgeSubscription: async (purchaseToken, productId) => {
         await requestData(
           auth,
@@ -85,7 +91,7 @@ export class GooglePlayDeveloperClient implements GooglePlayPurchaseVerifierPort
   }): Promise<VerifiedStorePurchase> {
     try {
       const subscription = await this.api.getSubscriptionPurchase(input.purchaseToken);
-      return parseSubscriptionPurchase(subscription, input.purchaseToken, this.clock());
+      return this.withPriceEvidence(parseSubscriptionPurchase(subscription, input.purchaseToken, this.clock()), input.purchaseToken);
     } catch (error) {
       if (!isNotFoundError(error)) {
         throw new ValidationError('Store purchase could not be verified');
@@ -94,9 +100,23 @@ export class GooglePlayDeveloperClient implements GooglePlayPurchaseVerifierPort
 
     try {
       const oneTime = await this.api.getOneTimeProductPurchase(input.purchaseToken);
-      return parseOneTimePurchase(oneTime, input.purchaseToken, this.clock());
+      return this.withPriceEvidence(parseOneTimePurchase(oneTime, input.purchaseToken, this.clock()), input.purchaseToken);
     } catch {
       throw new ValidationError('Store purchase could not be verified');
+    }
+  }
+
+  private async withPriceEvidence(purchase: VerifiedStorePurchase, purchaseToken: string): Promise<VerifiedStorePurchase> {
+    if (this.api.getOrder === undefined || purchase.transactionId === null || purchase.transactionId === purchaseToken) {
+      console.warn('STORE_PRICE_EVIDENCE_UNAVAILABLE', { store: 'google' });
+      return purchase;
+    }
+    try {
+      const order = await boundedOrderRead(this.api.getOrder(purchase.transactionId));
+      return { ...purchase, priceEvidence: parseGooglePriceEvidence(order, purchase, purchaseToken) };
+    } catch {
+      console.warn('STORE_PRICE_EVIDENCE_UNAVAILABLE', { store: 'google' });
+      return purchase;
     }
   }
 
@@ -111,6 +131,34 @@ export class GooglePlayDeveloperClient implements GooglePlayPurchaseVerifierPort
       throw new ValidationError('Store purchase completion could not be confirmed');
     }
   }
+}
+
+const STORE_ORDER_PRICE_TIMEOUT_MS = 3_000;
+const moneySchema = z.object({ currencyCode: z.literal('JPY'), units: z.string().regex(/^(0|[1-9][0-9]{0,14})$/u).default('0'),
+  nanos: z.number().int().min(0).max(999_999_999).default(0) });
+const orderPriceSchema = z.object({ orderId: z.string(), purchaseToken: z.string(), state: z.literal('PROCESSED'),
+  lineItems: z.array(z.object({ productId: z.string() })).length(1), total: moneySchema,
+  tax: moneySchema.optional(), developerRevenueInBuyerCurrency: moneySchema.optional() });
+
+function parseGooglePriceEvidence(value: unknown, purchase: VerifiedStorePurchase, purchaseToken: string): VerifiedStorePriceEvidence {
+  const order = orderPriceSchema.parse(value);
+  if (order.orderId !== purchase.transactionId || order.purchaseToken !== purchaseToken || order.lineItems[0]!.productId !== purchase.productId) {
+    throw new ValidationError('Store price evidence does not match the verified purchase');
+  }
+  const gross = moneyNanos(order.total); const tax = order.tax === undefined ? null : moneyNanos(order.tax);
+  const revenue = order.developerRevenueInBuyerCurrency === undefined ? null : moneyNanos(order.developerRevenueInBuyerCurrency);
+  if ((tax !== null && tax > gross) || (revenue !== null && revenue > gross)) throw new ValidationError('Store price evidence is inconsistent');
+  return { source: 'google_order', currency: 'JPY', grossAmountNanos: gross.toString(), taxAmountNanos: tax?.toString() ?? null,
+    developerRevenueNanos: revenue?.toString() ?? null, quantity: 1, offerDiscountType: null };
+}
+function moneyNanos(value: z.infer<typeof moneySchema>): bigint {
+  return BigInt(value.units) * 1_000_000_000n + BigInt(value.nanos);
+}
+async function boundedOrderRead(request: Promise<unknown>): Promise<unknown> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try { return await Promise.race([request, new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('Store price lookup timed out')), STORE_ORDER_PRICE_TIMEOUT_MS);
+  })]); } finally { if (timer !== undefined) clearTimeout(timer); }
 }
 
 const subscriptionPurchaseSchema = z.object({
@@ -339,12 +387,14 @@ async function requestData(
   url: string,
   method: 'GET' | 'POST',
   timeoutMs: number,
+  optionalPriceRead = false,
 ): Promise<unknown> {
   const response = await auth.request<unknown>({
     url,
     method,
     timeout: timeoutMs,
     data: method === 'POST' ? {} : undefined,
+    ...(optionalPriceRead ? { retry: false, signal: AbortSignal.timeout(timeoutMs) } : {}),
   });
   return response.data;
 }

@@ -48,6 +48,7 @@ import { assertRasterImageInput } from '../../domain/generation/RasterImageInput
 import { generationFailureDiagnostic } from '../generation/GenerationFailureDiagnostic.js';
 import { parseAgentGenerationInput, type AgentGenerationInput } from '../../domain/agent/AgentGenerationInput.js';
 import type { AgentImageStoragePort } from '../agent/AgentArtifactService.js';
+import { normalizeAgentProviderImage } from '../../infrastructure/image/AgentProviderImageNormalizer.js';
 import { randomUUID } from 'node:crypto';
 
 export interface ProcessEntityGenerationJobResult {
@@ -772,9 +773,8 @@ async function loadAgentEntityInputImages(input:AgentGenerationInput,loader:Stor
     if(loaded.mimeType!==reference.mime_type||loaded.imageData.length!==reference.size_bytes){
       throw new ValidationError('Agent entity reference changed after admission');
     }
-    ensureInputImageWithinLimit(loaded.imageData);
-    assertRasterImageInput(loaded.imageData,loaded.mimeType);
-    return {dataUrl:`data:${loaded.mimeType};base64,${loaded.imageData.toString('base64')}`};
+    const providerImage=await normalizeAgentProviderImage(loaded);
+    return {dataUrl:`data:${providerImage.mimeType};base64,${providerImage.imageData.toString('base64')}`};
   }));
 }
 
@@ -803,7 +803,7 @@ async function storeAgentEntityCandidate(
   mimeType:string,
 ):Promise<{s3Key:string;cdnUrl:string;thumbnailS3Key:string}>{
   if(storage===undefined)throw new ConfigurationError('Agent candidate image storage is not configured');
-  const stored=await storage.store({artifactId,userId,workId:marker.workId,data,mimeType:artifactMimeType(mimeType)});
+  const stored=await storage.store({artifactId,userId,workId:marker.workId,data,mimeType:artifactMimeType(mimeType),ingestTrust:'trusted_saved'});
   if(stored.thumbnailS3Key===null)throw new ConfigurationError('Agent candidate thumbnail was not stored');
   return {s3Key:stored.s3Key,thumbnailS3Key:stored.thumbnailS3Key,cdnUrl:await storage.signedUrl(stored.s3Key)};
 }

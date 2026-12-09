@@ -11,6 +11,7 @@ import type {
   StorePurchaseStore,
 } from '../domain/storePurchase.js';
 import type { DatabaseClient, TransactionRunner } from '../lib/db.js';
+import { PostgresStorePriceEvidenceRepository, type CaptureStorePriceEvidenceInput, type CaptureStorePriceEvidenceResult } from './StorePriceEvidenceRepository.js';
 
 export interface StorePurchaseRecord {
   id: string;
@@ -96,6 +97,7 @@ export interface StorePurchaseEventInput {
 }
 
 export interface StorePurchaseRepository {
+  capturePriceEvidence?(input: CaptureStorePriceEvidenceInput, client: DatabaseClient): Promise<CaptureStorePriceEvidenceResult>;
   transaction<T>(work: (client: DatabaseClient) => Promise<T>): Promise<T>;
   lockPurchaseKey(
     store: StorePurchaseStore,
@@ -195,6 +197,10 @@ export class PostgresStorePurchaseRepository implements StorePurchaseRepository 
 
   public async transaction<T>(work: (client: DatabaseClient) => Promise<T>): Promise<T> {
     return this.transactionRunner.transaction(work);
+  }
+
+  public capturePriceEvidence(input: CaptureStorePriceEvidenceInput, client: DatabaseClient): Promise<CaptureStorePriceEvidenceResult> {
+    return new PostgresStorePriceEvidenceRepository().capture(input, client);
   }
 
   public async lockPurchaseKey(

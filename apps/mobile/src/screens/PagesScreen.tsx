@@ -59,8 +59,10 @@ import {
 } from '@/constants/mobileFeatureVisibility';
 import { colors, spacing, textStyles } from '@/constants/theme';
 import {
+  evaluateEditorDraftBaseline,
   editorDraftHasUnsavedChanges,
-  shouldHydrateEditorDraft
+  shouldHydrateEditorDraft,
+  type EditorDraftBaseline,
 } from '@/domain/editorDraftSyncPolicy';
 import { imageSourceListIdentity } from '@/domain/imageSourceCandidates';
 import { isPanelDialogueSpeakerValid } from '@/domain/panelDialoguePolicy';
@@ -730,8 +732,8 @@ export function PagesScreen(): React.JSX.Element {
   const [previewImageHeaders, setPreviewImageHeaders] = useState<ImageRequestHeaders | undefined>(undefined);
   const [failedPageImageSourceIdentity, setFailedPageImageSourceIdentity] =
     useState<string | null>(null);
-  const [lastSyncedPageId, setLastSyncedPageId] = useState<string | null>(null);
-  const [lastSyncedPanelId, setLastSyncedPanelId] = useState<string | null>(null);
+  const [pageDraftBaseline, setPageDraftBaseline] = useState<EditorDraftBaseline | null>(null);
+  const [panelDraftBaseline, setPanelDraftBaseline] = useState<EditorDraftBaseline | null>(null);
   const [lastSyncedFrameScope, setLastSyncedFrameScope] = useState<string | null>(null);
   const [lastSyncedFrameRevision, setLastSyncedFrameRevision] = useState<string | null>(null);
   const exportAttemptRef = useRef<EpisodeExportAttempt | null>(null);
@@ -1050,54 +1052,74 @@ export function PagesScreen(): React.JSX.Element {
   const assignedEntityIds = assignments.map((assignment) => assignment.entity_id);
   const workEntityIds = entities.map((entity) => entity.id);
 
-  const pageValuesDiffer =
-    selectedPage === null
-      ? styleReferenceTitle.trim().length > 0 ||
-        styleReferenceNotes.trim().length > 0 ||
-        sourceSceneIds.length > 0 ||
-        pagePurpose.trim().length > 0 ||
-        continuityNote.trim().length > 0
-      : styleReferenceTitle !== readStyleReference(selectedPage.layout_config).title ||
-        styleReferenceNotes !== readStyleReference(selectedPage.layout_config).notes ||
-        JSON.stringify(sourceSceneIds) !== JSON.stringify(selectedPage.story_source_scene_ids ?? []) ||
-        pagePurpose !== (selectedPage.story_page_purpose ?? '') ||
-        continuityNote !== (selectedPage.story_continuity_note ?? '');
-  const pageDirty = editorDraftHasUnsavedChanges({
+  const pageDraftScope = JSON.stringify([sessionKey, organizationId, selectedPage?.id ?? null]);
+  const pageDraftRevision = JSON.stringify([
+    styleReferenceTitle,
+    styleReferenceNotes,
+    sourceSceneIds,
+    pagePurpose,
+    continuityNote,
+  ]);
+  const selectedPageStyleReference = readStyleReference(selectedPage?.layout_config ?? {});
+  const serverPageDraftRevision = JSON.stringify([
+    selectedPageStyleReference.title,
+    selectedPageStyleReference.notes,
+    selectedPage?.story_source_scene_ids ?? [],
+    selectedPage?.story_page_purpose ?? '',
+    selectedPage?.story_continuity_note ?? '',
+  ]);
+  const pageDraftSync = evaluateEditorDraftBaseline({
+    baseline: pageDraftBaseline,
     hasServerSnapshot: selectedPage !== null || selection.pageId === null,
-    lastResourceId: lastSyncedPageId,
+    localDraftRevision: pageDraftRevision,
     resourceId: selectedPage?.id ?? null,
-    valuesDiffer: pageValuesDiffer
+    scope: pageDraftScope,
+    serverDraftRevision: serverPageDraftRevision,
+    serverRevision: selectedPage?.updated_at ?? null,
   });
+  const pageDirty = pageDraftSync.hasUnsavedChanges;
 
-  const panelValuesDiffer =
-    selectedPanel === null
-      ? situationText.trim().length > 0 ||
-        compositionPrompt.trim().length > 0 ||
-        customNote.trim().length > 0 ||
-        dialogues.length > 0 ||
-        assignments.length > 0 ||
-        sfxText.trim().length > 0 ||
-        backgroundNote.trim().length > 0 ||
-        panelNotes.trim().length > 0
-      : panelRole !== selectedPanel.panel_role ||
-        panelSize !== selectedPanel.panel_size ||
-        situationText !== (selectedPanel.situation_text ?? '') ||
-        compositionPrompt !== (selectedPanel.composition.composition_prompt ?? '') ||
-        shotType !== (selectedPanel.composition.shot_type ?? '') ||
-        angle !== (selectedPanel.composition.angle ?? '') ||
-        customNote !== (selectedPanel.composition.custom_note ?? '') ||
-        dialogueInPanel !== selectedPanel.dialogue_in_panel ||
-        JSON.stringify(dialogues) !== JSON.stringify(selectedPanel.dialogue ?? []) ||
-        JSON.stringify(assignments.map(toAssignmentRecord)) !== JSON.stringify((selectedPanel.entities ?? []).map(toAssignmentDraft).map(toAssignmentRecord)) ||
-        sfxText !== (selectedPanel.sfx_text ?? '') ||
-        backgroundNote !== (selectedPanel.background_note ?? '') ||
-        panelNotes !== (selectedPanel.panel_notes ?? '');
-  const panelDirty = editorDraftHasUnsavedChanges({
+  const panelDraftScope = JSON.stringify([pageDraftScope, selectedPanel?.id ?? null]);
+  const panelDraftRevision = JSON.stringify([
+    panelRole,
+    panelSize,
+    situationText,
+    compositionPrompt,
+    shotType,
+    angle,
+    customNote,
+    dialogueInPanel,
+    dialogues,
+    assignments.map(toAssignmentRecord),
+    sfxText,
+    backgroundNote,
+    panelNotes,
+  ]);
+  const serverPanelDraftRevision = JSON.stringify([
+    selectedPanel?.panel_role ?? 'action',
+    selectedPanel?.panel_size ?? 'standard',
+    selectedPanel?.situation_text ?? '',
+    selectedPanel?.composition.composition_prompt ?? '',
+    selectedPanel?.composition.shot_type ?? '',
+    selectedPanel?.composition.angle ?? '',
+    selectedPanel?.composition.custom_note ?? '',
+    selectedPanel?.dialogue_in_panel ?? true,
+    selectedPanel?.dialogue ?? [],
+    (selectedPanel?.entities ?? []).map(toAssignmentDraft).map(toAssignmentRecord),
+    selectedPanel?.sfx_text ?? '',
+    selectedPanel?.background_note ?? '',
+    selectedPanel?.panel_notes ?? '',
+  ]);
+  const panelDraftSync = evaluateEditorDraftBaseline({
+    baseline: panelDraftBaseline,
     hasServerSnapshot: panelsQuery.data !== undefined,
-    lastResourceId: lastSyncedPanelId,
+    localDraftRevision: panelDraftRevision,
     resourceId: selectedPanel?.id ?? null,
-    valuesDiffer: panelValuesDiffer
+    scope: panelDraftScope,
+    serverDraftRevision: serverPanelDraftRevision,
+    serverRevision: selectedPanel?.updated_at ?? null,
   });
+  const panelDirty = panelDraftSync.hasUnsavedChanges;
   const unsavedNewPanelDraft = hasUnsavedNewPanelDraft({
     panelDirty,
     selectedPanelId: selectedPanel?.id ?? null,
@@ -1200,18 +1222,20 @@ export function PagesScreen(): React.JSX.Element {
   }, [discardFrameDraft, discardPageDraft, discardPanelDraft]);
 
   useEffect(() => {
-    const nextId = selectedPage?.id ?? null;
-    if (lastSyncedPageId === nextId && pageDirty) {
-      return;
-    }
-    setLastSyncedPageId(nextId);
+    if (!pageDraftSync.shouldHydrate) return;
+    setPageDraftBaseline({
+      draftRevision: serverPageDraftRevision,
+      resourceId: selectedPage?.id ?? null,
+      scope: pageDraftScope,
+      serverRevision: selectedPage?.updated_at ?? null,
+    });
     const styleReference = readStyleReference(selectedPage?.layout_config ?? {});
     setStyleReferenceTitle(styleReference.title);
     setStyleReferenceNotes(styleReference.notes);
     setSourceSceneIds(selectedPage?.story_source_scene_ids ?? []);
     setPagePurpose(selectedPage?.story_page_purpose ?? '');
     setContinuityNote(selectedPage?.story_continuity_note ?? '');
-  }, [lastSyncedPageId, pageDirty, selectedPage]);
+  }, [pageDraftScope, pageDraftSync.shouldHydrate, selectedPage, serverPageDraftRevision]);
 
   useEffect(() => {
     if (generatedPages.length === 0) {
@@ -1225,11 +1249,13 @@ export function PagesScreen(): React.JSX.Element {
   }, [generatedPages]);
 
   useEffect(() => {
-    const nextId = selectedPanel?.id ?? null;
-    if (lastSyncedPanelId === nextId && panelDirty) {
-      return;
-    }
-    setLastSyncedPanelId(nextId);
+    if (!panelDraftSync.shouldHydrate) return;
+    setPanelDraftBaseline({
+      draftRevision: serverPanelDraftRevision,
+      resourceId: selectedPanel?.id ?? null,
+      scope: panelDraftScope,
+      serverRevision: selectedPanel?.updated_at ?? null,
+    });
     setPanelRole(selectedPanel?.panel_role ?? 'action');
     setPanelSize(selectedPanel?.panel_size ?? 'standard');
     setSituationText(selectedPanel?.situation_text ?? '');
@@ -1243,7 +1269,7 @@ export function PagesScreen(): React.JSX.Element {
     setSfxText(selectedPanel?.sfx_text ?? '');
     setBackgroundNote(selectedPanel?.background_note ?? '');
     setPanelNotes(selectedPanel?.panel_notes ?? '');
-  }, [lastSyncedPanelId, panelDirty, selectedPanel]);
+  }, [panelDraftScope, panelDraftSync.shouldHydrate, selectedPanel, serverPanelDraftRevision]);
 
   useEffect(() => {
     if (
@@ -1344,8 +1370,12 @@ export function PagesScreen(): React.JSX.Element {
   };
 
   const updatePageMutation = useMutation({
-    mutationFn: () =>
-      api.updatePage(
+    mutationFn: () => {
+      if (pageDraftSync.hasServerConflict) {
+        setPageStale(true);
+        throw new Error(t(language, 'generated.screens.PagesScreen.the.page.changed.in.another.edit.reload.a3bdb05c'));
+      }
+      return api.updatePage(
         selectedPage?.id ?? '',
         {
           style_reference: styleReferencePayload(),
@@ -1354,7 +1384,8 @@ export function PagesScreen(): React.JSX.Element {
           story_continuity_note: nullable(continuityNote)
         },
         organizationId
-    ),
+      );
+    },
     onSuccess: invalidatePages
   });
 
@@ -1366,8 +1397,8 @@ export function PagesScreen(): React.JSX.Element {
       return api.autofillPageFromScenes(selectedPage.id, language, organizationId);
     },
     onSuccess: async () => {
-      setLastSyncedPageId(null);
-      setLastSyncedPanelId(null);
+      setPageDraftBaseline(null);
+      setPanelDraftBaseline(null);
       setLastSyncedFrameScope(null);
       setLastSyncedFrameRevision(null);
       setPageStale(false);
@@ -1469,6 +1500,9 @@ export function PagesScreen(): React.JSX.Element {
 
   const updatePanelMutation = useMutation({
     mutationFn: async () => {
+      if (panelDraftSync.hasServerConflict) {
+        throw new Error(t(language, 'generated.screens.PagesScreen.the.page.changed.in.another.edit.reload.a3bdb05c'));
+      }
       const updated = await api.updatePanel(selectedPanel?.id ?? '', panelPayload(), organizationId);
       await api.replacePanelAssignments(
         selectedPanel?.id ?? '',
@@ -2123,8 +2157,8 @@ export function PagesScreen(): React.JSX.Element {
   };
 
   const reloadAfterPageStale = async (): Promise<void> => {
-    setLastSyncedPageId(null);
-    setLastSyncedPanelId(null);
+    setPageDraftBaseline(null);
+    setPanelDraftBaseline(null);
     setLastSyncedFrameScope(null);
     setLastSyncedFrameRevision(null);
     await Promise.all([invalidatePages(), invalidatePanels(), invalidateFrames()]);

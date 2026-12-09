@@ -6,6 +6,7 @@ import { ConflictError, NotFoundError, ValidationError } from '../domain/errors/
 import type { DatabaseClient, TransactionRunner } from '../lib/db.js';
 import type {
   AgentActorScope,
+  AgentApprovedWorkDeletionCompletionInput,
   AgentChangeItemInput,
   AgentChangeItemRecord,
   AgentChatRecord,
@@ -24,6 +25,7 @@ import type {
   AgentUndoPreviewRecord,
 } from '../services/agent/AgentRepository.js';
 import { toAgentProposalDigestPayload } from '../services/agent/AgentRepository.js';
+import { parseStoredAgentChoiceCard } from '../services/agent/AgentChoiceService.js';
 
 interface ChatRow extends QueryResultRow {
   id: string; work_id: string; chapter_id: string | null; episode_id: string | null;
@@ -204,11 +206,23 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
 
   public async listStepJobs(input: AgentActorScope & { runId: string }): Promise<AgentStepJobRecord[]> {
     if (await this.findRun(input) === null) throw new NotFoundError('Agent run not found');
-    const result = await this.database.query<{ step_id: string; job_id: string; status: AgentStepJobRecord['status']; attempt_number: number; purpose: AgentStepJobRecord['purpose'] }>(
-      `SELECT links.*,jobs.status FROM agent_step_generation_jobs links
+    const result = await this.database.query<{ step_id: string; job_id: string; job_kind: 'generation' | 'episode_export'; status: AgentStepJobRecord['status']; attempt_number: number; purpose: AgentStepJobRecord['purpose'] }>(
+      `SELECT links.step_id,links.job_id,jobs.status,links.attempt_number,links.purpose,'generation' AS job_kind,steps.ordinal
+       FROM agent_step_generation_jobs links
        JOIN agent_run_steps steps ON steps.id=links.step_id JOIN generation_jobs jobs ON jobs.id=links.job_id
-       WHERE steps.run_id=$1::uuid ORDER BY steps.ordinal,links.attempt_number`, [input.runId]);
-    return result.rows.map((row) => ({ stepId: row.step_id, jobId: row.job_id, status: row.status, attemptNumber: row.attempt_number, purpose: row.purpose }));
+       WHERE steps.run_id=$1::uuid
+       UNION ALL
+       SELECT steps.id,jobs.id,CASE WHEN jobs.status='canceled' THEN 'cancelled' ELSE jobs.status END,
+         0,'initial','episode_export',steps.ordinal
+       FROM agent_run_steps steps JOIN agent_runs runs ON runs.id=steps.run_id
+       JOIN episode_export_jobs jobs ON jobs.id::text=steps.result->>'job_id'
+         AND jobs.idempotency_key=steps.id::text AND jobs.user_id=runs.actor_user_id
+         AND jobs.organization_id IS NOT DISTINCT FROM runs.organization_id AND jobs.episode_id=steps.target_id
+       WHERE steps.run_id=$1::uuid AND steps.result->>'workflow'='export_episode'
+       ORDER BY ordinal,attempt_number`, [input.runId]);
+    return result.rows.map((row) => ({ stepId: row.step_id, jobId: row.job_id, status: row.status,
+      attemptNumber: row.attempt_number, purpose: row.purpose,
+      ...(row.job_kind === 'episode_export' ? { jobKind: 'episode_export' as const } : {}) }));
   }
 
   public async listProposals(input: AgentActorScope & { runId: string }): Promise<AgentProposalRecord[]> {
@@ -250,7 +264,7 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
 
   public async enqueueUserMessage(
     input: AgentActorScope & {
-      chatId: string; clientRequestId: string; text: string; attachmentIds: string[]; context?: Record<string, string>;
+      chatId: string; clientRequestId: string; text: string; attachmentIds: string[]; context?: Record<string, string>; rejectWhileBusy?: boolean;
     },
     authorizeAttachments?: (client: DatabaseClient, attachmentIds: readonly string[]) => Promise<void>,
   ): Promise<AgentMessageReceipt> {
@@ -270,6 +284,13 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
         if (run.rows[0] === undefined) throw new ConflictError('Agent message receipt is incomplete');
         return { message: mapMessage(existing.rows[0]), run: mapRun(run.rows[0]), replayed: true };
       }
+      const busy = await client.query(`SELECT 1 FROM agent_runs runs
+        INNER JOIN agent_chat_messages requests ON requests.id=runs.request_message_id
+        WHERE runs.chat_id=$1::uuid
+          AND runs.status IN ('queued','running','waiting_user','waiting_job','cancel_requested')
+          AND ($2::boolean OR requests.context->>'origin'='orihime_v2')
+        LIMIT 1`, [input.chatId, input.rejectWhileBusy === true]);
+      if (busy.rows.length > 0) throw new ConflictError('Orihime is already working in this conversation; stop the active request first');
       await authorizeAttachments?.(client, input.attachmentIds);
       const sequence = await client.query<{ latest_sequence: number }>(
         'UPDATE agent_chats SET latest_sequence=latest_sequence+1,updated_at=NOW() WHERE id=$1::uuid RETURNING latest_sequence',
@@ -296,6 +317,84 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
         message: mapMessage({ ...message.rows[0]!, run_id: run.rows[0]!.id }),
         run: mapRun(run.rows[0]!), replayed: false,
       };
+    });
+  }
+
+  public async createChoiceCard(input: {
+    claim: AgentRunClaim; prompt: string; serializedCard: string;
+  }): Promise<AgentMessageRecord> {
+    const card = parseStoredAgentChoiceCard(input.serializedCard);
+    if (card.run_id !== input.claim.run.id || card.version !== input.claim.run.stateVersion) {
+      throw new ConflictError('Agent choice card run is stale');
+    }
+    return this.database.transaction(async (client) => {
+      const bound = new TransactionBoundAgentRepository(client);
+      const message = await bound.appendAssistantMessage({ runId: input.claim.run.id,
+        leaseToken: input.claim.leaseToken, text: input.prompt, attachmentIds: [],
+        context: { choice_card: input.serializedCard } });
+      const locked = await bound.lockRunForStep({ runId: input.claim.run.id, leaseToken: input.claim.leaseToken });
+      if (locked === null) throw new ConflictError('Agent choice run lease is stale');
+      if (await bound.transitionRun({ runId: locked.id, leaseToken: input.claim.leaseToken,
+        expectedStateVersion: locked.stateVersion, status: 'waiting_user', waitReason: 'clarification',
+        partialInfo: { choice_id: card.id } }) === null) throw new ConflictError('Agent choice run is stale');
+      return message;
+    });
+  }
+
+  public async decideChoice(input: AgentActorScope & {
+    choiceId: string; optionId: string; expectedVersion: number; digest: string; idempotencyKey: string;
+  }): Promise<{ run: AgentRunRecord; replayed: boolean }> {
+    return this.database.transaction(async (client) => {
+      const located = await client.query<MessageRow>(`SELECT messages.* FROM agent_chat_messages messages
+        INNER JOIN agent_runs runs ON runs.id=messages.run_id
+        WHERE messages.role='assistant' AND messages.context ? 'choice_card'
+          AND ((messages.context->>'choice_card')::jsonb->>'id')=$1
+        FOR UPDATE OF messages`, [input.choiceId]);
+      const message = located.rows[0];
+      if (message === undefined || message.run_id === null) throw new NotFoundError('Agent choice not found');
+      const runResult = await client.query<RunRow>('SELECT * FROM agent_runs WHERE id=$1::uuid FOR UPDATE', [message.run_id]);
+      const runRow = runResult.rows[0];
+      if (runRow === undefined) throw new NotFoundError('Agent choice not found');
+      const chat = await findAuthorizedChat(client, { ...input, chatId: runRow.chat_id }, true);
+      if (chat === null || runRow.actor_user_id !== input.actorUserId
+        || (runRow.organization_id ?? null) !== input.organizationId) throw new NotFoundError('Agent choice not found');
+      const messageContext = toRecord(message.context);
+      const serialized = messageContext.choice_card;
+      if (typeof serialized !== 'string') throw new ConflictError('Agent choice card is invalid');
+      const card = parseStoredAgentChoiceCard(serialized);
+      const priorRaw = messageContext.choice_decision;
+      if (typeof priorRaw === 'string') {
+        const prior = parseChoiceDecision(priorRaw);
+        if (prior.idempotency_key !== input.idempotencyKey || prior.option_id !== input.optionId
+          || prior.digest !== input.digest || prior.version !== input.expectedVersion) {
+          throw new ConflictError('Agent choice idempotency key was reused');
+        }
+        return { run: mapRun(runRow), replayed: true };
+      }
+      if (card.version !== input.expectedVersion || card.digest !== input.digest) throw new ConflictError('Agent choice is stale');
+      if (new Date(card.expires_at).getTime() <= Date.now()) throw new ConflictError('Agent choice expired');
+      const option = card.options.find((candidate) => candidate.id === input.optionId);
+      if (option === undefined) throw new ValidationError('Agent choice option is invalid');
+      if (runRow.status !== 'waiting_user' || runRow.wait_reason !== 'clarification'
+        || runRow.cancel_requested_at !== null) throw new ConflictError('Agent choice is no longer available');
+      const decision = canonicalJson({ option_id: option.id, value: option.value, version: card.version,
+        digest: card.digest, idempotency_key: input.idempotencyKey });
+      await client.query(`UPDATE agent_chat_messages SET context=context||jsonb_build_object('choice_decision',$2::text)
+        WHERE id=$1::uuid`, [message.id, decision]);
+      const sequence = await client.query<{ latest_sequence: number }>(
+        'UPDATE agent_chats SET latest_sequence=latest_sequence+1,updated_at=NOW() WHERE id=$1::uuid RETURNING latest_sequence',
+        [runRow.chat_id]);
+      const controlContext = { origin: 'orihime_choice', choice_id: card.id, option_id: option.id, value: option.value };
+      await client.query(`INSERT INTO agent_chat_messages(chat_id,sequence,role,actor_user_id,run_id,text,attachment_ids,context,client_request_id,request_hash)
+        VALUES($1::uuid,$2,'user',$3::uuid,$4::uuid,$5,'{}'::uuid[],$6::jsonb,$7::uuid,$8)`,
+      [runRow.chat_id, sequence.rows[0]!.latest_sequence, input.actorUserId, runRow.id, option.label,
+        canonicalJson(controlContext), input.idempotencyKey,
+        canonicalHash({ text: option.label, attachment_ids: [], context: controlContext })]);
+      const updated = await client.query<RunRow>(`UPDATE agent_runs SET status='queued',wait_reason=NULL,
+        state_version=state_version+1,partial_info=jsonb_build_object('choice_decision',$2::jsonb),
+        processing_token=NULL,lease_expires_at=NULL,worker_id=NULL,updated_at=NOW()
+        WHERE id=$1::uuid RETURNING *`, [runRow.id, canonicalJson({ choice_id: card.id, option_id: option.id, value: option.value })]);
+      return { run: mapRun(updated.rows[0]!), replayed: false };
     });
   }
 
@@ -379,6 +478,42 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
       partial_info=COALESCE(runs.partial_info,'{}'::jsonb)||jsonb_build_object('completed_steps',candidates.completed_steps,'failure','AUTHORIZATION_REVOKED'),
       completed_at=NOW(),state_version=runs.state_version+1,updated_at=NOW()
     FROM candidates WHERE runs.id=candidates.id RETURNING runs.id`, [limit]);
+    return result.rowCount ?? 0;
+  }
+
+  public async resumeOrihimePricingWaits(input: { limit: number; pricingVersion: string }): Promise<number> {
+    assertLimit(input.limit,100);
+    if(input.pricingVersion.trim().length<1 || input.pricingVersion.length>100)throw new ValidationError('Invalid Orihime pricing recovery version');
+    const result=await this.database.query(`WITH candidates AS (
+      SELECT runs.id FROM agent_runs runs
+      JOIN agent_chats chats ON chats.id=runs.chat_id JOIN works work ON work.id=chats.work_id
+      JOIN users actor ON actor.id=runs.actor_user_id
+      JOIN agent_chat_messages request ON request.id=runs.request_message_id
+        AND request.chat_id=runs.chat_id AND request.actor_user_id=runs.actor_user_id AND request.role='user'
+      LEFT JOIN organizations organization ON organization.id=work.organization_id
+      LEFT JOIN organization_members member ON member.organization_id=work.organization_id AND member.user_id=runs.actor_user_id
+      WHERE runs.status='waiting_user' AND runs.wait_reason='additional_credit' AND runs.cancel_requested_at IS NULL
+        AND request.context->>'origin'='orihime_v2'
+        AND runs.partial_info->>'orihime_budget_error'='pricing_unavailable'
+        AND (runs.partial_info->'orihime_pricing_wait'='true'::jsonb OR runs.partial_info->'orihime_budget_wait'='true'::jsonb)
+        AND runs.partial_info->>'orihime_pricing_recovery_version' IS DISTINCT FROM $2::text
+        AND COALESCE(runs.partial_info->'orihime_budget_held'='true'::jsonb,false)=false
+        AND COALESCE(runs.partial_info->'orihime_budget_limit'='true'::jsonb,false)=false
+        AND COALESCE(runs.partial_info->'orihime_output_incomplete'='true'::jsonb,false)=false
+        AND NOT EXISTS(SELECT 1 FROM orihime_budget_reservations reservation
+          WHERE reservation.run_id=runs.id AND reservation.status IN ('reserved','held'))
+        AND actor.account_deletion_started_at IS NULL AND actor.account_deleted_at IS NULL
+        AND work.deletion_started_at IS NULL
+        AND NOT EXISTS(SELECT 1 FROM work_deletion_requests deletion WHERE deletion.work_id=work.id AND deletion.status<>'completed')
+        AND ((runs.organization_id IS NULL AND work.organization_id IS NULL AND work.user_id=runs.actor_user_id)
+          OR (runs.organization_id IS NOT NULL AND work.organization_id=runs.organization_id
+            AND organization.status IN ('active','trialing') AND member.status='active' AND member.role IN ('owner','admin','editor')))
+      ORDER BY runs.created_at,runs.id LIMIT $1 FOR UPDATE OF runs SKIP LOCKED
+    ) UPDATE agent_runs runs SET status='queued',wait_reason=NULL,state_version=runs.state_version+1,
+      partial_info=(runs.partial_info-'orihime_pricing_wait'-'orihime_budget_wait'-'orihime_budget_error'-'orihime_budget_message')
+        ||jsonb_build_object('orihime_pricing_recovery_version',$2::text),
+      processing_token=NULL,lease_expires_at=NULL,worker_id=NULL,error_code=NULL,updated_at=NOW()
+      FROM candidates WHERE runs.id=candidates.id RETURNING runs.id`,[input.limit,input.pricingVersion]);
     return result.rowCount ?? 0;
   }
 
@@ -475,18 +610,64 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
 
   public async wakeCompletedJobRuns(limit: number): Promise<number> {
     assertLimit(limit, 100);
-    const result = await this.database.query(`WITH ready AS (
+    const result = await this.database.query(`WITH waiting_jobs AS (
+      SELECT s.run_id,j.status FROM agent_run_steps s JOIN agent_step_generation_jobs l ON l.step_id=s.id
+        JOIN generation_jobs j ON j.id=l.job_id WHERE s.status='waiting_job'
+      UNION ALL
+      SELECT s.run_id,CASE WHEN j.status='canceled' THEN 'cancelled' ELSE j.status END
+        FROM agent_run_steps s JOIN agent_runs r ON r.id=s.run_id
+        JOIN episode_export_jobs j ON j.id::text=s.result->>'job_id' AND j.idempotency_key=s.id::text
+          AND j.user_id=r.actor_user_id AND j.organization_id IS NOT DISTINCT FROM r.organization_id
+          AND j.episode_id=s.target_id
+        WHERE s.status='waiting_job' AND s.result->>'workflow'='export_episode'
+    ), ready AS (
       SELECT runs.id FROM agent_runs runs WHERE runs.status='waiting_job'
-      AND EXISTS(SELECT 1 FROM agent_run_steps s JOIN agent_step_generation_jobs l ON l.step_id=s.id
-        JOIN generation_jobs j ON j.id=l.job_id WHERE s.run_id=runs.id AND s.status='waiting_job'
-        AND j.status IN ('completed','failed','cancelled'))
-      AND NOT EXISTS(SELECT 1 FROM agent_run_steps s JOIN agent_step_generation_jobs l ON l.step_id=s.id
-        JOIN generation_jobs j ON j.id=l.job_id WHERE s.run_id=runs.id AND s.status='waiting_job'
-        AND j.status IN ('queued','processing'))
+      AND EXISTS(SELECT 1 FROM waiting_jobs j WHERE j.run_id=runs.id AND j.status IN ('completed','failed','cancelled'))
+      AND NOT EXISTS(SELECT 1 FROM waiting_jobs j WHERE j.run_id=runs.id AND j.status IN ('queued','processing'))
       ORDER BY runs.created_at,runs.id LIMIT $1 FOR UPDATE SKIP LOCKED)
       UPDATE agent_runs SET status='queued',wait_reason=NULL,state_version=state_version+1,updated_at=NOW()
       WHERE id IN (SELECT id FROM ready) AND status='waiting_job'`, [limit]);
     return result.rowCount ?? 0;
+  }
+
+  public async listMissingCreativeDispatches(limit: number): Promise<import('../services/agent/AgentRepository.js').AgentCreativeDispatchRecord[]> {
+    assertLimit(limit, 100);
+    const result = await this.database.query<{
+      job_id: string; job_type: 'episode_page_skeleton' | 'episode_story_autofill'; actor_user_id: string;
+      organization_id: string | null; episode_id: string; language: string; origin: string | null;
+    }>(`SELECT jobs.id AS job_id,jobs.job_type,runs.actor_user_id,runs.organization_id,
+        jobs.params->>'episode_id' AS episode_id,COALESCE(jobs.params->>'language','ja') AS language,
+        requests.context->>'origin' AS origin
+      FROM agent_step_generation_jobs links
+      INNER JOIN agent_run_steps steps ON steps.id=links.step_id
+      INNER JOIN agent_runs runs ON runs.id=steps.run_id
+      INNER JOIN agent_chat_messages requests ON requests.id=runs.request_message_id
+      INNER JOIN agent_chats chats ON chats.id=runs.chat_id
+      INNER JOIN generation_jobs jobs ON jobs.id=links.job_id
+      INNER JOIN works work ON work.id=chats.work_id
+      INNER JOIN users actor ON actor.id=runs.actor_user_id
+      LEFT JOIN organizations organization ON organization.id=work.organization_id
+      LEFT JOIN organization_members member ON member.organization_id=work.organization_id AND member.user_id=runs.actor_user_id
+      WHERE jobs.status='queued' AND jobs.sqs_message_id IS NULL
+        AND jobs.job_type IN ('episode_page_skeleton','episode_story_autofill')
+        AND jobs.cancel_requested_at IS NULL AND runs.cancel_requested_at IS NULL
+        AND runs.status='waiting_job' AND steps.status='waiting_job'
+        AND actor.account_deletion_started_at IS NULL AND actor.account_deleted_at IS NULL
+        AND work.deletion_started_at IS NULL
+        AND NOT EXISTS(SELECT 1 FROM work_deletion_requests deletion WHERE deletion.work_id=work.id AND deletion.status<>'completed')
+        AND ((runs.organization_id IS NULL AND work.organization_id IS NULL AND work.user_id=runs.actor_user_id)
+          OR (runs.organization_id IS NOT NULL AND work.organization_id=runs.organization_id
+            AND organization.status IN ('active','trialing') AND member.status='active'
+            AND member.role IN ('owner','admin','editor')))
+      ORDER BY jobs.created_at,jobs.id LIMIT $1`, [limit]);
+    return result.rows.map((row) => {
+      if ((row.language !== 'ja' && row.language !== 'en') || !UUID_PATTERN.test(row.episode_id)) {
+        throw new ConflictError('Agent creative dispatch payload is invalid');
+      }
+      return { jobId: row.job_id, jobType: row.job_type, actorUserId: row.actor_user_id,
+        organizationId: row.organization_id, episodeId: row.episode_id, language: row.language,
+        protocolVersion: row.origin === 'orihime_v2' ? 2 : 1 };
+    });
   }
 
   public async wakeAdoptionRun(input: AgentActorScope & { runId: string }): Promise<boolean> {
@@ -496,6 +677,65 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
       const result = await client.query(`UPDATE agent_runs SET status='queued',wait_reason=NULL,state_version=state_version+1,updated_at=NOW()
         WHERE id=$1::uuid AND status='waiting_user' AND wait_reason='image_adoption'`, [input.runId]);
       return result.rowCount === 1;
+    });
+  }
+
+  public async listOrihimeBudgetWaits(input: AgentActorScope & { limit: number; includeBudgetLimit?: boolean }): Promise<string[]> {
+    assertLimit(input.limit, 100);
+    const result = await this.database.query<{ id: string }>(`SELECT runs.id FROM agent_runs runs
+      INNER JOIN agent_chats chats ON chats.id=runs.chat_id
+      INNER JOIN works authorized_works ON authorized_works.id=chats.work_id
+      INNER JOIN users authorized_actor ON authorized_actor.id=$1::uuid
+      LEFT JOIN organizations authorized_org ON authorized_org.id=authorized_works.organization_id
+      LEFT JOIN organization_members authorized_member
+        ON authorized_member.organization_id=authorized_works.organization_id AND authorized_member.user_id=$1::uuid
+      WHERE runs.actor_user_id=$1::uuid AND runs.organization_id IS NOT DISTINCT FROM $2::uuid
+        AND ${authorizedWorkPredicate(1, 2)}
+        AND runs.status='waiting_user' AND runs.wait_reason='additional_credit'
+        AND runs.cancel_requested_at IS NULL
+        AND EXISTS (SELECT 1 FROM agent_chat_messages request_message WHERE request_message.id=runs.request_message_id
+          AND request_message.context->>'origin'='orihime_v2')
+        AND COALESCE(runs.partial_info->'orihime_budget_held'='true'::jsonb,false)=false
+        AND COALESCE(runs.partial_info->'orihime_pricing_wait'='true'::jsonb,false)=false
+        AND COALESCE(runs.partial_info->'orihime_output_incomplete'='true'::jsonb,false)=false
+        AND ((runs.partial_info->'orihime_budget_wait'='true'::jsonb
+            AND (runs.partial_info->>'orihime_budget_error' IS NULL OR runs.partial_info->>'orihime_budget_error'='insufficient'))
+          OR ($4::boolean AND runs.partial_info->'orihime_budget_limit'='true'::jsonb
+            AND runs.partial_info->>'orihime_budget_error'='budget_limit'))
+      ORDER BY runs.created_at,runs.id LIMIT $3`, [input.actorUserId, input.organizationId, input.limit, input.includeBudgetLimit === true]);
+    return result.rows.map((row) => row.id);
+  }
+
+  public async resumeOrihimeBudgetWaits(input: AgentActorScope & { runIds: string[]; includeBudgetLimit?: boolean }): Promise<string[]> {
+    if (input.runIds.length < 1 || input.runIds.length > 100 || new Set(input.runIds).size !== input.runIds.length) {
+      throw new ValidationError('Invalid Orihime budget wait run IDs');
+    }
+    input.runIds.forEach((runId) => assertUuid(runId, 'agent run ID'));
+    return this.database.transaction(async (client) => {
+      for (const runId of input.runIds) {
+        const run = await findAuthorizedRun(client, { ...input, runId }, true);
+        if (run === null || run.actor_user_id !== input.actorUserId) throw new NotFoundError('Agent run not found');
+      }
+      const resumed = await client.query<{ id: string }>(`UPDATE agent_runs SET
+        status='queued',wait_reason=NULL,state_version=state_version+1,
+        partial_info=(partial_info-'orihime_budget_wait'-'orihime_budget_limit'-'orihime_budget_error'),
+        processing_token=NULL,lease_expires_at=NULL,worker_id=NULL,error_code=NULL,updated_at=NOW()
+        WHERE id=ANY($1::uuid[]) AND actor_user_id=$2::uuid
+          AND organization_id IS NOT DISTINCT FROM $3::uuid
+          AND status='waiting_user' AND wait_reason='additional_credit'
+          AND cancel_requested_at IS NULL
+          AND EXISTS (SELECT 1 FROM agent_chat_messages request_message WHERE request_message.id=agent_runs.request_message_id
+            AND request_message.context->>'origin'='orihime_v2')
+          AND COALESCE(partial_info->'orihime_budget_held'='true'::jsonb,false)=false
+          AND COALESCE(partial_info->'orihime_pricing_wait'='true'::jsonb,false)=false
+          AND COALESCE(partial_info->'orihime_output_incomplete'='true'::jsonb,false)=false
+          AND ((partial_info->'orihime_budget_wait'='true'::jsonb
+              AND (partial_info->>'orihime_budget_error' IS NULL OR partial_info->>'orihime_budget_error'='insufficient'))
+            OR ($4::boolean AND partial_info->'orihime_budget_limit'='true'::jsonb
+              AND partial_info->>'orihime_budget_error'='budget_limit'))
+        RETURNING id`, [input.runIds, input.actorUserId, input.organizationId, input.includeBudgetLimit === true]);
+      const resumedIds = new Set(resumed.rows.map((row) => row.id));
+      return input.runIds.filter((runId) => resumedIds.has(runId));
     });
   }
 
@@ -553,7 +793,7 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
   public async createProposal(input: {
     runId: string; leaseToken: string; version: number; digest: string; summary: string; impact: string;
     outsideScope: boolean; amountCredits: number; expiresAt: Date;
-    items: Array<Omit<AgentProposalItemRecord, 'proposalId'>>; message?: string;
+    items: Array<Omit<AgentProposalItemRecord, 'proposalId'>>; message?: string; automaticallyApproved?: boolean;
   }): Promise<AgentProposalRecord> {
     assertDigest(input.digest);
     validateCommandDependencies(input.items);
@@ -563,6 +803,9 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
     const expectedDigest = canonicalHash(toAgentProposalDigestPayload(input));
     if (input.digest !== expectedDigest) throw new ValidationError('Agent proposal digest does not match its content');
     if (input.items.length === 0) throw new ValidationError('Agent proposal must contain at least one operation');
+    if (input.automaticallyApproved === true && (input.outsideScope || input.amountCredits !== 0)) {
+      throw new ValidationError('Only zero-cost in-scope operations can be automatically approved');
+    }
     return this.database.transaction(async (client) => {
       const existing = await client.query<ProposalRow>(
         'SELECT * FROM agent_proposals WHERE run_id=$1::uuid AND version=$2', [input.runId, input.version],
@@ -579,10 +822,10 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
       if (input.version !== (previous.rows[0]?.version ?? 0) + 1) throw new ConflictError('Agent proposal version is stale');
       const proposalId = randomUUID();
       const proposal = await client.query<ProposalRow>(
-        `INSERT INTO agent_proposals(id,run_id,version,digest,summary,impact,outside_scope,amount_credits,expires_at)
-         VALUES($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+        `INSERT INTO agent_proposals(id,run_id,version,digest,summary,impact,outside_scope,amount_credits,expires_at,status)
+         VALUES($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
         [proposalId, input.runId, input.version, input.digest, input.summary, input.impact,
-          input.outsideScope, input.amountCredits, input.expiresAt],
+           input.outsideScope, input.amountCredits, input.expiresAt, input.automaticallyApproved === true ? 'approved' : 'pending'],
       );
       for (const item of input.items) {
         await client.query(
@@ -598,11 +841,13 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
         await new TransactionBoundAgentRepository(client).appendAssistantMessage({ runId: input.runId,
           leaseToken: input.leaseToken, text: input.message, attachmentIds: [] });
       }
-      await client.query(
-        `UPDATE agent_runs SET status='waiting_user',wait_reason='approval',processing_token=NULL,
-           lease_expires_at=NULL,worker_id=NULL,state_version=state_version+1,updated_at=NOW()
-         WHERE id=$1::uuid`, [input.runId],
-      );
+      if (input.automaticallyApproved !== true) {
+        await client.query(
+          `UPDATE agent_runs SET status='waiting_user',wait_reason='approval',processing_token=NULL,
+             lease_expires_at=NULL,worker_id=NULL,state_version=state_version+1,updated_at=NOW()
+           WHERE id=$1::uuid`, [input.runId],
+        );
+      }
       return loadProposal(client, proposal.rows[0]!);
     });
   }
@@ -717,6 +962,10 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
   }
 }
 
+export function createTransactionBoundAgentRepository(client: DatabaseClient): AgentRepositoryTransactionPort {
+  return new TransactionBoundAgentRepository(client);
+}
+
 class TransactionBoundAgentRepository implements AgentRepositoryTransactionPort {
   public constructor(private readonly client: DatabaseClient) {}
 
@@ -750,7 +999,7 @@ class TransactionBoundAgentRepository implements AgentRepositoryTransactionPort 
   }
 
   public async appendAssistantMessage(input: {
-    runId: string; leaseToken: string; text: string; attachmentIds: string[];
+    runId: string; leaseToken: string; text: string; attachmentIds: string[]; context?: Record<string, string>;
   }): Promise<AgentMessageRecord> {
     if (input.text.length > 16000) throw new ValidationError('Agent assistant message is too long');
     if (await lockRunForStepWithClient(this.client, input.runId, input.leaseToken) === null) throw new ConflictError('Agent run lease is stale');
@@ -760,9 +1009,10 @@ class TransactionBoundAgentRepository implements AgentRepositoryTransactionPort 
       [run.rows[0]!.chat_id],
     );
     const result = await this.client.query<MessageRow>(
-      `INSERT INTO agent_chat_messages(chat_id,sequence,role,run_id,text,attachment_ids)
-       VALUES($1::uuid,$2,'assistant',$3::uuid,$4,$5::uuid[]) RETURNING *`,
-      [run.rows[0]!.chat_id, sequence.rows[0]!.latest_sequence, input.runId, input.text, input.attachmentIds],
+      `INSERT INTO agent_chat_messages(chat_id,sequence,role,run_id,text,attachment_ids,context)
+       VALUES($1::uuid,$2,'assistant',$3::uuid,$4,$5::uuid[],$6::jsonb) RETURNING *`,
+      [run.rows[0]!.chat_id, sequence.rows[0]!.latest_sequence, input.runId, input.text, input.attachmentIds,
+        canonicalJson(input.context ?? {})],
     );
     return mapMessage(result.rows[0]!);
   }
@@ -799,6 +1049,11 @@ class TransactionBoundAgentRepository implements AgentRepositoryTransactionPort 
     return records;
   }
 
+  public async findStepForUpdate(stepId: string): Promise<AgentStepRecord | null> {
+    const result = await this.client.query<StepRow>('SELECT * FROM agent_run_steps WHERE id=$1::uuid FOR UPDATE', [stepId]);
+    return result.rows[0] === undefined ? null : mapStep(result.rows[0]);
+  }
+
   public async completeStepWithReceipt(input: {
     stepId: string; leaseToken: string; idempotencyKey: string; beforeRevision: string | null;
     afterRevision: string; result: unknown; changes: AgentChangeItemInput[];
@@ -823,6 +1078,104 @@ class TransactionBoundAgentRepository implements AgentRepositoryTransactionPort 
     if (updated.rows[0] === undefined) throw new ConflictError('Agent step cannot be completed from its current state');
     for (const change of input.changes) await insertChange(this.client, input.stepId, change);
     return { step: mapStep(updated.rows[0]), changes: await listStepChanges(this.client, input.stepId), replayed: false };
+  }
+
+  public async completeApprovedWorkDeletion(input: AgentApprovedWorkDeletionCompletionInput): Promise<{
+    step: AgentStepRecord;
+    run: AgentRunRecord;
+  }> {
+    if (input.assistantMessage.length < 1 || input.assistantMessage.length > 16_000) {
+      throw new ValidationError('Agent assistant message is invalid');
+    }
+    const binding = await this.client.query<{
+      step_status: StepRow['status']; proposal_status: ProposalRow['status']; state_version: number;
+    }>(
+      `SELECT steps.status AS step_status,proposals.status AS proposal_status,runs.state_version
+       FROM agent_run_steps steps
+       INNER JOIN agent_runs runs ON runs.id=steps.run_id
+       INNER JOIN agent_chats chats ON chats.id=runs.chat_id
+       INNER JOIN agent_proposal_items items ON items.id=steps.proposal_item_id
+       INNER JOIN agent_proposals proposals ON proposals.id=items.proposal_id AND proposals.run_id=runs.id
+       INNER JOIN agent_proposal_decisions decisions ON decisions.proposal_id=proposals.id
+         AND decisions.actor_user_id=runs.actor_user_id AND decisions.decision='approve'
+         AND decisions.proposal_version=proposals.version AND decisions.proposal_digest=proposals.digest
+       INNER JOIN works ON works.id=chats.work_id
+       INNER JOIN work_deletion_requests deletion ON deletion.id=$7::uuid AND deletion.work_id=works.id
+       WHERE steps.id=$2::uuid AND steps.run_id=$1::uuid AND proposals.id=$3::uuid
+         AND steps.idempotency_key=$8::uuid AND steps.status IN ('pending','running','waiting_job')
+         AND steps.target_type='work' AND steps.target_id=$6::uuid
+         AND items.target_type='work' AND items.target_id=$6::uuid
+         AND items.command->'approved_command'->>'operation'='execute_work_action'
+         AND items.command->'approved_command'->>'target_id'=$6::text
+         AND items.command#>>'{approved_command,payload,action}'='delete_work'
+         AND proposals.status='approved'
+         AND runs.actor_user_id=$4::uuid AND runs.organization_id IS NOT DISTINCT FROM $5::uuid
+         AND runs.processing_token=$9::uuid AND runs.lease_expires_at>NOW() AND runs.status='running'
+         AND works.deletion_started_at IS NOT NULL
+         AND works.organization_id IS NOT DISTINCT FROM runs.organization_id
+         AND (($5::uuid IS NULL AND works.user_id=$4::uuid) OR $5::uuid IS NOT NULL)
+         AND deletion.requested_by=$4::uuid AND deletion.owner_user_id=works.user_id
+         AND deletion.status='pending'
+         AND deletion.organization_id IS NOT DISTINCT FROM runs.organization_id
+       FOR UPDATE OF steps,runs,proposals`,
+      [input.runId, input.stepId, input.proposalId, input.actorUserId, input.organizationId,
+        input.workId, input.deletionId, input.idempotencyKey, input.leaseToken],
+    );
+    if (binding.rows[0] === undefined) {
+      throw new ConflictError('Approved work deletion terminal binding is invalid');
+    }
+
+    const completed = await this.client.query<StepRow>(
+      `UPDATE agent_run_steps SET status='completed',before_revision=$2,after_revision=$3,
+         result=$4::jsonb,error_code=NULL,completed_at=NOW(),updated_at=NOW()
+       WHERE id=$1::uuid AND status IN ('pending','running','waiting_job') RETURNING *`,
+      [input.stepId, input.beforeRevision, input.afterRevision, canonicalJson(input.result)],
+    );
+    if (completed.rows[0] === undefined) throw new ConflictError('Agent deletion step cannot be completed');
+
+    await this.client.query(
+      `UPDATE agent_run_steps SET status='cancelled',error_code='WORK_DELETION_REQUESTED',
+         result=COALESCE(result,'{}'::jsonb)||'{"reason":"work_deletion_requested"}'::jsonb,
+         completed_at=NULL,updated_at=NOW()
+       WHERE run_id=$1::uuid AND id<>$2::uuid AND status IN ('pending','running','waiting_job')`,
+      [input.runId, input.stepId],
+    );
+    const executed = await this.client.query(
+      "UPDATE agent_proposals SET status='executed' WHERE id=$1::uuid AND run_id=$2::uuid AND status='approved'",
+      [input.proposalId, input.runId],
+    );
+    if (executed.rowCount !== 1) throw new ConflictError('Agent deletion proposal execution state is stale');
+    await this.client.query(
+      "UPDATE agent_proposals SET status='superseded' WHERE run_id=$1::uuid AND id<>$2::uuid AND status IN ('pending','approved')",
+      [input.runId, input.proposalId],
+    );
+
+    const sequence = await this.client.query<{ latest_sequence: number }>(
+      `UPDATE agent_chats SET latest_sequence=latest_sequence+1,updated_at=NOW()
+       WHERE id=(SELECT chat_id FROM agent_runs WHERE id=$1::uuid) RETURNING latest_sequence`,
+      [input.runId],
+    );
+    if (sequence.rows[0] === undefined) throw new ConflictError('Agent deletion chat is stale');
+    await this.client.query(
+      `INSERT INTO agent_chat_messages(chat_id,sequence,role,run_id,text,attachment_ids,context)
+       SELECT chat_id,$2,'assistant',id,$3,'{}'::uuid[],jsonb_build_object(
+         'work_deletion_terminal','true','deletion_id',$4::text)
+       FROM agent_runs WHERE id=$1::uuid`,
+      [input.runId, sequence.rows[0].latest_sequence, input.assistantMessage, input.deletionId],
+    );
+    const terminal = await this.client.query<RunRow>(
+      `UPDATE agent_runs SET status='completed',wait_reason=NULL,
+         partial_info=jsonb_build_object('completed_steps',(
+           SELECT COUNT(*)::int FROM agent_run_steps WHERE run_id=$1::uuid AND status='completed'
+         ),'work_deletion_id',$4::text),error_code=NULL,
+         processing_token=NULL,lease_expires_at=NULL,worker_id=NULL,completed_at=NOW(),
+         state_version=state_version+1,updated_at=NOW()
+       WHERE id=$1::uuid AND processing_token=$2::uuid AND state_version=$3
+         AND lease_expires_at>NOW() AND status='running' RETURNING *`,
+      [input.runId, input.leaseToken, binding.rows[0].state_version, input.deletionId],
+    );
+    if (terminal.rows[0] === undefined) throw new ConflictError('Agent deletion run completion is stale');
+    return { step: mapStep(completed.rows[0]), run: mapRun(terminal.rows[0]) };
   }
 
   public async linkGenerationJob(input: {
@@ -1129,6 +1482,20 @@ function mapRun(row: RunRow): AgentRunRecord {
     processingToken: row.processing_token, leaseExpiresAt: row.lease_expires_at, cancelRequestedAt: row.cancel_requested_at,
     cancelRequestedBy: row.cancel_requested_by, partialInfo: toRecord(row.partial_info), errorCode: row.error_code,
     createdAt: row.created_at, updatedAt: row.updated_at, completedAt: row.completed_at };
+}
+
+function parseChoiceDecision(value: string): {
+  option_id: string; version: number; digest: string; idempotency_key: string;
+} {
+  let parsed: unknown;
+  try { parsed = JSON.parse(value); } catch { throw new ConflictError('Agent choice decision is invalid'); }
+  const record = toRecord(parsed);
+  if (typeof record.option_id !== 'string' || !Number.isSafeInteger(record.version)
+    || typeof record.digest !== 'string' || typeof record.idempotency_key !== 'string') {
+    throw new ConflictError('Agent choice decision is invalid');
+  }
+  return { option_id: record.option_id, version: record.version as number,
+    digest: record.digest, idempotency_key: record.idempotency_key };
 }
 function mapProposal(row: ProposalRow): Omit<AgentProposalRecord, 'items'> {
   return { id: row.id, runId: row.run_id, version: row.version, digest: row.digest, status: row.status,

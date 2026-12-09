@@ -91,6 +91,19 @@ export interface TransactionalEntityReferenceServicePort {
     organizationId?:string|null,
     audience?:ImageDeliveryAudience,
   ):Promise<PreparedEntityReferences>;
+  prepareAgentArtifactSelection?(
+    userId:string,
+    entityId:string,
+    input:{keepRefIds:string[];primary:{source:'attachment'}|{source:'existing';refId:string};
+      promptSupplement?:string|null;expectedTargetRevision:string},
+    source:{artifactId:string;workId:string;s3Key:string;provenance:ImageProvenance;referenceSource:'upload'},
+    organizationId?:string|null,
+    audience?:ImageDeliveryAudience,
+  ):Promise<PreparedEntityReferences>;
+  prepareAgentPrimarySelection?(
+    userId:string,entityId:string,input:{primaryRefId:string;expectedTargetRevision:string},
+    organizationId?:string|null,
+  ):Promise<PreparedEntityReferences>;
   commitPreparedReferences(
     prepared: PreparedEntityReferences,
     expectedUpdatedAt: string,
@@ -422,6 +435,57 @@ export class EntityReferenceService implements EntityReferenceServicePort {
       throw new ValidationError('Agent reference adoption must use its authorized artifact source');
     }
     return this.prepareReferencesInternal(userId,entityId,input,organizationId,audience,source);
+  }
+
+  public async prepareAgentArtifactSelection(
+    userId:string,
+    entityId:string,
+    input:{keepRefIds:string[];primary:{source:'attachment'}|{source:'existing';refId:string};
+      promptSupplement?:string|null;expectedTargetRevision:string},
+    source:{artifactId:string;workId:string;s3Key:string;provenance:ImageProvenance;referenceSource:'upload'},
+    organizationId:string|null=null,
+    audience:ImageDeliveryAudience='mobile',
+  ):Promise<PreparedEntityReferences>{
+    if(input.keepRefIds.length>ENTITY_REFERENCE_LIMITS.MAX_CONFIRM_COUNT-1
+      || new Set(input.keepRefIds).size!==input.keepRefIds.length){
+      throw new ValidationError('Agent reference selection is invalid');
+    }
+    const entity=await this.entityRepository.findReferenceContextByIdAndUserId(entityId,userId,organizationId);
+    if(entity===null)throw new NotFoundError('Entity not found');
+    if(entity.workId!==source.workId)throw new ValidationError('Agent artifact and entity must belong to the same work');
+    const existingById=new Map(entity.referenceSet.images.map((image)=>[image.refId,image]));
+    const kept=input.keepRefIds.map((refId)=>{
+      const image=existingById.get(refId);
+      if(image===undefined)throw new ConflictError('Selected entity reference is stale');
+      return image;
+    });
+    if(input.primary.source==='existing'){
+      if(!input.keepRefIds.includes(input.primary.refId))throw new ValidationError('Primary reference must be selected');
+      if(!existingById.has(input.primary.refId))throw new ConflictError('Selected primary reference is stale');
+    }
+    const attachment=await this.prepareReferencesInternal(userId,entityId,{
+      selectedS3Keys:[source.s3Key],primaryS3Key:source.s3Key,referenceIdsByS3Key:{[source.s3Key]:source.artifactId},
+      expectedTargetRevision:input.expectedTargetRevision,
+      ...(input.promptSupplement===undefined?{}:{promptSupplement:input.promptSupplement}),
+    },organizationId,audience,source);
+    const images=[...kept,...attachment.images];
+    return{...attachment,images,primaryRefId:input.primary.source==='attachment' ? source.artifactId : input.primary.refId};
+  }
+
+  public async prepareAgentPrimarySelection(
+    userId:string,entityId:string,input:{primaryRefId:string;expectedTargetRevision:string},organizationId:string|null=null,
+  ):Promise<PreparedEntityReferences>{
+    const adoptionRead=this.entityRepository.findReferenceAdoptionContextByIdAndUserId;
+    if(adoptionRead===undefined)throw new ConfigurationError('Entity adoption revision reads are unavailable');
+    const entity=await adoptionRead.call(this.entityRepository,entityId,userId,organizationId);
+    if(entity===null)throw new NotFoundError('Entity not found');
+    const entityUpdatedAt='entityUpdatedAt' in entity&&entity.entityUpdatedAt instanceof Date?entity.entityUpdatedAt:null;
+    const targetRevision=entityUpdatedAt===null?null:fingerprintEntityReferenceAdoptionTarget(entityUpdatedAt,entity.referenceSet.updatedAt);
+    if(targetRevision!==input.expectedTargetRevision)throw new ConflictError('Entity or its references changed; review the selection again');
+    if(!entity.referenceSet.images.some((image)=>image.refId===input.primaryRefId))throw new ConflictError('Selected primary reference is stale');
+    return{entityId,userId,organizationId,images:[...entity.referenceSet.images],primaryRefId:input.primaryRefId,
+      baseReferenceSet:entity.referenceSet,targetRevision,entityUpdatedAt:entityUpdatedAt?.toISOString()??null,
+      referenceUpdatedAt:entity.referenceSet.updatedAt.toISOString()};
   }
 
   private async prepareReferencesInternal(

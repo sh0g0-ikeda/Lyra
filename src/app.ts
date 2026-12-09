@@ -153,6 +153,7 @@ import { createGenerationQuoteRoutes, type GenerationQuoteServicePort } from './
 import { createAgentRoutes } from './routes/agent.js';
 import type { AgentApplicationPort } from './services/agent/AgentApplicationPort.js';
 import { createWorkChatAgentRuntime } from './infrastructure/agent/WorkChatAgentRuntime.js';
+import type { OrihimeApplicationPort } from './services/agent/OrihimeApplicationPort.js';
 import { PostgresAgentNotificationRepository } from './repositories/AgentNotificationRepository.js';
 import { GenerationQuoteService } from './services/generation/GenerationQuoteService.js';
 import { createGenerationBatchRoutes, type GenerationBatchServicePort } from './routes/generationBatches.js';
@@ -403,6 +404,7 @@ export interface AppDependencies {
   generationQuoteService?: GenerationQuoteServicePort;
   generationBatchService?: GenerationBatchServicePort;
   agentService?: AgentApplicationPort;
+  orihimeService?: OrihimeApplicationPort;
   pushTokenRegistryService?: PushTokenRegistryServicePort;
   googleIdentityLinkService?: GoogleIdentityLinkServicePort;
   panelService?: PanelServicePort;
@@ -641,7 +643,7 @@ export function createApp(dependencies: AppDependencies = {}): Hono<AppEnv> {
     }));
   }
   app.route('/api/agent', createAgentRoutes({authMiddleware,rateLimitMiddleware,
-    service:resolvedDependencies.agentService,organizationService:resolvedDependencies.organizationService}));
+    service:resolvedDependencies.agentService,orihime:resolvedDependencies.orihimeService,organizationService:resolvedDependencies.organizationService}));
   if (resolvedDependencies.entityReferenceUploadService !== undefined) {
     app.route(
       '/api',
@@ -920,6 +922,7 @@ function resolveDependencies(
       | 'characterAutofillService'
       | 'generationBatchService'
       | 'agentService'
+      | 'orihimeService'
     >
   >,
   'storyEpisodeImprovementPlanner'
@@ -938,11 +941,14 @@ function resolveDependencies(
   characterAutofillService?: CharacterAutofillServicePort;
   generationBatchService?: GenerationBatchServicePort;
   agentService?: AgentApplicationPort;
+  orihimeService?: OrihimeApplicationPort;
 } {
   const fencedStateReferenceRuntime = dependencies.fencedStateReferenceRuntime ?? createFencedStateReferenceRuntime(env, db);
   const persistenceProfile = dependencies.attestedRuntime?.repositoryProfile ?? env.LYRA_PERSISTENCE_PROFILE;
   const generationBatchService = dependencies.generationBatchService ?? createGenerationBatchRuntime(env, db, persistenceProfile);
-  const agentService = dependencies.agentService ?? createWorkChatAgentRuntime(env,db,persistenceProfile)?.application;
+  const agentRuntime = dependencies.agentService === undefined ? createWorkChatAgentRuntime(env,db,persistenceProfile) : undefined;
+  const agentService = dependencies.agentService ?? agentRuntime?.application;
+  const orihimeService = dependencies.orihimeService ?? agentRuntime?.orihime;
   const creditRepository = new PostgresCreditRepository(db, db);
   const aiContentReportService =
     dependencies.aiContentReportService ?? new AiContentReportService(new StructuredLogAiContentReportSink());
@@ -1444,6 +1450,7 @@ function resolveDependencies(
     generationQuoteService,
     generationBatchService,
     agentService,
+    orihimeService,
     googleIdentityLinkService,
     pushTokenRegistryService,
     panelService,

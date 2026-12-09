@@ -1,3 +1,4 @@
+import { OrihimeBudgetInsufficientError, OrihimePricingUnavailableError, OrihimeBudgetHeldError } from '../../../../src/domain/agent/OrihimeBudget.js';
 ﻿import { describe, expect, it } from 'vitest';
 import { parseStoryManuscript } from '../../../../packages/api-contract/src/storyManuscript.js';
 import {
@@ -6922,6 +6923,16 @@ describe('PageService', () => {
     const result = await service.autofillEpisodeFromStory('user-1', 'episode-1', 'ja');
 
     expect(result.compilerUsed).toBe(false);
+    expect(panelRepository.updatedPanels).toHaveLength(0);
+    expect(assignmentService.updates).toHaveLength(0);
+  });
+
+  it.each([new OrihimeBudgetInsufficientError(), new OrihimePricingUnavailableError(), new OrihimeBudgetHeldError()])('Orihimeの予算停止をfallback成功に変換しない: %s', async (error) => {
+    const panelRepository = new FakePanelRepository();
+    const assignmentService = new FakePanelEntityAssignmentService();
+    const compiler = new FakePageAutofillCompiler(); compiler.error = error;
+    const service = new PageService(new FakePageRepository(), panelRepository, assignmentService, compiler);
+    await expect(service.autofillFromScenes('user-1', 'page-1', 'ja')).rejects.toBe(error);
     expect(panelRepository.updatedPanels).toHaveLength(0);
     expect(assignmentService.updates).toHaveLength(0);
   });

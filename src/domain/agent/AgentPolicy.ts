@@ -10,6 +10,7 @@ export const AGENT_RUN_LEASE_MS = 180_000;
 export const AGENT_PROPOSAL_TTL_MS = 30 * 60 * 1000;
 export const AGENT_MAX_OPERATIONS = 512;
 export const AGENT_MAX_MODEL_OUTPUT_TOKENS = 24_000;
+export const ORIHIME_MIN_MODEL_OUTPUT_TOKENS = 4_096;
 
 /** The human approval hashes the same bounded value that the executor consumes. */
 export function canonicalHash(value: unknown): string {

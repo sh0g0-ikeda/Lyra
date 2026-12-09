@@ -41,6 +41,11 @@ function database(catalog:RuntimeSchemaCatalog):TransactionRunner&{queries:strin
   return{queries,transaction:work=>work(client)};
 }
 describe('canonical047/048 と expanded54 の immutable startup proof',()=>{
+  it.each(['ORIHIME_ENABLED', 'ORIHIME_DRAIN_ENABLED'] as const)('062未適用の場合に%sだけを安全に拒否する', async (flag) => {
+    const runtime = await attestRuntimeSchema(database(fixture()));
+    expect(() => assertAttestedRuntimeCapabilities(runtime, {})).not.toThrow();
+    expect(() => assertAttestedRuntimeCapabilities(runtime, { [flag]: true })).toThrow('Orihime');
+  });
   it.each([false,true])('canonical revision=%s を区別し049未適用の起動を拒否する',async revision=>{
     const proof=await attestRuntimeSchema(database(fixture(false,revision)));
     expect(proof.repositoryProfile).toBe('canonical');

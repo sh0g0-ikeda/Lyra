@@ -12,6 +12,34 @@ const redHairProposal = { ...answer, kind: 'propose', message: '髪色だけを�
   payload_json: JSON.stringify({ structured_fields: { hair: { color: 'red' }, eyes: { color: 'blue' }, clothes: 'white shirt' } }), depends_on: [],
 }] };
 describe('画像と関連会話を読む制作エージェント', () => {
+  it.each([true, false])('creative=%sでもstrict APIへ全field必須のschemaを送りunused nullを受理する', async (creativeToolsEnabled) => {
+    const fetchFn = vi.fn<typeof fetch>(async (_url, init) => {
+      const payload = JSON.parse(String(init?.body)) as { text: { format: { schema: unknown } } };
+      assertStrictObjectSchemas(payload.text.format.schema);
+      return reply({ ...answer, continue_operation_id: null, choices: null });
+    });
+    const planner = new OpenAIAgentPlanner(new OpenAIClient({ apiKey: 'test-only', baseUrl: 'https://example.invalid', timeoutMs: 1000, maxRetries: 1, fetchFn }), undefined, creativeToolsEnabled);
+    await expect(planner.plan({ instruction: '相談', context: {}, images: [], read: vi.fn() })).resolves.toMatchObject({ kind: 'respond', operations: [] });
+    expect(fetchFn).toHaveBeenCalledOnce();
+  });
+
+  it('strict APIのnull descriptionを省略に戻して選択肢の値と説明を保持する', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => reply({ ...answer, kind: 'choose', continue_operation_id: null, choices: [
+      { label: 'A', value: 'a', description: null }, { label: 'B', value: 'b', description: '別の展開' },
+    ] }));
+    const planner = new OpenAIAgentPlanner(new OpenAIClient({ apiKey: 'test-only', baseUrl: 'https://example.invalid', timeoutMs: 1000, maxRetries: 1, fetchFn }));
+    await expect(planner.plan({ instruction: '候補を2つ', context: {}, images: [], read: vi.fn() })).resolves.toMatchObject({ kind: 'choose', choices: [
+      { label: 'A', value: 'a' }, { label: 'B', value: 'b', description: '別の展開' },
+    ] });
+  });
+
+  it('旧チャットのplannerには新しい選択カードを返させない', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => reply({ ...answer, kind: 'choose', choices: [
+      { label: 'A', value: 'a' }, { label: 'B', value: 'b' },
+    ] }));
+    const planner = new OpenAIAgentPlanner(new OpenAIClient({ apiKey: 'test-only', baseUrl: 'https://example.invalid', timeoutMs: 1000, fetchFn }), undefined, false);
+    await expect(planner.plan({ instruction: '相談', context: {}, images: [], read: vi.fn() })).rejects.toThrow();
+  });
   it('長いチャットの場合に直近の完全な発言と現在の依頼を残して検索結果の余地を確保する', async () => {
     const reads = Array.from({ length: 3 }, (_, index) => ({ tool: 'search_chats', target_id: null, query: `相談${index}`, cursor: null }));
     const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(reply({ ...answer, kind: 'read', reads })).mockResolvedValueOnce(reply(answer));
@@ -109,7 +137,7 @@ describe('画像と関連会話を読む制作エージェント', () => {
     expect(fetchFn).toHaveBeenCalledTimes(3);
     expect(result.kind).toBe('propose');
   });
-  it('キャラ設定を読んで全20ページを列挙した場合にread上限内で一括生成提案を受理する', async () => {
+  it('旧版では20ページを束ねる提案を維持しv2では一括承認を拒否する', async () => {
     const workId = '55555555-5555-4555-8555-555555555555';
     const pageIds = Array.from({ length: 20 }, (_, index) => `aaaaaaaa-aaaa-4aaa-8aaa-${String(index + 1).padStart(12, '0')}`);
     const entityOperationId = '66666666-6666-4666-8666-666666666666';
@@ -131,12 +159,15 @@ describe('画像と関連会話を読む制作エージェント', () => {
     const read = vi.fn(async (request: { tool: string }) => request.tool === 'get_entity'
       ? { data: { source: 'official', content_json: JSON.stringify({ entities: [{ id }] }), next_cursor: null, revision: 'entity-1' }, images: [] }
       : { data: { source: 'official', items: pageIds.map((pageId) => ({ id: pageId })), next_cursor: null }, images: [] });
-    const planner = new OpenAIAgentPlanner(new OpenAIClient({ apiKey: 'test-only', baseUrl: 'https://example.invalid', timeoutMs: 1000, fetchFn }));
+    const planner = new OpenAIAgentPlanner(new OpenAIClient({ apiKey: 'test-only', baseUrl: 'https://example.invalid', timeoutMs: 1000, fetchFn }), undefined, false);
     const result = await planner.plan({ instruction: 'ハルを赤髪にして全ページを生成してください。', context: { work_id: workId }, images: [], read });
     expect(read).toHaveBeenCalledTimes(2);
     expect(result.kind).toBe('propose');
     expect(result.operations[0]?.command.operation).toBe('update_entity');
     expect(result.operations).toHaveLength(21);
+    const v2 = new OpenAIAgentPlanner(new OpenAIClient({ apiKey: 'test-only', baseUrl: 'https://example.invalid', timeoutMs: 1000,
+      fetchFn: async () => reply(proposal) }));
+    await expect(v2.plan({ instruction: '全ページを生成', context: {}, images: [], read })).rejects.toThrow('<=1');
   });
   it('対象panel UUIDが別panelの本文にあるだけの変更提案を正式対象既読として受理しない', async () => {
     const proposal = { ...answer, kind: 'propose', summary: '対象コマを変更', operations: [{
@@ -184,6 +215,28 @@ describe('画像と関連会話を読む制作エージェント', () => {
     const planner = new OpenAIAgentPlanner(new OpenAIClient({ apiKey: 'test-only', baseUrl: 'https://example.invalid', timeoutMs: 1000, fetchFn }));
     await expect(planner.plan({ instruction: '変更', context: {}, images: [], read: vi.fn() })).rejects.toThrow();
   });
+  it('承認済みツール結果を見た後に完全一致する次の操作IDだけを続行する', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => reply({
+      ...answer,
+      kind: 'continue',
+      continue_operation_id: operationId,
+    }));
+    const planner = new OpenAIAgentPlanner(new OpenAIClient({ apiKey: 'test-only', baseUrl: 'https://example.invalid', timeoutMs: 1000, fetchFn }));
+    const result = await planner.plan({
+      instruction: 'キャラを自動入力してからページを作る',
+      context: { execution_history: [{ id, result: { characters: 2 } }] },
+      images: [],
+      read: vi.fn(),
+      approvedOperations: [{ id: operationId, label: 'ページ骨組みを生成' }],
+    });
+    expect(result).toMatchObject({ kind: 'continue', continueOperationId: operationId, operations: [] });
+  });
+  it('承認されていない操作IDの続行を拒否する', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => reply({ ...answer, kind: 'continue', continue_operation_id: operationId }));
+    const planner = new OpenAIAgentPlanner(new OpenAIClient({ apiKey: 'test-only', baseUrl: 'https://example.invalid', timeoutMs: 1000, fetchFn }));
+    await expect(planner.plan({ instruction: '続けて', context: {}, images: [], read: vi.fn(), approvedOperations: [] }))
+      .rejects.toThrow('承認済み操作');
+  });
   it('画像評価の場合に実画像と指示をvision入力し結果を検証する', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => reply({ passed: false, issues: ['髪が黒い'], correction: '髪を赤にする' }));
     const planner = new OpenAIAgentPlanner(new OpenAIClient({ apiKey: 'test-only', baseUrl: 'https://example.invalid', timeoutMs: 1000, fetchFn }));
@@ -193,3 +246,14 @@ describe('画像と関連会話を読む制作エージェント', () => {
     expect(String(fetchFn.mock.calls[0]?.[1]?.body)).toContain('data:image/png;base64,AA==');
   });
 });
+
+function assertStrictObjectSchemas(value: unknown): void {
+  if (Array.isArray(value)) { value.forEach(assertStrictObjectSchemas); return; }
+  if (typeof value !== 'object' || value === null) return;
+  const schema = value as Record<string, unknown>;
+  if (schema.type === 'object' && typeof schema.properties === 'object' && schema.properties !== null) {
+    expect(schema.additionalProperties).toBe(false);
+    expect([...(schema.required as string[] ?? [])].sort()).toEqual(Object.keys(schema.properties).sort());
+  }
+  Object.values(schema).forEach(assertStrictObjectSchemas);
+}

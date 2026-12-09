@@ -242,6 +242,37 @@ describe('新規人物だけの編集可能な初期値', () => {
     expect(registration.dirty).toBe(true);
   });
 
+  it('未編集の保存済み人物はagent更新後のserver snapshotへ同期する', async () => {
+    selection.entityId = entity.id;
+    await render();
+    expect(field('名前').props.value).toBe('Saved hero');
+
+    entity = { ...entity, name: 'Agent hero', updated_at: 'agent-revision' };
+    pages = [{ entities: [entity] }];
+    await rerender();
+
+    expect(field('名前').props.value).toBe('Agent hero');
+    expect(registration.dirty).toBe(false);
+  });
+
+  it('人物のlocal編集はagent更新後も保持し旧baseline revisionで保存する', async () => {
+    selection.entityId = entity.id;
+    await render();
+    await act(async () => field('名前').props.onChangeText('Local hero'));
+
+    entity = { ...entity, name: 'Agent hero', updated_at: 'agent-revision' };
+    pages = [{ entities: [entity] }];
+    await rerender();
+
+    expect(field('名前').props.value).toBe('Local hero');
+    expect(registration.dirty).toBe(true);
+    await act(async () => registration.save());
+    expect(updateEntity).toHaveBeenCalledWith('entity', expect.objectContaining({
+      expected_updated_at: 'revision',
+      name: 'Local hero',
+    }), null);
+  });
+
   it.each(['nonhuman', 'object'])('新規%sへ種類を変更しても人物presetを送らず戻った編集値を保つ', async (type) => {
     await render();
     await act(async () => choice('性別表現').props.onChange(''));

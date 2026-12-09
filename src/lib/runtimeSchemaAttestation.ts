@@ -7,6 +7,15 @@ import { WORK_DELETION_SCHEMA } from './workDeletionSchemaDescriptor.js';
 import { STRIPE_RECOVERY_SCHEMA } from './stripeRecoverySchemaDescriptor.js';
 import { GENERATION_BATCH_SCHEMA } from './generationBatchSchemaDescriptor.js';
 import { WORK_BOOTSTRAP_SCHEMA } from './workBootstrapSchemaDescriptor.js';
+import {
+  fingerprintOrihimeBudgetSchema,
+  ORIHIME_BUDGET_MIGRATION,
+  ORIHIME_BUDGET_RELATIONS,
+  ORIHIME_BUDGET_SCHEMA_FINGERPRINT,
+  PRE_ORIHIME_ARTIFACT_SIZE_CONSTRAINT,
+  ownsOrihimeArtifactConstraint,
+  ownsOrihimeBudgetRelation,
+} from './orihimeBudgetSchemaDescriptor.js';
 
 export const CANONICAL_RUNTIME_MIGRATIONS = [
   '001_initial_schema.sql',
@@ -84,6 +93,10 @@ export const WORK_CHAT_AGENT_RUNTIME_MIGRATIONS = [
   '059_add_work_chat_agent.sql',
   '060_add_agent_image_artifacts.sql',
   '061_add_agent_worker_notifications.sql',
+] as const;
+export const ORIHIME_BUDGET_RUNTIME_MIGRATIONS = [
+  ...WORK_CHAT_AGENT_RUNTIME_MIGRATIONS,
+  ORIHIME_BUDGET_MIGRATION,
 ] as const;
 
 export interface RuntimeSchemaCatalog {
@@ -598,17 +611,21 @@ export interface AttestedCanonicalRuntime {
 export type AttestedRuntime = Readonly<{
   descriptor: 'canonical_fresh_v1';
   repositoryProfile: 'canonical';
-  capabilities: Readonly<{ entityStateMonotonicRevision: boolean; stripeCreditRecovery?: boolean; workDeletion?: boolean; googleIdentityRecovery?: boolean; productionNotes?: boolean; generationBatches?: boolean; workBootstrap?: boolean; workChatAgent?: boolean }>;
+  capabilities: Readonly<{ entityStateMonotonicRevision: boolean; stripeCreditRecovery?: boolean; workDeletion?: boolean; googleIdentityRecovery?: boolean; productionNotes?: boolean; generationBatches?: boolean; workBootstrap?: boolean; workChatAgent?: boolean; orihimeBudget?: boolean }>;
 } | {
   descriptor: 'production44_expanded_pg18_v1';
   repositoryProfile: 'production44_expanded_pg18_v1';
-  capabilities: Readonly<{ entityStateMonotonicRevision: true; stripeCreditRecovery?: boolean; workDeletion?: boolean; googleIdentityRecovery?: boolean; productionNotes?: boolean; generationBatches?: boolean; workBootstrap?: boolean; workChatAgent?: boolean }>;
+  capabilities: Readonly<{ entityStateMonotonicRevision: true; stripeCreditRecovery?: boolean; workDeletion?: boolean; googleIdentityRecovery?: boolean; productionNotes?: boolean; generationBatches?: boolean; workBootstrap?: boolean; workChatAgent?: boolean; orihimeBudget?: boolean }>;
 }>;
 
 const verifiedRuntimeProofs = new WeakSet<object>();
 
 /** The frozen proof is issued from catalog evidence, never an environment selection. */
 function runtimeProof(catalog: RuntimeSchemaCatalog): AttestedRuntime | null {
+  const orihimeBudget = projectOrihimeBudget(catalog);
+  if (orihimeBudget === null) return null;
+  catalog = orihimeBudget.catalog;
+  const orihimeBudgetCapability = orihimeBudget.enabled ? { orihimeBudget: true } : {};
   const workChatAgent = projectWorkChatAgent(catalog);
   if (workChatAgent === null) return null;
   catalog = workChatAgent.catalog;
@@ -635,8 +652,8 @@ function runtimeProof(catalog: RuntimeSchemaCatalog): AttestedRuntime | null {
   const canonical = describeRuntimeSchema(catalog).kind === 'canonical_fresh_v1';
   if (!canonical && describeProduction44ExpansionCheckpoint(catalog) !== PRODUCTION44_EXPANSION_MIGRATIONS.length) return null;
   const proof: AttestedRuntime = canonical
-    ? Object.freeze({ descriptor: 'canonical_fresh_v1', repositoryProfile: 'canonical', capabilities: Object.freeze({ entityStateMonotonicRevision: catalog.migrationFilenames.includes('048_advance_entity_state_revision_for_legacy_writers.sql'), stripeCreditRecovery: catalog.migrationFilenames.includes('049_add_stripe_credit_recovery.sql'), workDeletion: catalog.migrationFilenames.includes('050_add_work_deletion.sql'), ...recoveryCapability, ...notesCapability, ...batchCapability, ...workBootstrapCapability, ...workChatAgentCapability }) })
-    : Object.freeze({ descriptor: 'production44_expanded_pg18_v1', repositoryProfile: 'production44_expanded_pg18_v1', capabilities: Object.freeze({ entityStateMonotonicRevision: true, stripeCreditRecovery: true, workDeletion: true, ...recoveryCapability, ...notesCapability, ...batchCapability, ...workBootstrapCapability, ...workChatAgentCapability }) });
+    ? Object.freeze({ descriptor: 'canonical_fresh_v1', repositoryProfile: 'canonical', capabilities: Object.freeze({ entityStateMonotonicRevision: catalog.migrationFilenames.includes('048_advance_entity_state_revision_for_legacy_writers.sql'), stripeCreditRecovery: catalog.migrationFilenames.includes('049_add_stripe_credit_recovery.sql'), workDeletion: catalog.migrationFilenames.includes('050_add_work_deletion.sql'), ...recoveryCapability, ...notesCapability, ...batchCapability, ...workBootstrapCapability, ...workChatAgentCapability, ...orihimeBudgetCapability }) })
+    : Object.freeze({ descriptor: 'production44_expanded_pg18_v1', repositoryProfile: 'production44_expanded_pg18_v1', capabilities: Object.freeze({ entityStateMonotonicRevision: true, stripeCreditRecovery: true, workDeletion: true, ...recoveryCapability, ...notesCapability, ...batchCapability, ...workBootstrapCapability, ...workChatAgentCapability, ...orihimeBudgetCapability }) });
   verifiedRuntimeProofs.add(proof);
   return proof;
 }
@@ -873,6 +890,43 @@ function projectGoogleIdentityRecovery(catalog: RuntimeSchemaCatalog): { catalog
 function sameCatalogRows(actual: readonly object[], expected: readonly object[]): boolean {
   const signatures = (rows: readonly object[]): string[] => rows.map(row => JSON.stringify(Object.entries(row).sort(([a], [b]) => a.localeCompare(b)))).sort();
   return sameStrings(signatures(actual), signatures(expected));
+}
+
+/**
+ * 062 is an optional additive layer. A binary containing this projection can
+ * attest both the pre-062 and exact post-062 catalog, which is required before
+ * a rolling deployment may apply the migration and enable Orihime billing.
+ */
+function projectOrihimeBudget(catalog: RuntimeSchemaCatalog): {
+  catalog: RuntimeSchemaCatalog;
+  enabled: boolean;
+} | null {
+  const owns = (row: { relation: string }): boolean => ownsOrihimeBudgetRelation(row.relation);
+  const occurrence = catalog.migrationFilenames.filter((file) => file === ORIHIME_BUDGET_MIGRATION).length;
+  const hasArtifacts = catalog.relations.some((row) => ownsOrihimeBudgetRelation(row.name))
+    || catalog.columns.some(owns) || catalog.constraints.some(owns)
+    || catalog.indexes.some(owns) || catalog.triggers.some(owns);
+  if (occurrence === 0) return hasArtifacts ? null : { catalog, enabled: false };
+  if (occurrence !== 1
+    || !catalog.migrationFilenames.includes('061_add_agent_worker_notifications.sql')
+    || !ORIHIME_BUDGET_RELATIONS.every((relation) =>
+      catalog.relations.some((row) => row.name === relation && row.kind === 'r'))
+    || fingerprintOrihimeBudgetSchema(catalog) !== ORIHIME_BUDGET_SCHEMA_FINGERPRINT) return null;
+  const baseline: RuntimeSchemaCatalog = {
+    ...catalog,
+    migrationFilenames: catalog.migrationFilenames.filter((file) => file !== ORIHIME_BUDGET_MIGRATION),
+    relations: catalog.relations.filter((row) => !ownsOrihimeBudgetRelation(row.name)),
+    columns: catalog.columns.filter((row) => !owns(row)),
+    constraints: [
+      ...catalog.constraints.filter((row) => !owns(row) && !ownsOrihimeArtifactConstraint(row)),
+      PRE_ORIHIME_ARTIFACT_SIZE_CONSTRAINT,
+    ],
+    indexes: catalog.indexes.filter((row) => !owns(row)),
+    triggers: catalog.triggers.filter((row) => !owns(row)),
+  };
+  const version = runtimeSchemaPostgresVersions.get(catalog);
+  if (version !== undefined) runtimeSchemaPostgresVersions.set(baseline, version);
+  return { catalog: baseline, enabled: true };
 }
 
 /**

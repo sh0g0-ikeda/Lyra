@@ -8,6 +8,7 @@ import type { DatabaseClient } from '../../lib/db.js';
 import type { AgentResourceSnapshot } from '../../repositories/AgentWorkRepository.js';
 import type {
   AgentArtifactMimeType,
+  AgentArtifactIngestTrust,
   AgentArtifactPurpose,
   AgentArtifactRecord,
   AgentArtifactReview,
@@ -17,10 +18,12 @@ import type {
 } from '../../repositories/AgentArtifactRepository.js';
 import type { TransactionalEntityReferenceServicePort } from '../entity/EntityReferenceService.js';
 
-const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+export const AGENT_USER_UPLOAD_MAX_BYTES = 5 * 1024 * 1024;
+export const AGENT_TRUSTED_SAVED_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
 
 export interface AgentImageStoragePort {
-  store(input: { artifactId: string; userId: string; workId: string; data: Buffer; mimeType: AgentArtifactMimeType }): Promise<{ s3Key: string; thumbnailS3Key: string | null }>;
+  store(input: { artifactId: string; userId: string; workId: string; data: Buffer;
+    mimeType: AgentArtifactMimeType; ingestTrust?: AgentArtifactIngestTrust }): Promise<{ s3Key: string; thumbnailS3Key: string | null }>;
   signedUrl(key: string): Promise<string>;
 }
 
@@ -53,6 +56,12 @@ export interface AgentPageAdoptionOptions {
   journal?: (client: DatabaseClient, input: AgentPageAdoptionJournalInput) => Promise<void>;
 }
 
+export interface PreparedUploadedReferenceAdoption {
+  artifact:AgentArtifactRecord;
+  references:import('../entity/EntityReferenceService.js').PreparedEntityReferences;
+  expectedTargetRevision:string;
+}
+
 export class AgentArtifactService {
   public constructor(private readonly repository: PostgresAgentArtifactRepository, private readonly storage: AgentImageStoragePort) {}
 
@@ -62,20 +71,44 @@ export class AgentArtifactService {
     mimeType: AgentArtifactMimeType;
     purpose: Exclude<AgentArtifactPurpose, 'result'>;
   }): Promise<AgentArtifactView> {
-    if (input.data.length === 0 || input.data.length > MAX_UPLOAD_BYTES) throw new ValidationError('Agent image size is invalid');
+    if (input.data.length === 0 || input.data.length > AGENT_USER_UPLOAD_MAX_BYTES) throw new ValidationError('Agent image size is invalid');
     if (!imageDataMatchesEntityReferenceUploadMimeType(input.data,input.mimeType)) {
       throw new ValidationError('Agent image content does not match its declared type');
     }
+    return this.saveImage(scope, input, 'user_upload');
+  }
+
+  /** Server-only bridge for an already-authorized saved/generated raster.
+   * Routes must keep using upload(), whose public request remains capped at 5MB. */
+  public async saveTrustedImage(scope: AgentArtifactScope, input: {
+    clientRequestId: string;
+    data: Buffer;
+    mimeType: AgentArtifactMimeType;
+    purpose: AgentArtifactPurpose;
+  }): Promise<AgentArtifactView> {
+    if (input.data.length === 0 || input.data.length > AGENT_TRUSTED_SAVED_IMAGE_MAX_BYTES) {
+      throw new ValidationError('Trusted saved image size is invalid');
+    }
+    if (!imageDataMatchesEntityReferenceUploadMimeType(input.data,input.mimeType)) {
+      throw new ValidationError('Agent image content does not match its declared type');
+    }
+    return this.saveImage(scope, input, 'trusted_saved');
+  }
+
+  private async saveImage(scope: AgentArtifactScope, input: {
+    clientRequestId: string; data: Buffer; mimeType: AgentArtifactMimeType; purpose: AgentArtifactPurpose;
+  }, ingestTrust: AgentArtifactIngestTrust): Promise<AgentArtifactView> {
     const contentSha256 = createHash('sha256').update(input.data).digest('hex');
     const reserved = await this.repository.reserveUpload({
       ...scope,id:randomUUID(),clientRequestId:input.clientRequestId,purpose:input.purpose,
-      mimeType:input.mimeType,sizeBytes:input.data.length,contentSha256,
+      mimeType:input.mimeType,sizeBytes:input.data.length,contentSha256,ingestTrust,
     });
     if (!reserved.shouldStore) return this.withUrls(reserved.artifact);
     let finalized:AgentArtifactRecord;
     try{
       const stored = await this.storage.store({
         artifactId:reserved.artifact.id,userId:scope.actorUserId,workId:scope.workId,data:input.data,mimeType:input.mimeType,
+        ingestTrust,
       });
       finalized=await this.repository.finalizeUpload(scope,reserved.artifact.id,stored);
     }catch(error){
@@ -149,6 +182,49 @@ export class AgentArtifactService {
       return { artifact:adopted,target };
     });
     return { artifact:await this.withUrls(committed.artifact),target:committed.target };
+  }
+
+  public async prepareUploadedReference(
+    scope:AgentArtifactScope,
+    input:{artifactId:string;entityId:string;expectedArtifactRevision:number;expectedTargetRevision:string;
+      keepRefIds:string[];primary:{source:'attachment'}|{source:'existing';refId:string};promptSupplement?:string|null},
+    references:TransactionalEntityReferenceServicePort,
+  ):Promise<PreparedUploadedReferenceAdoption>{
+    const artifact=await this.repository.findScoped(scope,input.artifactId);
+    const artifactSizeLimit=artifact.provenance.ingest_trust==='trusted_saved'
+      ? AGENT_TRUSTED_SAVED_IMAGE_MAX_BYTES : AGENT_USER_UPLOAD_MAX_BYTES;
+    if(artifact.kind!=='reference'||artifact.status!=='available'||artifact.targetType!==null||artifact.targetId!==null
+      ||artifact.revision!==input.expectedArtifactRevision||artifact.uploadState!=='ready'||artifact.s3Key===null
+      ||artifact.sizeBytes<=0||artifact.sizeBytes>artifactSizeLimit){
+      throw new ConflictError('Uploaded reference is stale or unavailable');
+    }
+    if(references.prepareAgentArtifactSelection===undefined)throw new ConflictError('Uploaded reference selection is unavailable');
+    const prepared=await references.prepareAgentArtifactSelection(scope.actorUserId,input.entityId,{
+      keepRefIds:input.keepRefIds,primary:input.primary,expectedTargetRevision:input.expectedTargetRevision,
+      ...(input.promptSupplement===undefined?{}:{promptSupplement:input.promptSupplement}),
+    },{artifactId:artifact.id,workId:artifact.workId,s3Key:artifact.s3Key,
+      provenance:readImageProvenance(artifact.provenance),referenceSource:'upload'},scope.organizationId,'mobile');
+    return{artifact,references:prepared,expectedTargetRevision:input.expectedTargetRevision};
+  }
+
+  public async commitUploadedReference(
+    scope:AgentArtifactScope,
+    input:{prepared:PreparedUploadedReferenceAdoption;entityId:string;expectedArtifactRevision:number;idempotencyKey:string},
+    references:TransactionalEntityReferenceServicePort,
+    client:DatabaseClient,
+  ):Promise<{artifact:AgentArtifactRecord;target:EntityReferenceSet}>{
+    const current=await this.repository.findScoped(scope,input.prepared.artifact.id,client,true);
+    if(current.kind==='reference'&&current.status==='available'&&current.targetType==='entity'
+      &&current.targetId===input.entityId&&current.targetRevision===input.prepared.expectedTargetRevision
+      &&current.revision===input.expectedArtifactRevision+1){
+      return{artifact:current,target:await references.getReferenceSet(scope.actorUserId,input.entityId,scope.organizationId)};
+    }
+    const target=await references.commitPreparedReferences(input.prepared.references,input.prepared.expectedTargetRevision,client);
+    const artifact=await this.repository.markUploadedReferenceAdopted(scope,{
+      artifactId:input.prepared.artifact.id,entityId:input.entityId,expectedRevision:input.expectedArtifactRevision,
+      expectedTargetRevision:input.prepared.expectedTargetRevision,idempotencyKey:input.idempotencyKey,
+    },client);
+    return{artifact,target};
   }
 
   public async adoptPage(

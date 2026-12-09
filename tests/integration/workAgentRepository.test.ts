@@ -6,6 +6,7 @@ import { runPendingMigrations } from '../../src/lib/migrations.js';
 import { canonicalHash } from '../../src/domain/agent/AgentPolicy.js';
 import { PostgresAgentRepository } from '../../src/repositories/AgentRepository.js';
 import { toAgentProposalDigestPayload, type AgentProposalItemRecord } from '../../src/services/agent/AgentRepository.js';
+import { AgentChoiceService } from '../../src/services/agent/AgentChoiceService.js';
 import { withPostgresTestMigrationLock } from './postgresTestMigrationLock.js';
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -145,6 +146,146 @@ suite('work chat agent durable repository', () => {
     expect(completed?.status).toBe('completed');
     const claim3 = await repository.claimNextRun({ workerId: 'worker-3', leaseDurationMs: 30_000 });
     expect(claim3?.run.id).toBe(next.run.id);
+  });
+
+  it('Orihime v2実行中は新規指示を拒否し、同じidempotency再送だけを許可する', async () => {
+    const fixture = await seedPersonal();
+    const chat = await repository.resolveChat({ actorUserId: fixture.userId, organizationId: null,
+      scope: { type: 'episode', id: fixture.episodeId } });
+    const request = { actorUserId: fixture.userId, organizationId: null, chatId: chat.id,
+      clientRequestId: randomUUID(), text: '漫画を作って', attachmentIds: [], context: { origin: 'orihime_v2' }, rejectWhileBusy: true };
+    const first = await repository.enqueueUserMessage(request);
+    await expect(repository.enqueueUserMessage(request)).resolves.toMatchObject({ replayed: true, run: { id: first.run.id } });
+    await expect(repository.enqueueUserMessage({ ...request, clientRequestId: randomUUID(), text: '別の指示', rejectWhileBusy: false }))
+      .rejects.toMatchObject({ code: 'CONFLICT' });
+
+    const claimed = await repository.claimNextRun({ workerId: 'orihime-busy-test', leaseDurationMs: 30_000 });
+    await repository.transitionRun({ runId: claimed!.run.id, leaseToken: claimed!.leaseToken,
+      expectedStateVersion: claimed!.run.stateVersion, status: 'completed', waitReason: null });
+    const legacy = await repository.enqueueUserMessage({ ...request, clientRequestId: randomUUID(), text: '旧chatの指示',
+      context: {}, rejectWhileBusy: false });
+    await expect(repository.enqueueUserMessage({ ...request, clientRequestId: randomUUID(), text: 'v2の新指示', rejectWhileBusy: true }))
+      .rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(legacy.replayed).toBe(false);
+  });
+
+  it('手動チャージ後は指定された残高待ちrunだけを再開する', async () => {
+    const fixture = await seedPersonal();
+    const chat = await repository.resolveChat({ actorUserId: fixture.userId, organizationId: null,
+      scope: { type: 'episode', id: fixture.episodeId } });
+    const first = await repository.enqueueUserMessage({ actorUserId: fixture.userId, organizationId: null,
+      chatId: chat.id, clientRequestId: randomUUID(), text: '続けて', attachmentIds: [], context: { origin: 'orihime_v2' } });
+    await pool.query(`UPDATE agent_runs SET status='waiting_user',wait_reason='additional_credit',
+      partial_info='{"orihime_budget_wait":true,"completed_steps":1}'::jsonb WHERE id=$1`, [first.run.id]);
+    const other = await seedPersonal();
+    const otherChat = await repository.resolveChat({ actorUserId: other.userId, organizationId: null,
+      scope: { type: 'episode', id: other.episodeId } });
+    const ordinary = await repository.enqueueUserMessage({ actorUserId: other.userId, organizationId: null,
+      chatId: otherChat.id, clientRequestId: randomUUID(), text: '画像を生成', attachmentIds: [] });
+    await pool.query(`UPDATE agent_runs SET status='waiting_user',wait_reason='additional_credit',
+      partial_info='{}'::jsonb WHERE id=$1`, [ordinary.run.id]);
+
+    await expect(repository.listOrihimeBudgetWaits({ actorUserId: fixture.userId, organizationId: null, limit: 10 }))
+      .resolves.toEqual([first.run.id]);
+    await expect(repository.resumeOrihimeBudgetWaits({ actorUserId: fixture.userId, organizationId: null,
+      runIds: [first.run.id] })).resolves.toEqual([first.run.id]);
+    expect((await repository.findRun({ actorUserId: fixture.userId, organizationId: null, runId: first.run.id }))?.partialInfo)
+      .toEqual({ completed_steps: 1 });
+    expect((await repository.findRun({ actorUserId: other.userId, organizationId: null, runId: ordinary.run.id }))?.status)
+      .toBe('waiting_user');
+  });
+
+  it('上限不足は手動追加chargeだけで再開し旧chatや別理由は再開しない', async () => {
+    for (const scenario of [
+      { origin: 'orihime_v2', reason: 'budget_limit', resumes: true },
+      { origin: 'legacy', reason: 'budget_limit', resumes: false },
+      { origin: 'orihime_v2', reason: 'pricing_unavailable', resumes: false },
+    ]) {
+      const fixture = await seedPersonal();
+      const scope = { actorUserId: fixture.userId, organizationId: null };
+      const chat = await repository.resolveChat({ ...scope, scope: { type: 'episode', id: fixture.episodeId } });
+      const receipt = await repository.enqueueUserMessage({ ...scope, chatId: chat.id,
+        clientRequestId: randomUUID(), text: '続けて', attachmentIds: [], context: { origin: scenario.origin } });
+      await pool.query(`UPDATE agent_runs SET status='waiting_user',wait_reason='additional_credit',
+        partial_info=$2::jsonb WHERE id=$1`, [receipt.run.id, JSON.stringify({ orihime_budget_wait: false,
+        orihime_budget_limit: true, orihime_budget_error: scenario.reason, completed_steps: 1 })]);
+      await expect(repository.listOrihimeBudgetWaits({ ...scope, limit: 10 })).resolves.toEqual([]);
+      await expect(repository.resumeOrihimeBudgetWaits({ ...scope, runIds: [receipt.run.id] })).resolves.toEqual([]);
+      const expected = scenario.resumes ? [receipt.run.id] : [];
+      await expect(repository.listOrihimeBudgetWaits({ ...scope, limit: 10, includeBudgetLimit: true })).resolves.toEqual(expected);
+      await expect(repository.resumeOrihimeBudgetWaits({ ...scope, runIds: [receipt.run.id], includeBudgetLimit: true })).resolves.toEqual(expected);
+      if (scenario.resumes) expect((await repository.findRun({ ...scope, runId: receipt.run.id }))?.partialInfo).toEqual({ completed_steps: 1 });
+    }
+  });
+
+  it('料金復旧はv2の認可済み料金待ちだけをboundedかつ同version一度だけ再開する',async()=>{
+    const fixtures: Array<{runId:string;userId:string;workId:string;expected:boolean}>=[];
+    for(const kind of ['valid','legacy','held','incomplete','cancel','deleted','reserved','held_reservation'] as const){
+      const f=await seedPersonal();const scope={actorUserId:f.userId,organizationId:null};
+      const chat=await repository.resolveChat({...scope,scope:{type:'work',id:f.workId}});
+      const receipt=await repository.enqueueUserMessage({...scope,chatId:chat.id,clientRequestId:randomUUID(),text:'価格復旧',attachmentIds:[],
+        context:{origin:kind==='legacy'?'legacy':'orihime_v2'}});
+      await database.query(`UPDATE agent_runs SET status='waiting_user',wait_reason='additional_credit',partial_info=$2::jsonb WHERE id=$1`,
+        [receipt.run.id,JSON.stringify({orihime_pricing_wait:true,orihime_budget_error:'pricing_unavailable',
+          orihime_budget_held:kind==='held',orihime_output_incomplete:kind==='incomplete',completed_steps:1})]);
+      if(kind==='cancel')await database.query('UPDATE agent_runs SET cancel_requested_at=NOW(),cancel_requested_by=$2,cancel_idempotency_key=$3 WHERE id=$1',[receipt.run.id,f.userId,randomUUID()]);
+      if(kind==='deleted')await database.query('UPDATE works SET deletion_started_at=NOW() WHERE id=$1',[f.workId]);
+      if(kind==='reserved' || kind==='held_reservation'){
+        const account=(await database.query('INSERT INTO orihime_budget_accounts(user_id) VALUES($1) RETURNING id',[f.userId])).rows[0];
+        await database.query(`INSERT INTO orihime_budget_reservations(account_id,run_id,call_id,attempt,maximum_cost_micro_jpy,model,rate_metadata,status,hold_reason)
+          VALUES($1,$2,'unknown-provider',1,100,'gpt-6.1-terra','{}'::jsonb,$3,$4)`,
+          [account.id,receipt.run.id,kind==='reserved'?'reserved':'held',kind==='reserved'?null:'transport']);
+      }
+      fixtures.push({runId:receipt.run.id,userId:f.userId,workId:f.workId,expected:kind==='valid'});
+    }
+    const org=await seedOrganization();const scope={actorUserId:org.editorId,organizationId:org.organizationId};
+    const chat=await repository.resolveChat({...scope,scope:{type:'work',id:org.workId}});
+    const revoked=await repository.enqueueUserMessage({...scope,chatId:chat.id,clientRequestId:randomUUID(),text:'料金',attachmentIds:[],context:{origin:'orihime_v2'}});
+    await database.query(`UPDATE agent_runs SET status='waiting_user',wait_reason='additional_credit',
+      partial_info='{"orihime_pricing_wait":true,"orihime_budget_error":"pricing_unavailable"}'::jsonb WHERE id=$1`,[revoked.run.id]);
+    await database.query("UPDATE organization_members SET status='removed' WHERE organization_id=$1 AND user_id=$2",[org.organizationId,org.editorId]);
+    const locked=await pool.connect();
+    try{
+      await locked.query('BEGIN');await locked.query('SELECT id FROM agent_runs WHERE id=$1 FOR UPDATE',[fixtures.find(f=>f.expected)!.runId]);
+      await expect(repository.resumeOrihimePricingWaits({limit:100,pricingVersion:'fresh'})).resolves.toBe(0);
+    } finally {await locked.query('ROLLBACK');locked.release();}
+    const totals=await Promise.all([repository.resumeOrihimePricingWaits({limit:1,pricingVersion:'fresh'}),repository.resumeOrihimePricingWaits({limit:1,pricingVersion:'fresh'})]);
+    expect(totals.reduce((a,b)=>a+b,0)).toBe(1);
+    for(const f of fixtures){
+      const row=(await database.query('SELECT status,partial_info FROM agent_runs WHERE id=$1',[f.runId])).rows[0];
+      expect(row.status).toBe(f.expected?'queued':'waiting_user');
+      if(f.expected)expect(row.partial_info).toMatchObject({completed_steps:1,orihime_pricing_recovery_version:'fresh'});
+    }
+    expect((await database.query('SELECT status FROM agent_runs WHERE id=$1',[revoked.run.id])).rows[0].status).toBe('waiting_user');
+    const valid=fixtures.find(f=>f.expected)!;
+    await database.query(`UPDATE agent_runs SET status='waiting_user',wait_reason='additional_credit',
+      partial_info=partial_info||'{"orihime_pricing_wait":true,"orihime_budget_error":"pricing_unavailable"}'::jsonb WHERE id=$1`,[valid.runId]);
+    await expect(repository.resumeOrihimePricingWaits({limit:100,pricingVersion:'fresh'})).resolves.toBe(0);
+    await expect(repository.resumeOrihimePricingWaits({limit:100,pricingVersion:'new-snapshot'})).resolves.toBe(1);
+    await repository.settleUnauthorizedWaitingRuns(100);
+    expect((await database.query('SELECT status FROM agent_runs WHERE id=$1',[revoked.run.id])).rows[0].status).toBe('failed');
+  });
+
+  it('選択ボタンは同じrunを再開し、別選択や別actorの再利用を拒否する', async () => {
+    const fixture = await seedPersonal();
+    const chat = await repository.resolveChat({ actorUserId: fixture.userId, organizationId: null,
+      scope: { type: 'episode', id: fixture.episodeId } });
+    const receipt = await repository.enqueueUserMessage({ actorUserId: fixture.userId, organizationId: null, chatId: chat.id,
+      clientRequestId: randomUUID(), text: '方向を決めたい', attachmentIds: [], context: { origin: 'orihime_v2' }, rejectWhileBusy: true });
+    const claim = await repository.claimNextRun({ workerId: 'choice-test', leaseDurationMs: 30_000 });
+    const choices = new AgentChoiceService(repository);
+    const created = await choices.create({ claim: claim!, prompt: '方向を選んでください', choices: [
+      { label: '王道', value: 'classic' }, { label: '意外性', value: 'twist' },
+    ] });
+    const key = randomUUID();
+    const decision = { choiceId: created.card.id, optionId: created.card.options[0]!.id,
+      expectedVersion: created.card.version, digest: created.card.digest, idempotencyKey: key };
+    const first = await choices.decide({ actorUserId: fixture.userId, organizationId: null }, decision);
+    expect(first.run).toMatchObject({ id: receipt.run.id, status: 'queued', partialInfo: { choice_decision: { value: 'classic' } } });
+    await expect(choices.decide({ actorUserId: fixture.userId, organizationId: null }, decision)).resolves.toMatchObject({ replayed: true });
+    await expect(choices.decide({ actorUserId: fixture.userId, organizationId: null }, {
+      ...decision, optionId: created.card.options[1]!.id,
+    })).rejects.toMatchObject({ code: 'CONFLICT' });
   });
 
   it('期限切れrunを再claimし古いleaseのcommitをfenceする', async () => {

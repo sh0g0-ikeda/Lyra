@@ -1,3 +1,4 @@
+import { canonicalHash } from '../domain/agent/AgentPolicy.js';
 import { readableStateReferenceSql } from './FencedStateReferenceReadGuard.js';
 ﻿import { readImageProvenance, toImageProvenanceRecord } from '../domain/generation/ImageAccessPolicy.js';
 import type { QueryResultRow } from 'pg';
@@ -19,7 +20,7 @@ import type {
   UpdatePageSettingsInput,
 } from '../domain/types/page.js';
 import type { PageGenerationMode } from '../domain/types/pageGeneration.js';
-import { ConfigurationError } from '../domain/errors/index.js';
+import { ConfigurationError, ConflictError, NotFoundError } from '../domain/errors/index.js';
 import type { PageListCursor } from '../domain/pagination.js';
 import { readStyleReferenceMetadata } from '../domain/types/styleReference.js';
 import type { DatabaseClient, TransactionRunner } from '../lib/db.js';
@@ -39,6 +40,10 @@ const STORY_PAGE_PURPOSE_KEY = 'story_page_purpose';
 const STORY_CONTINUITY_NOTE_KEY = 'story_continuity_note';
 
 export interface PageRepository {
+  bindToTransaction?(client: DatabaseClient): PageRepository;
+  withAutofillTransaction?<T>(work: (client: DatabaseClient) => Promise<T>): Promise<T>;
+  readAutofillFingerprint?(context: PageAutofillContext): Promise<string>;
+  lockAutofillInputs?(pageId: string, userId: string, organizationId: string | null): Promise<void>;
   findPagesByEpisodeIdAndUserId(episodeId: string, userId: string, organizationId?: string | null): Promise<PageSummary[]>;
   findPageByIdAndUserId(pageId: string, userId: string, organizationId?: string | null): Promise<PageSummary | null>;
   findGenerationContextByIdAndUserId(pageId: string, userId: string, organizationId?: string | null): Promise<PageGenerationContext | null>;
@@ -213,6 +218,56 @@ export class PostgresPageRepository
       ? 'legacyPhysical'
       : 'canonical';
     this.legacySchemaProfile = mode === 'legacy_2debe_v1';
+  }
+
+  public bindToTransaction(client: DatabaseClient): PageRepository {
+    return new PostgresPageRepository(client, this.mode, { transaction: async (work) => work(client) });
+  }
+
+  public withAutofillTransaction<T>(work: (client: DatabaseClient) => Promise<T>): Promise<T> {
+    const runner = this.transactionRunner ?? (typeof this.client.transaction === 'function' ? this.client as DatabaseClient & TransactionRunner : undefined);
+    if (runner === undefined) throw new ConfigurationError('Autofill transaction support is unavailable');
+    return runner.transaction(work);
+  }
+
+  public async readAutofillFingerprint(context: PageAutofillContext): Promise<string> {
+    const frames = await this.client.query('SELECT to_jsonb(panel_frames) AS frame FROM panel_frames WHERE page_id=$1 ORDER BY id', [context.pageId]);
+    const page = await this.client.query('SELECT to_jsonb(pages) AS page FROM pages WHERE id=$1', [context.pageId]);
+    const panels = await this.client.query('SELECT to_jsonb(panels) AS panel FROM panels WHERE page_id=$1 ORDER BY id', [context.pageId]);
+    return canonicalHash(JSON.parse(JSON.stringify({ context, frames: frames.rows, page: page.rows, panels: panels.rows })));
+  }
+
+  /** Lock parents against child insertions and all source rows against edits.
+   * NOWAIT yields to existing editor lock orders instead of deadlocking them. */
+  public async lockAutofillInputs(pageId: string, userId: string, organizationId: string | null): Promise<void> {
+    try {
+      if (organizationId !== null) {
+        const membership = await this.client.query(`SELECT organization_members.id FROM organizations
+          JOIN organization_members ON organization_members.organization_id=organizations.id
+          WHERE organizations.id=$1 AND organizations.status IN ('active','trialing')
+            AND organization_members.user_id=$2 AND organization_members.status='active'
+            AND organization_members.role IN ('owner','admin','editor')
+          FOR SHARE OF organizations, organization_members NOWAIT`, [organizationId, userId]);
+        if (membership.rows.length !== 1) throw new NotFoundError('Page not found');
+      }
+      const found = await this.client.query<{ work_id: string; episode_id: string }>(`SELECT works.id AS work_id, episodes.id AS episode_id
+        FROM pages JOIN episodes ON episodes.id=pages.episode_id JOIN chapters ON chapters.id=episodes.chapter_id JOIN works ON works.id=chapters.work_id
+        WHERE pages.id=$1 AND (($3::uuid IS NULL AND works.organization_id IS NULL AND works.user_id=$2)
+          OR ($3::uuid IS NOT NULL AND works.organization_id=$3))
+        FOR UPDATE OF works, chapters, episodes, pages NOWAIT`, [pageId, userId, organizationId]);
+      const row = found.rows[0];
+      if (row === undefined) throw new NotFoundError('Page not found');
+      await this.client.query('SELECT id FROM entities WHERE work_id=$1 ORDER BY id FOR UPDATE NOWAIT', [row.work_id]);
+      await this.client.query('SELECT id FROM scenes WHERE episode_id=$1 ORDER BY id FOR UPDATE NOWAIT', [row.episode_id]);
+      await this.client.query('SELECT entity_states.id FROM entity_states JOIN entities ON entities.id=entity_states.entity_id WHERE entities.work_id=$1 ORDER BY entity_states.id FOR UPDATE OF entity_states NOWAIT', [row.work_id]);
+      await this.client.query('SELECT id FROM panels WHERE page_id=$1 ORDER BY id FOR UPDATE NOWAIT', [pageId]);
+      await this.client.query('SELECT id FROM panel_frames WHERE page_id=$1 ORDER BY id FOR UPDATE NOWAIT', [pageId]);
+      // The sibling count is part of compiler input, so deletions must also wait.
+      await this.client.query('SELECT id FROM pages WHERE episode_id=$1 ORDER BY id FOR UPDATE NOWAIT', [row.episode_id]);
+    } catch (error: unknown) {
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === '55P03') throw new ConflictError('Autofill inputs are being edited');
+      throw error;
+    }
   }
 
   private async runExplicitPageWrite<T>(

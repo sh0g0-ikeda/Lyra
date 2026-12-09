@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseClient, TransactionRunner } from '../../lib/db.js';
 import { ConflictError, NotFoundError, ValidationError } from '../../domain/errors/index.js';
-import { parseAgentCommand, type AgentCommand } from '../../domain/agent/AgentCommand.js';
+import { agentPresentationOperation, parseAgentCommand, type AgentCommand } from '../../domain/agent/AgentCommand.js';
 import {
   AGENT_PROPOSAL_TTL_MS, canonicalHash, canonicalJson, validateCommandDependencies,
 } from '../../domain/agent/AgentPolicy.js';
@@ -16,6 +16,7 @@ import type {
 } from './AgentRepository.js';
 import { toAgentProposalDigestPayload } from './AgentRepository.js';
 import { AgentMutationService } from './AgentMutationService.js';
+import { agentCommandApproval } from './AgentCreativeToolRegistry.js';
 
 export interface AgentProposalPricingPort {
   quote(input: {
@@ -64,6 +65,9 @@ export interface AgentProposalCreateInput {
   claim: AgentRunClaim;
   plan: AgentPlan;
   continuationStepId?: string;
+  automatic?: boolean;
+  protocolVersion?: 1 | 2;
+  requiredFollowupStepId?: string;
 }
 
 interface ProposedBase {
@@ -80,6 +84,7 @@ export interface AgentApprovedCommandEnvelope {
   continues_step_id?: string;
   generation_base?: AgentGenerationBaseRevision;
   generation_terms?: { image_model: string; amount_credits: number };
+  required_followup_step_id?: string;
 }
 
 export class AgentProposalService {
@@ -98,6 +103,17 @@ export class AgentProposalService {
       throw new ValidationError('A mutation proposal requires at least one operation');
     }
     validateCommandDependencies(input.plan.operations);
+    if (input.protocolVersion === 2 && input.plan.operations.length !== 1) {
+      throw new ValidationError('Orihime requires exactly one operation per proposal');
+    }
+    if (input.protocolVersion === 2 && input.plan.operations.some((operation) => isAutoConfirmBatchCommand(operation.command))) {
+      throw new ValidationError('Orihime generates batch images individually with approval and image adoption');
+    }
+    if (input.protocolVersion === 2 && input.plan.operations.some((operation) =>
+      operation.command.operation === 'update_settings'
+      && operation.command.payload.max_self_regenerations > 2)) {
+      throw new ValidationError('Orihime v2 allows at most two self-regenerations');
+    }
     if (input.continuationStepId !== undefined) {
       const previous = (await this.repository.listSteps({...input.scope,runId:input.claim.run.id})).find((step) => step.id === input.continuationStepId);
       const next = input.plan.operations[0]?.command;
@@ -116,9 +132,11 @@ export class AgentProposalService {
     const lastByResource = new Map<string, string>();
     const items: Array<Omit<AgentProposalItemRecord, 'proposalId'>> = [];
     let outsideScope = false;
+    let allCommandsAutomatic = true;
 
     for (const [ordinal, operation] of input.plan.operations.entries()) {
       const command = remapGenerationDependencies(operation.command, operation.dependsOn, idMap);
+      allCommandsAutomatic &&= agentCommandApproval(command) === 'automatic';
       const base = await this.readBase(input.scope, input.chat, command);
       const quote = await this.pricing.quote({ scope: input.scope, command, baseRevision: base.revision,
         dependencies: input.plan.operations.filter((candidate) => operation.dependsOn.includes(candidate.id))
@@ -136,7 +154,7 @@ export class AgentProposalService {
       items.push({
         id: itemId,
         ordinal,
-        operation: command.operation,
+        operation: agentPresentationOperation(command),
         targetType: targetType(command),
         targetId: command.target_id,
         baseRevision: base.revision,
@@ -145,7 +163,8 @@ export class AgentProposalService {
         afterSummary: boundedSummary(operation.label, command),
         amountCredits: quote.amountCredits,
         dependsOn: dependencies,
-        command: toApprovedCommandEnvelope(command, base.beforeValues, input.continuationStepId, base.generationBase, generationTerms),
+        command: { ...toApprovedCommandEnvelope(command, base.beforeValues, input.continuationStepId, base.generationBase, generationTerms),
+          ...(input.requiredFollowupStepId === undefined ? {} : { required_followup_step_id: input.requiredFollowupStepId }) },
       });
     }
     validateCommandDependencies(items);
@@ -165,6 +184,8 @@ export class AgentProposalService {
       ...proposal,
       digest: canonicalHash(toAgentProposalDigestPayload(proposal)),
       message: input.plan.message,
+      automaticallyApproved: input.automatic === true && input.continuationStepId === undefined
+        && allCommandsAutomatic && !outsideScope && proposal.amountCredits === 0,
     });
   }
 
@@ -251,6 +272,11 @@ export class AgentProposalService {
   }
 }
 
+export function isAutoConfirmBatchCommand(command: AgentCommand): boolean {
+  return command.operation === 'execute_work_action'
+    && (command.payload.action === 'accept_generation_batch' || command.payload.action === 'resume_generation_batch');
+}
+
 function remapGenerationDependencies(command: AgentCommand, dependencies: readonly string[], ids: ReadonlyMap<string, string>): AgentCommand {
   const resolve = (id: string): string => {
     const stored = ids.get(id);
@@ -267,15 +293,27 @@ function remapGenerationDependencies(command: AgentCommand, dependencies: readon
 }
 
 export async function readCommandSnapshot(
-  client: DatabaseClient, scope: AgentWorkScope, command: AgentCommand, mutation: AgentMutationService,
+  client: DatabaseClient, scope: AgentWorkScope, command: AgentCommand, mutation: AgentMutationService, lock = false,
 ): Promise<AgentResourceSnapshot> {
-  if (command.operation !== 'generate_page' && command.operation !== 'generate_reference' && command.operation !== 'update_settings') {
-    return mutation.snapshot(client, scope, command);
+  if (command.operation !== 'generate_page' && command.operation !== 'generate_reference' && command.operation !== 'update_settings'
+    && command.operation !== 'autofill_episode_characters' && command.operation !== 'generate_episode_page_skeleton'
+    && command.operation !== 'autofill_episode_pages_from_story' && command.operation !== 'autofill_page_from_scenes'
+    && command.operation !== 'execute_work_action') {
+    return mutation.snapshot(client, scope, command, lock);
   }
   const works = new PostgresAgentWorkRepository(client);
   if (command.operation === 'generate_page') return works.snapshot(scope, 'page', command.target_id);
   if (command.operation === 'generate_reference') {
     return works.snapshot(scope, command.payload.created_by_item === undefined ? 'entity' : 'work', command.target_id);
+  }
+  if (command.operation === 'autofill_page_from_scenes') return works.snapshot(scope, 'page', command.target_id);
+  if (command.operation === 'autofill_episode_characters') return works.snapshot(scope, 'episode', command.target_id);
+  if (command.operation === 'generate_episode_page_skeleton' || command.operation === 'autofill_episode_pages_from_story') {
+    return works.snapshot(scope, 'episode_pages', command.target_id);
+  }
+  if (command.operation === 'execute_work_action') {
+    if (command.payload.action === 'consult_story') return works.snapshot(scope, command.payload.layer, command.target_id, lock, true);
+    return works.snapshot(scope, snapshotKindForWorkAction(command.payload.action), command.target_id, lock, true);
   }
   throw new ConflictError('Settings revisions do not use work snapshots');
 }
@@ -348,7 +386,7 @@ function requireGenerationTerms(
     || terms.amountCredits<0) throw new ValidationError('Invalid approved generation terms');
   return terms;
 }
-function targetType(command: AgentCommand): AgentProposalItemRecord['targetType'] {
+export function targetType(command: AgentCommand): AgentProposalItemRecord['targetType'] {
   switch (command.operation) {
     case 'create_entity': return 'work';
     case 'update_entity': return 'entity';
@@ -360,8 +398,35 @@ function targetType(command: AgentCommand): AgentProposalItemRecord['targetType'
     case 'generate_page':
     case 'panel_structure': return 'page';
     case 'page_structure': return 'episode';
+    case 'autofill_episode_characters':
+    case 'generate_episode_page_skeleton':
+    case 'autofill_episode_pages_from_story': return 'episode';
+    case 'autofill_page_from_scenes': return 'page';
+    case 'execute_work_action': return command.payload.action === 'consult_story' ? command.payload.layer : targetTypeForWorkAction(command.payload.action);
     case 'update_settings': return 'chat';
   }
+}
+
+export function snapshotKindForWorkAction(action: Extract<AgentCommand, { operation: 'execute_work_action' }>['payload']['action']): AgentResourceSnapshot['kind'] {
+  if (action === 'create_chapter' || action === 'quote_generation_batch' || action === 'accept_generation_batch'
+    || action === 'resume_generation_batch' || action === 'cancel_generation_batch' || action === 'get_generation_batch_status'
+    || action === 'delete_work' || action === 'list_work_deletions' || action === 'get_work_deletion_status'
+    || action === 'cancel_job' || action === 'retry_job' || action === 'hide_job') return 'work';
+  if (action === 'delete_chapter' || action === 'move_chapter' || action === 'create_episode') return 'chapter';
+  if (action === 'delete_episode' || action === 'move_episode' || action === 'create_scene'
+    || action === 'update_scene' || action === 'delete_scene' || action === 'export_episode'
+    || action === 'suggest_episode_characters' || action === 'estimate_episode_pages' || action === 'improve_episode_draft') return 'episode';
+  if (action === 'delete_entity' || action === 'create_entity_state' || action === 'update_entity_state' || action === 'show_entity_images'
+    || action === 'delete_entity_reference' || action === 'generate_entity_state_reference' || action === 'confirm_entity_state_reference'
+    || action === 'analyze_reference_attachment' || action === 'confirm_reference_attachment'
+    || action === 'select_primary_entity_reference' || action === 'apply_entity_appearance_review') return 'entity';
+  if (action === 'consult_story') return 'work';
+  return 'page';
+}
+
+function targetTypeForWorkAction(action: Extract<AgentCommand, { operation: 'execute_work_action' }>['payload']['action']): AgentProposalItemRecord['targetType'] {
+  const kind = snapshotKindForWorkAction(action);
+  return kind === 'episode_pages' ? 'episode' : kind;
 }
 
 function boundedBeforeSummary(snapshot: AgentResourceSnapshot, command: AgentCommand): string {
@@ -411,6 +476,15 @@ function changedBeforeValues(snapshot: AgentResourceSnapshot, command: AgentComm
     return entity === undefined
       ? { work_id: snapshot.workId, entity_will_be_created_by: command.payload.created_by_item ?? null }
       : { entity_id: entity.id, name: entity.name, reference_generation_requested: false };
+  }
+  if (command.operation === 'autofill_episode_characters') {
+    return { episode: snapshot.tables.episodes?.[0] ?? null, character_autofill_requested: true };
+  }
+  if (command.operation === 'generate_episode_page_skeleton' || command.operation === 'autofill_episode_pages_from_story') {
+    return { pages: (snapshot.tables.pages ?? []).map((page) => ({ id: page.id, page_number: page.page_number, status: page.status })) };
+  }
+  if (command.operation === 'autofill_page_from_scenes') {
+    return { page: snapshot.tables.pages?.[0] ?? null, panels: snapshot.tables.panels ?? [] };
   }
   return {};
 }

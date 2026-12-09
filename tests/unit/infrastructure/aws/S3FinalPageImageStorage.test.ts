@@ -38,13 +38,13 @@ describe('S3FinalPageImageStorage', () => {
 
     expect((client.calls[0] as CopyObjectCommand)?.input).toMatchObject({
       Bucket: 'lyra-images',
-      Key: 'saved/user-1/pages/page-1_final.png',
+      Key: expect.stringMatching(/^saved\/user-1\/pages\/page-1_final\/[0-9a-f]{64}\.png$/u),
       CopySource: 'lyra-images/session/user-1/pages/page-1/job-1.png',
       CacheControl: 'private, max-age=0, must-revalidate',
     });
     expect(result).toEqual({
-      s3Key: 'saved/user-1/pages/page-1_final.png',
-      cdnUrl: 'https://img.lyra.app/saved/user-1/pages/page-1_final.png',
+      s3Key: expect.stringMatching(/^saved\/user-1\/pages\/page-1_final\/[0-9a-f]{64}\.png$/u),
+      cdnUrl: expect.stringMatching(/^https:\/\/img\.lyra\.app\/saved\/user-1\/pages\/page-1_final\/[0-9a-f]{64}\.png$/u),
       generationMode: 'standard',
       generatedAt: '2026-04-24T00:00:00.000Z',
     });
@@ -72,11 +72,25 @@ describe('S3FinalPageImageStorage', () => {
 
     expect((client.calls[0] as PutObjectCommand)?.input).toMatchObject({
       Bucket: 'lyra-images',
-      Key: 'saved/user-1/pages/page-1_final.png',
+      Key: expect.stringMatching(/^saved\/user-1\/pages\/page-1_final\/[0-9a-f]{64}\.png$/u),
       ContentType: 'image/png',
       CacheControl: 'private, max-age=0, must-revalidate',
     });
-    expect(result.s3Key).toBe('saved/user-1/pages/page-1_final.png');
+    expect(result.s3Key).toMatch(/^saved\/user-1\/pages\/page-1_final\/[0-9a-f]{64}\.png$/u);
+  });
+
+  it('異なるsource/contentは別のimmutable keyへ保存する', async () => {
+    const client = new FakeS3Client();
+    const storage = new S3FinalPageImageStorage(client, { bucketName: 'lyra-images' });
+    const generatedImage = { s3Key: null, cdnUrl: null, generationMode: 'standard' as const, generatedAt: null };
+    const first = await storage.finalizePageImage({ userId: 'user-1', pageId: 'page-1',
+      sourceS3Key: 'session/user-1/pages/page-1/job-1.png', generatedImage });
+    const second = await storage.finalizePageImage({ userId: 'user-1', pageId: 'page-1',
+      sourceS3Key: 'session/user-1/pages/page-1/job-2.png', generatedImage });
+    const composed = await storage.storeFinalPageImage({ userId: 'user-1', pageId: 'page-1',
+      imageData: Buffer.from('different pixels'), mimeType: 'image/png', generatedImage });
+
+    expect(new Set([first.s3Key, second.s3Key, composed.s3Key]).size).toBe(3);
   });
 
   it('copy 失敗時は ConfigurationError を投げる', async () => {

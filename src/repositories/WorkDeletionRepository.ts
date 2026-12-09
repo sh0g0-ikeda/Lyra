@@ -350,7 +350,11 @@ export class PostgresWorkDeletionRepository implements WorkDeletionRepository {
       }
       if(p[0]==='exports' && p[1]===(work.organization_id??work.user_id) && p[2]==='episodes' && exports.has((p[4]??'').replace(/\.(pdf|zip)$/u,''))) continue;
       if(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(p[1]??'') && ['saved','session'].includes(p[0]??'')){
-        if(p[2]==='pages' && ((p[0]==='session'&&p.length===5&&pages.has(p[3]??'')&&/^[a-zA-Z0-9_-]+\.(png|jpeg|jpg|webp)$/u.test(p[4]??'')) || (p[0]==='saved'&&p.length===4&&/_final\.(png|jpeg|jpg|webp)$/u.test(p[3]??'')&&pages.has((p[3]??'').replace(/_final\.(png|jpeg|jpg|webp)$/u,''))))) continue;
+        const legacyFinalPage=p[0]==='saved'&&p.length===4&&/_final\.(png|jpeg|jpg|webp)$/u.test(p[3]??'')
+          && pages.has((p[3]??'').replace(/_final\.(png|jpeg|jpg|webp)$/u,''));
+        const immutableFinalPage=p[0]==='saved'&&p.length===5&&/^[0-9a-f]{64}\.(png|jpeg|webp)$/u.test(p[4]??'')
+          && (p[3]??'').endsWith('_final')&&pages.has((p[3]??'').slice(0,-'_final'.length));
+        if(p[2]==='pages' && ((p[0]==='session'&&p.length===5&&pages.has(p[3]??'')&&/^[a-zA-Z0-9_-]+\.(png|jpeg|jpg|webp)$/u.test(p[4]??'')) || legacyFinalPage || immutableFinalPage)) continue;
         if(p[2]==='entities' && entities.has(p[3]??'') && /^(?:states\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/)?[a-zA-Z0-9_-]+\.(png|jpeg|jpg|webp)$/u.test(p.slice(4).join('/'))) continue;
       }
       if(p[0]==='tmp' && ownerIds.has(p[1]??'') && p[2]==='entities' && p[3]==='imports'){

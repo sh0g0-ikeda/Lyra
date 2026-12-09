@@ -168,12 +168,39 @@ export interface AgentTransitionInput {
   errorCode?: string | null;
 }
 
+export interface AgentApprovedWorkDeletionCompletionInput {
+  runId: string;
+  stepId: string;
+  proposalId: string;
+  actorUserId: string;
+  organizationId: string | null;
+  workId: string;
+  deletionId: string;
+  leaseToken: string;
+  idempotencyKey: string;
+  beforeRevision: string;
+  afterRevision: string;
+  result: Record<string, unknown>;
+  assistantMessage: string;
+}
+
 export interface AgentStepJobRecord {
+  jobKind?: 'generation' | 'episode_export';
   stepId: string;
   jobId: string;
   status: 'queued' | 'processing' | 'completed' | 'failed' | 'cancelled';
   attemptNumber: number;
   purpose: 'initial' | 'self_regeneration' | 'technical_retry';
+}
+
+export interface AgentCreativeDispatchRecord {
+  jobId: string;
+  jobType: 'episode_page_skeleton' | 'episode_story_autofill';
+  actorUserId: string;
+  organizationId: string | null;
+  episodeId: string;
+  language: 'ja' | 'en';
+  protocolVersion: 1 | 2;
 }
 
 export interface AgentRepositoryTransactionPort {
@@ -186,6 +213,7 @@ export interface AgentRepositoryTransactionPort {
     leaseToken: string;
     text: string;
     attachmentIds: string[];
+    context?: Record<string, string>;
   }): Promise<AgentMessageRecord>;
   appendSteps(runId: string, leaseToken: string, steps: Array<{
     id: string;
@@ -197,6 +225,7 @@ export interface AgentRepositoryTransactionPort {
     targetId: string;
     idempotencyKey: string;
   }>): Promise<AgentStepRecord[]>;
+  findStepForUpdate(stepId: string): Promise<AgentStepRecord | null>;
   completeStepWithReceipt(input: {
     stepId: string;
     leaseToken: string;
@@ -206,6 +235,13 @@ export interface AgentRepositoryTransactionPort {
     result: unknown;
     changes: AgentChangeItemInput[];
   }): Promise<{ step: AgentStepRecord; changes: AgentChangeItemRecord[]; replayed: boolean }>;
+  /** Terminal-only escape hatch after the ordinary deletion service has fenced
+   * the work in this same transaction. The implementation must re-bind the
+   * explicit approved delete_work decision; it must not relax normal access. */
+  completeApprovedWorkDeletion?(input: AgentApprovedWorkDeletionCompletionInput): Promise<{
+    step: AgentStepRecord;
+    run: AgentRunRecord;
+  }>;
   linkGenerationJob(input: {
     stepId: string;
     jobId: string;
@@ -307,13 +343,18 @@ export interface AgentRepositoryPort {
       text: string;
       attachmentIds: string[];
       context?: Record<string, string>;
+      rejectWhileBusy?: boolean;
     },
     authorizeAttachments?: (client: DatabaseClient, attachmentIds: readonly string[]) => Promise<void>,
   ): Promise<AgentMessageReceipt>;
   claimNextRun(input: { workerId: string; leaseDurationMs: number }): Promise<AgentRunClaim | null>;
   settleUnauthorizedWaitingRuns(limit: number): Promise<number>;
+  resumeOrihimePricingWaits(input: { limit: number; pricingVersion: string }): Promise<number>;
   wakeCompletedJobRuns(limit: number): Promise<number>;
+  listMissingCreativeDispatches(limit: number): Promise<AgentCreativeDispatchRecord[]>;
   wakeAdoptionRun(input: AgentActorScope & { runId: string }): Promise<boolean>;
+  listOrihimeBudgetWaits(input: AgentActorScope & { limit: number; includeBudgetLimit?: boolean }): Promise<string[]>;
+  resumeOrihimeBudgetWaits(input: AgentActorScope & { runIds: string[]; includeBudgetLimit?: boolean }): Promise<string[]>;
   supersedeForReplan(input: { runId: string; leaseToken: string; proposalId: string }): Promise<void>;
   renewRunLease(input: { runId: string; leaseToken: string; leaseDurationMs: number }): Promise<boolean>;
   settleWorkerFailure(input: {
@@ -348,6 +389,7 @@ export interface AgentRepositoryPort {
     message?: string;
     expiresAt: Date;
     items: Array<Omit<AgentProposalItemRecord, 'proposalId'>>;
+    automaticallyApproved?: boolean;
   }): Promise<AgentProposalRecord>;
   decideProposal(
     input: AgentActorScope & {
@@ -359,6 +401,18 @@ export interface AgentRepositoryPort {
     },
     preflight: (client: DatabaseClient, proposal: AgentProposalRecord) => Promise<'valid' | 'stale'>,
   ): Promise<{ proposal: AgentProposalRecord; replayed: boolean }>;
+  createChoiceCard(input: {
+    claim: AgentRunClaim;
+    prompt: string;
+    serializedCard: string;
+  }): Promise<AgentMessageRecord>;
+  decideChoice(input: AgentActorScope & {
+    choiceId: string;
+    optionId: string;
+    expectedVersion: number;
+    digest: string;
+    idempotencyKey: string;
+  }): Promise<{ run: AgentRunRecord; replayed: boolean }>;
   createUndoPreviewMetadata(input: AgentActorScope & {
     id: string;
     runId: string;

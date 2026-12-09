@@ -394,8 +394,29 @@ describePostgres('atomic generation quotes', () => {
       stabilizeUploadedImage:async(input)=>({s3Key:input.destinationS3Key,cdnUrl:'https://example.invalid/stable.png'}),
     };
     return {userId:ids.userId,sourceKey,storage,request:{operation:'entity_import_analysis',uploadTokenHash:tokenHash,entityType:'object'},
-      instance:new GenerationQuoteService({database,enabled:true,resolver:new PostgresGenerationQuotePlanResolver({imageModel:'gpt-image-2',generationEnabled:true,stateGenerationEnabled:true,importEnabled:true,uploadStorage:storage})})};
+      instance:new GenerationQuoteService({database,enabled:true,agentEnabled:true,resolver:new PostgresGenerationQuotePlanResolver({imageModel:'gpt-image-2',generationEnabled:true,stateGenerationEnabled:true,importEnabled:true,uploadStorage:storage})})};
   }
+
+  it('agent importはjob・課金・step linkを同一TXでcommitしcallback失敗で全rollbackする',async()=>{
+    await pool.query('CREATE TABLE IF NOT EXISTS agent_import_link_receipts(step_id uuid PRIMARY KEY,job_id uuid NOT NULL)');
+    const failed=await importFixture();const failedQuote=await failed.instance.issue(failed.userId,failed.request);const failedStep=randomUUID();
+    await expect(failed.instance.acceptLinkedImport({userId:failed.userId,quoteId:failedQuote.quote.id,quoteToken:failedQuote.quoteToken,
+      requestKey:failedStep,organizationId:null,onJobPersisted:async(client,jobId)=>{
+        await client.query('INSERT INTO agent_import_link_receipts(step_id,job_id) VALUES($1,$2)',[failedStep,jobId]);
+        throw new Error('injected link failure');
+      }})).rejects.toThrow('injected link failure');
+    expect(await money(failed.userId)).toEqual({purchased_credits:30,debits:0,jobs:0});
+    expect((await pool.query('SELECT count(*)::int n FROM agent_import_link_receipts WHERE step_id=$1',[failedStep])).rows[0].n).toBe(0);
+
+    const current=await importFixture();const issued=await current.instance.issue(current.userId,current.request);const stepId=randomUUID();
+    const accepted=await current.instance.acceptLinkedImport({userId:current.userId,quoteId:issued.quote.id,quoteToken:issued.quoteToken,
+      requestKey:stepId,organizationId:null,onJobPersisted:async(client,jobId)=>{
+        await client.query('INSERT INTO agent_import_link_receipts(step_id,job_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[stepId,jobId]);
+      }});
+    expect((await pool.query('SELECT job_id FROM agent_import_link_receipts WHERE step_id=$1',[stepId])).rows[0].job_id)
+      .toBe(accepted.quote.acceptedJobId);
+    expect(await money(current.userId)).toEqual({purchased_credits:29,debits:1,jobs:1});
+  });
 
   it('quoted importの同時受付・重複配信は1解析・1控除にし画像cleanup inventoryを保つ', async () => {
     const f=await importFixture();const issued=await f.instance.issue(f.userId,f.request);const key=randomUUID();

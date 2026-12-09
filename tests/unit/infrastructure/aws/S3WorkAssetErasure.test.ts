@@ -37,6 +37,12 @@ describe('作品画像の完全消去',()=>{
   const storage=new S3WorkAssetErasure({send:async command=>{expect(command).toBeInstanceOf(ListObjectVersionsCommand);return {Versions:[{Key:prefix+'old.png',VersionId:'old',IsLatest:false}],DeleteMarkers:[{Key:prefix+'deleted.png',VersionId:'marker'}],IsTruncated:true,NextKeyMarker:prefix+'old.png',NextVersionIdMarker:'old'};}},'bucket');
   expect(await storage.scanPrefix({prefix,cursor:null})).toEqual({keys:[prefix+'old.png',prefix+'deleted.png'],next:{key:prefix+'old.png',version:'old'}});
  });
+ it('immutable final page prefixを所有対象として列挙する',async()=>{
+  const prefix='saved/11111111-1111-4111-8111-111111111111/pages/22222222-2222-4222-8222-222222222222_final/';
+  const key=prefix+`${'a'.repeat(64)}.png`;
+  const storage=new S3WorkAssetErasure({send:async command=>{expect(command).toBeInstanceOf(ListObjectVersionsCommand);return {Versions:[{Key:key,VersionId:'v1'}]};}},'bucket');
+  expect(await storage.scanPrefix({prefix,cursor:null})).toEqual({keys:[key],next:null});
+ });
  it('任意prefixや別prefixのlist結果では消去manifestを作らない',async()=>{
   let calls=0;const storage=new S3WorkAssetErasure({send:async()=>{calls++;return {Versions:[{Key:'foreign/key',VersionId:'v1'}]};}},'bucket');
   await expect(storage.scanPrefix({prefix:'saved/arbitrary/',cursor:null})).rejects.toThrow();expect(calls).toBe(0);

@@ -14,6 +14,10 @@ import { ResilientImage } from '@/components/ResilientImage';
 import { Section } from '@/components/Section';
 import { colors, radius, spacing, textStyles } from '@/constants/theme';
 import { buildEntityReferenceImageSources } from '@/domain/entityImageSources';
+import {
+  evaluateEditorDraftBaseline,
+  type EditorDraftBaseline,
+} from '@/domain/editorDraftSyncPolicy';
 import { buildNamedStatePayload, buildStateImageSources, isStateReferenceJob, stateCandidateAutoConfirmationKey, stateLabel, stateReferenceCandidates, type EditableEntityState, type InitialStateCandidate } from '@/domain/entityStateEditor';
 import type { EntityRecord } from '@/domain/types';
 import { config } from '@/lib/config';
@@ -37,6 +41,8 @@ interface StateFailure { kind: StateOperationError; name: string }
 interface PendingConfirmation { state: EditableEntityState; token: string; jobId: string; candidateIndex: number; candidateCount: number }
 const unknownMutation = (failure: StateFailure | null): boolean => failure?.kind === 'saveUnknown' || failure?.kind === 'confirmUnknown';
 const draftFromState = (state: EditableEntityState | null): Draft => ({ stateId: state?.id ?? null, name: state?.name ?? '', description: state?.description ?? '', loaded: true });
+const stateDraftRevision = (draft: Pick<Draft, 'name' | 'description'>): string =>
+  JSON.stringify([draft.name, draft.description]);
 
 // State drafts and their paid previews are independent of the character's base
 // reference. Every paid request has an explicit confirmation and fixed scope.
@@ -57,6 +63,16 @@ function ScopedEntityStateEditor({ entity, parentDirty, parentBusy, initialCandi
   const [draft, setDraft] = useState<Draft>(() => validCandidate?.stateId != null
     ? { stateId: validCandidate.stateId, name: '', description: '', loaded: false }
     : { stateId: null, name: validCandidate?.name ?? '', description: validCandidate?.description ?? '', loaded: true });
+  const [draftBaseline, setDraftBaseline] = useState<EditorDraftBaseline | null>(() =>
+    validCandidate?.stateId != null
+      ? null
+      : {
+          draftRevision: stateDraftRevision({ name: '', description: '' }),
+          resourceId: null,
+          scope,
+          serverRevision: null,
+        },
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<StateFailure | null>(null);
   const [reviewedChangedState, setReviewedChangedState] = useState<EditableEntityState | null>(null);
@@ -82,8 +98,30 @@ function ScopedEntityStateEditor({ entity, parentDirty, parentBusy, initialCandi
   });
   const states = (statesQuery.data?.entity_states ?? []).filter((state) => state.entity_id === entity.id);
   const selected = states.find((state) => state.id === draft.stateId) ?? null;
-  if (!draft.loaded && selected !== null) setDraft(draftFromState(selected));
-  const dirty = draft.loaded && (draft.name !== (selected?.name ?? '') || draft.description !== (selected?.description ?? ''));
+  const selectedDraft = draftFromState(selected);
+  const draftSync = evaluateEditorDraftBaseline({
+    baseline: draftBaseline,
+    hasServerSnapshot: statesQuery.data !== undefined,
+    localDraftRevision: stateDraftRevision(draft),
+    resourceId: draft.stateId,
+    scope,
+    serverDraftRevision: stateDraftRevision(selectedDraft),
+    serverRevision: selected?.updated_at ?? null,
+  });
+  const dirty = draft.loaded && draftSync.hasUnsavedChanges;
+  useEffect(() => {
+    if (!draftSync.shouldHydrate || unknownMutation(error) || heldConfirmation !== null || reviewedChangedState !== null) return;
+    const next = draftFromState(selected);
+    // External query snapshots intentionally replace only a clean local draft.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setDraft(next);
+    setDraftBaseline({
+      draftRevision: stateDraftRevision(next),
+      resourceId: next.stateId,
+      scope,
+      serverRevision: selected?.updated_at ?? null,
+    });
+  }, [draftSync.shouldHydrate, error, heldConfirmation, reviewedChangedState, scope, selected]);
   const payload = buildNamedStatePayload(draft.name, draft.description);
   const quotedPreviewEnabled = session?.capabilities?.entity_state_reference_generation === true && session?.capabilities?.generation_quotes === true;
   const quoteCopy = assetQuoteMessages(language);
@@ -210,12 +248,23 @@ function ScopedEntityStateEditor({ entity, parentDirty, parentBusy, initialCandi
     setHeldConfirmation({ name: current.error.name, request: pinned });
     pendingConfirmationsRef.current.delete(pinned.state.id);
     pendingConfirmationRef.current = null;
+    setDraftBaseline({
+      draftRevision: stateDraftRevision(current.draft),
+      resourceId: current.draft.stateId,
+      scope,
+      serverDraftRevision: stateDraftRevision(draftFromState(current.selected)),
+      serverRevision: current.selected.updated_at ?? null,
+    });
     setReviewedChangedState(null); setError(null); setSuccess(null);
   };
   const save = async (): Promise<void> => {
     const current = currentRef.current;
     const body = buildNamedStatePayload(current.draft.name, current.draft.description);
     if (!aliveRef.current || lockRef.current || current.scope !== scope || current.draft !== draft || !current.canEdit || current.parentBusy || unknownMutation(current.error) || body === null) throw new Error('State input cannot be saved');
+    if (draftSync.hasServerConflict) {
+      setError({ kind: 'readFailed', name: body.name });
+      throw new Error('State changed on the server. Reload before saving.');
+    }
     const operation = ++operationRef.current;
     setReviewedChangedState(null);
     lockRef.current = true; setBusy(true); setError(null); setSuccess(null);
@@ -232,6 +281,12 @@ function ScopedEntityStateEditor({ entity, parentDirty, parentBusy, initialCandi
     let savedDraft = current.draft;
     if (cacheReceipt(saved, current.selected?.updated_at) && currentRef.current.draft === current.draft) {
       savedDraft = draftFromState(saved);
+      setDraftBaseline({
+        draftRevision: stateDraftRevision(savedDraft),
+        resourceId: saved.id,
+        scope,
+        serverRevision: saved.updated_at ?? null,
+      });
       updateDraft(savedDraft); setCandidateChoice({ context: null, token: null }); setSuccess('saved');
     }
     finishMutation(operation);
@@ -256,7 +311,15 @@ function ScopedEntityStateEditor({ entity, parentDirty, parentBusy, initialCandi
       const pending = stateId === null ? null : pendingConfirmationsRef.current.get(stateId) ?? null;
       pendingConfirmationRef.current = pending;
       setReviewedChangedState(null);
-      updateDraft(draftFromState(currentRef.current.states.find((state) => state.id === stateId) ?? null));
+      const selectedState = currentRef.current.states.find((state) => state.id === stateId) ?? null;
+      const nextDraft = draftFromState(selectedState);
+      setDraftBaseline({
+        draftRevision: stateDraftRevision(nextDraft),
+        resourceId: nextDraft.stateId,
+        scope,
+        serverRevision: selectedState?.updated_at ?? null,
+      });
+      updateDraft(nextDraft);
       setCandidateChoice({ context: null, token: null }); setSuccess(null); setError(pending === null ? null : { kind: 'confirmUnknown', name: pending.state.name ?? '' });
     });
   };

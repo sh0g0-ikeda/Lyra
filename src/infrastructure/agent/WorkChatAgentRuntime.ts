@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Env } from '../../lib/env.js';
 import type { DatabaseClient, TransactionRunner } from '../../lib/db.js';
 import { assertWorkChatAgentRuntimeConfig } from '../../lib/runtimeGuards.js';
-import { ConfigurationError, NotFoundError, ValidationError } from '../../domain/errors/index.js';
+import { ConfigurationError, ForbiddenError, NotFoundError, ValidationError } from '../../domain/errors/index.js';
 import { GPT_IMAGE_25_SUNBURST, resolveOpenAIImageRuntimeProvenance } from '../../domain/constants/openAIImageModel.js';
 import type { RepositorySchemaProfile } from '../../repositories/RepositorySchemaProfile.js';
 import { PostgresAgentRepository } from '../../repositories/AgentRepository.js';
@@ -20,6 +20,7 @@ import { AgentArtifactService, type AgentImageStoragePort } from '../../services
 import { AgentApplicationService } from '../../services/agent/AgentApplicationService.js';
 import { AgentMutationService } from '../../services/agent/AgentMutationService.js';
 import { AgentContextService } from '../../services/agent/AgentContextService.js';
+import { assessSavedPageGeneration } from '../../services/page/PageGenerationReadiness.js';
 import { AgentProposalService } from '../../services/agent/AgentProposalService.js';
 import { AgentOperationService } from '../../services/agent/AgentOperationService.js';
 import { AgentRunProcessor } from '../../services/agent/AgentRunProcessor.js';
@@ -46,18 +47,33 @@ import { OpenAIClient } from '../openai/OpenAIClient.js';
 import { OpenAIAgentPlanner } from '../openai/OpenAIAgentPlanner.js';
 import { OpenAIEntityImportAnalyzer } from '../openai/OpenAIEntityImportAnalyzer.js';
 import { OpenAIStyleReferenceCompiler } from '../openai/OpenAIStyleReferenceCompiler.js';
+import { currentOpenAIMetering } from '../openai/OpenAIMetering.js';
+import { OrihimeExecutionContext, createOrihimeRuntimeConfig } from './OrihimeExecutionContext.js';
+import { OrihimeBudgetService } from '../../services/agent/OrihimeBudgetService.js';
+import { OrihimePricingRecoveryService } from '../../services/agent/OrihimePricingRecoveryService.js';
+import { PostgresOrihimeBudgetRepository } from '../../repositories/OrihimeBudgetRepository.js';
+import { AgentChoiceService } from '../../services/agent/AgentChoiceService.js';
+import { OrihimeApplicationService } from '../../services/agent/OrihimeApplicationService.js';
+import { mintPaidCostCapMicroJpy } from '../../domain/agent/OrihimeBudget.js';
+import { createOrihimeToolRuntime } from './OrihimeToolRuntime.js';
+import { PostgresAgentAssistantAttachmentRepository } from '../../repositories/AgentAssistantAttachmentRepository.js';
+import { PostgresOrihimeStepProviderResultRepository } from '../../repositories/OrihimeStepProviderResultRepository.js';
+import type { AgentCreativeJobRedispatchPort, AgentPricingRecoveryPort } from '../../services/agent/AgentRunWorkerService.js';
 
 const agentQuoteRequest = z.object({operation:z.enum(['page_generate','page_regenerate','entity_preview']),targetId:z.string().uuid(),
   imageModel:z.string().min(1),renderStyle:z.enum(['color','monochrome']).optional()}).strict();
 
 export interface WorkChatAgentRuntime {
   application: AgentApplicationService;
+  orihime?: OrihimeApplicationService;
   processor: AgentRunProcessor;
   repository: PostgresAgentRepository;
   dispatcher: AgentGenerationDispatcher;
   notifications: PostgresAgentNotificationRepository;
   images: AgentImageStoragePort;
   imageLoader: S3StoredImageLoader;
+  creativeDispatcher?: AgentCreativeJobRedispatchPort;
+  pricingRecovery?: AgentPricingRecoveryPort;
 }
 
 /** API and dedicated worker share this exact graph. Feature-off construction
@@ -66,6 +82,7 @@ export function createWorkChatAgentRuntime(
   environment: Env, database: DatabaseClient & TransactionRunner, profile: RepositorySchemaProfile,
   overrides: {planner?:AgentPlannerPort;images?:AgentImageStoragePort;queue?:QuotedJobQueuePort} = {},
 ): WorkChatAgentRuntime | undefined {
+  const orihimeConfig = createOrihimeRuntimeConfig(environment);
   if (!environment.WORK_CHAT_AGENT_ENABLED && !environment.WORK_CHAT_AGENT_DRAIN_ENABLED) return undefined;
   assertWorkChatAgentRuntimeConfig(environment);
   const client = new OpenAIClient({apiKey:environment.OPENAI_API_KEY!,baseUrl:environment.OPENAI_BASE_URL,
@@ -92,17 +109,30 @@ export function createWorkChatAgentRuntime(
     capacityLimits,false,undefined,false,new OrganizationService(new PostgresOrganizationRepository(database,database)),
     resolveOpenAIImageRuntimeProvenance(environment.OPENAI_IMAGE_MODEL,true));
   const mutation = new AgentMutationService(new OpenAIStyleReferenceCompiler(client),profile);
+  const creative = orihimeConfig === undefined ? undefined : createOrihimeToolRuntime({
+    environment, database, profile, client, repository, artifacts, imageLoader,
+    messages: new PostgresAgentAssistantAttachmentRepository(repository),
+  });
   const proposalContext = new AgentProposalContextRepository(database,profile);
-  const pricing = new AgentGenerationPricingService(quotes,proposalContext,{quote:async () => ({amountCredits:0})},GPT_IMAGE_25_SUNBURST);
+  const pricing = new AgentGenerationPricingService(quotes,proposalContext,creative?.pricing ?? {quote:async () => ({amountCredits:0})},GPT_IMAGE_25_SUNBURST);
   const proposals = new AgentProposalService(repository,database,mutation,pricing,proposalContext,proposalContext);
-  const planner = overrides.planner ?? new OpenAIAgentPlanner(client);
+  const legacyPlanner = new OpenAIAgentPlanner(client, undefined, false);
+  const orihimePlanner = new OpenAIAgentPlanner(client, 'gpt-6.1-terra');
+  const selectedPlanner = (): OpenAIAgentPlanner => currentOpenAIMetering() === undefined ? legacyPlanner : orihimePlanner;
+  const planner: AgentPlannerPort = overrides.planner ?? {
+    plan: (input) => selectedPlanner().plan(input),
+    next: (input) => selectedPlanner().next(input),
+    review: (input) => selectedPlanner().review(input),
+  };
   const context = new AgentContextService(database,{signedUrl:(key) => images.signedUrl(key),artifact:async(scope,id) => {
     const artifact = await artifactRepository.findForActor(scope,id);
     if (artifact.workId !== scope.workId) throw new NotFoundError('Agent image not found');
     const view = await artifacts.get({...scope,chatId:artifact.chatId},id);
     if (view.imageUrl === null) throw new NotFoundError('Agent image is not ready');
     return {id:view.id,imageUrl:view.imageUrl,label:view.purpose};
-  }},profile);
+  }},profile, () => currentOpenAIMetering() !== undefined, {
+    page: (scope, pageId) => assessSavedPageGeneration(database, scope.actorUserId, pageId, scope.organizationId, true, true, profile),
+  });
   const generation = new AgentGenerationService({
     issue:(userId,request,organizationId=null) => quotes.issue(userId,parseQuoteRequest(request),organizationId),
     issueAgent:(userId,request,organizationId,input) => quotes.issueAgent(userId,parseQuoteRequest(request),organizationId,input),
@@ -114,15 +144,51 @@ export function createWorkChatAgentRuntime(
     approved:(scope,command,resolvedTargetId) => proposalContext.readGenerationBase({scope,command,resolvedTargetId}),
     dependencyReferenceRevisions:(scope,runId,stepIds) => proposalContext.dependencyReferenceRevisions({scope,runId,stepIds}),
   },GPT_IMAGE_25_SUNBURST);
-  const operations = new AgentOperationService(repository,mutation,execution);
+  const operations = new AgentOperationService(repository,mutation,execution,creative?.actions);
+  const choices = new AgentChoiceService(repository);
+  const budget = orihimeConfig === undefined ? undefined
+    : new OrihimeBudgetService(new PostgresOrihimeBudgetRepository(database), orihimeConfig.budget);
   const processor = new AgentRunProcessor(repository,planner,context,proposals,operations,
-    new AgentCancellationRecoveryService(database,new AgentPrivilegedJobCancellationAdapter(jobs)));
+    new AgentCancellationRecoveryService(database,new AgentPrivilegedJobCancellationAdapter(jobs)),
+    new OrihimeExecutionContext(budget, orihimeConfig?.provider,
+      orihimeConfig === undefined ? undefined : new PostgresOrihimeStepProviderResultRepository(database)), choices);
   const humanRepository = new PostgresAgentHumanActionRepository();
   const undo = new AgentUndoService({database,repository,humanRepository,mutationService:mutation});
   const humanActions = new AgentHumanActionService({repository:humanRepository,artifacts,artifactRepository,references,undo});
   const application = new AgentApplicationService({enabled:environment.WORK_CHAT_AGENT_ENABLED,
     drainEnabled:environment.WORK_CHAT_AGENT_DRAIN_ENABLED,database,repository,artifacts,proposals,humanActions});
-  return {application,processor,repository,dispatcher,images,imageLoader,notifications:new PostgresAgentNotificationRepository(database)};
+  const creditService = new CreditService(new PostgresCreditRepository(database, database));
+  const organizations = new OrganizationService(new PostgresOrganizationRepository(database, database));
+  const orihime = budget === undefined || orihimeConfig === undefined ? undefined : new OrihimeApplicationService({
+    legacy: application, budget, choices,
+    wallet: {
+      availableLyraCredits: async (scope) => {
+        if (scope.organizationId === null) return (await creditService.getBalance(scope.actorUserId)).totalCredits;
+        const balance = await organizations.getCreditBalance(scope.actorUserId, scope.organizationId);
+        const monthly = balance.monthlyExpiresAt !== null && balance.monthlyExpiresAt.getTime() <= Date.now() ? 0 : balance.monthlyCredits;
+        return monthly + balance.purchasedCredits;
+      },
+      permissions: async (scope) => {
+        if (scope.organizationId === null) return { canManageSettings: true, canCharge: true };
+        const can = async (capability: 'manage_billing' | 'generate'): Promise<boolean> => {
+          try { await organizations.requireMembership(scope.organizationId!, scope.actorUserId, capability); return true; }
+          catch (error) { if (error instanceof ForbiddenError) return false; throw error; }
+        };
+        const [canManageSettings, canCharge] = await Promise.all([can('manage_billing'), can('generate')]);
+        return { canManageSettings, canCharge };
+      },
+    },
+    resumeBudgetWaits: async (scope, options) => {
+      const includeBudgetLimit = options?.includeBudgetLimit === true;
+      const runIds = await repository.listOrihimeBudgetWaits({ ...scope, limit: 100, includeBudgetLimit });
+      if (runIds.length > 0) await repository.resumeOrihimeBudgetWaits({ ...scope, runIds, includeBudgetLimit });
+    },
+  }, { enabled: environment.ORIHIME_ENABLED, drainEnabled: environment.ORIHIME_DRAIN_ENABLED,
+    costCapPerCreditMicroJpy: mintPaidCostCapMicroJpy(orihimeConfig.budget.verifiedRevenueFloorMicroJpyPerCredit, orihimeConfig.budget.marginBasisPoints) });
+  return {application,orihime,processor,repository,dispatcher,images,imageLoader,
+    creativeDispatcher: creative?.creativeDispatcher,
+    pricingRecovery: orihimeConfig === undefined ? undefined : new OrihimePricingRecoveryService(repository,orihimeConfig),
+    notifications:new PostgresAgentNotificationRepository(database)};
 }
 
 function parseQuoteRequest(value:unknown): z.infer<typeof agentQuoteRequest> {

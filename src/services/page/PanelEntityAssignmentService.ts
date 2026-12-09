@@ -1,4 +1,5 @@
-import { ConflictError, NotFoundError, ValidationError } from '../../domain/errors/index.js';
+import type { DatabaseClient } from '../../lib/db.js';
+import { ConfigurationError, ConflictError, NotFoundError, ValidationError } from '../../domain/errors/index.js';
 import type {
   PanelEntityAssignment,
   PanelEntityStateReference,
@@ -8,6 +9,7 @@ import type { PanelEntityAssignmentRepository } from '../../repositories/PanelEn
 export type { PanelEntityAssignment };
 
 export interface PanelEntityAssignmentServicePort {
+  bindToTransaction?(client: DatabaseClient): PanelEntityAssignmentServicePort;
   replacePanelEntityAssignments(
     userId: string,
     panelId: string,
@@ -23,6 +25,11 @@ export interface PanelEntityAssignmentServicePort {
  */
 export class PanelEntityAssignmentService implements PanelEntityAssignmentServicePort {
   public constructor(private readonly panelEntityAssignmentRepository: PanelEntityAssignmentRepository) {}
+
+  public bindToTransaction(client: DatabaseClient): PanelEntityAssignmentServicePort {
+    if (this.panelEntityAssignmentRepository.bindToTransaction === undefined) throw new ConfigurationError('Assignment transaction binding is unavailable');
+    return new PanelEntityAssignmentService(this.panelEntityAssignmentRepository.bindToTransaction(client));
+  }
 
   public async replacePanelEntityAssignments(
     userId: string,

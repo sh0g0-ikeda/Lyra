@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseAgentCommand } from '../../../src/domain/agent/AgentCommand.js';
+import { agentPresentationOperation, parseAgentCommand } from '../../../src/domain/agent/AgentCommand.js';
 const id = '11111111-1111-4111-8111-111111111111';
 describe('作品専用のエージェント操作', () => {
   it('キャラ更新の場合に既存の入力検証を適用する', () => {
@@ -21,5 +21,56 @@ describe('作品専用のエージェント操作', () => {
   });
   it('新キャラの生成参照は既存IDまたは先行作成操作だけを指せる', () => {
     expect(parseAgentCommand({ operation: 'generate_reference', target_id: id, payload: { instructions: '正面', source_artifact_ids: [], created_by_item: id } })).toMatchObject({ operation: 'generate_reference' });
+  });
+  it('既存画面の4つの自動入力を内部ツールとして検証する', () => {
+    const commands = [
+      { operation: 'autofill_episode_characters', target_id: id, payload: { include_appearance_review: true } },
+      { operation: 'generate_episode_page_skeleton', target_id: id, payload: { overwrite_existing: true, preserve_generated_images: true, apply_production_notes: false, language: 'ja' } },
+      { operation: 'autofill_episode_pages_from_story', target_id: id, payload: { language: 'ja', state_autofill_enabled: true } },
+      { operation: 'autofill_page_from_scenes', target_id: id, payload: { language: 'ja' } },
+    ] as const;
+    expect(commands.map((command) => parseAgentCommand(command).operation)).toEqual(commands.map((command) => command.operation));
+  });
+  it('内部自動入力の正式コマンドを旧APKが読める表示操作と区別する', () => {
+    expect(agentPresentationOperation(parseAgentCommand({ operation: 'autofill_episode_characters', target_id: id, payload: { include_appearance_review: true } }))).toBe('create_entity');
+    expect(agentPresentationOperation(parseAgentCommand({ operation: 'generate_episode_page_skeleton', target_id: id, payload: { overwrite_existing: false, preserve_generated_images: true, apply_production_notes: false, language: 'ja' } }))).toBe('page_structure');
+    expect(agentPresentationOperation(parseAgentCommand({ operation: 'autofill_episode_pages_from_story', target_id: id, payload: { language: 'ja' } }))).toBe('update_panel');
+    expect(agentPresentationOperation(parseAgentCommand({ operation: 'autofill_page_from_scenes', target_id: id, payload: { language: 'ja' } }))).toBe('update_panel');
+  });
+  it('章話・状態・シーン・ページ管理をexact work actionとして検証する', () => {
+    expect(parseAgentCommand({ operation: 'execute_work_action', target_id: id,
+      payload: { action: 'create_episode', input: { order: 1, estimated_pages: 8 } } })).toMatchObject({
+      operation: 'execute_work_action', payload: { action: 'create_episode' },
+    });
+    expect(parseAgentCommand({ operation: 'execute_work_action', target_id: id,
+      payload: { action: 'replace_panel_entities', panel_id: id, input: { entities: [] } } })).toMatchObject({
+      operation: 'execute_work_action', payload: { action: 'replace_panel_entities' },
+    });
+    expect(() => parseAgentCommand({ operation: 'execute_work_action', target_id: id,
+      payload: { action: 'update_entity_state', state_id: 'not-an-id', input: { name: '戦闘' } } })).toThrow();
+  });
+  it('添付referenceはartifact IDとserver解決対象だけを受理する', () => {
+    expect(parseAgentCommand({ operation: 'execute_work_action', target_id: id,
+      payload: { action: 'analyze_reference_attachment', artifact_id: id } })).toMatchObject({
+      payload: { action: 'analyze_reference_attachment', artifact_id: id },
+    });
+    expect(parseAgentCommand({ operation: 'execute_work_action', target_id: id,
+      payload: { action: 'confirm_reference_attachment', artifact_id: id, artifact_revision: 1,
+        keep_ref_ids: ['official-ref'], primary: { source: 'attachment' } } })).toMatchObject({
+      payload: { action: 'confirm_reference_attachment', artifact_revision: 1 },
+    });
+    expect(() => parseAgentCommand({ operation: 'execute_work_action', target_id: id,
+      payload: { action: 'confirm_reference_attachment', artifact_id: id, artifact_revision: 1,
+        keep_ref_ids: [], primary: { source: 'existing', ref_id: 'private/key.png' }, s3_key: 'private/key.png' } })).toThrow();
+  });
+  it('外見解析の自由記述と配列候補を値を変えずに承認対象へ保持する', () => {
+    expect(parseAgentCommand({ operation: 'execute_work_action', target_id: id,
+      payload: { action: 'apply_entity_appearance_review', field: 'hair.color', value: 'dark auburn streaks' } }))
+      .toMatchObject({ payload: { field: 'hair.color', value: 'dark auburn streaks' } });
+    expect(parseAgentCommand({ operation: 'execute_work_action', target_id: id,
+      payload: { action: 'apply_entity_appearance_review', field: 'character_identity.aliases', value: ['リラ', 'Lyla'] } }))
+      .toMatchObject({ payload: { field: 'character_identity.aliases', value: ['リラ', 'Lyla'] } });
+    expect(() => parseAgentCommand({ operation: 'execute_work_action', target_id: id,
+      payload: { action: 'apply_entity_appearance_review', field: 'hair.color', value: 'x'.repeat(501) } })).toThrow();
   });
 });

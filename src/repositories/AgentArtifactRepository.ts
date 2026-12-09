@@ -11,6 +11,7 @@ export type AgentArtifactStatus = 'available' | 'candidate' | 'adopted' | 'disca
 export type AgentArtifactKind = 'reference' | 'candidate';
 export type AgentArtifactPurpose = 'character' | 'appearance' | 'composition' | 'style' | 'result';
 export type AgentArtifactMimeType = 'image/jpeg' | 'image/png' | 'image/webp';
+export type AgentArtifactIngestTrust = 'user_upload' | 'trusted_saved';
 export interface AgentArtifactWorkScope { actorUserId: string; organizationId: string | null; workId: string }
 export interface AgentArtifactScope extends AgentArtifactWorkScope { chatId: string }
 export interface AgentArtifactActorScope { actorUserId: string; organizationId: string | null }
@@ -96,18 +97,20 @@ export class PostgresAgentArtifactRepository {
   }
 
   public async reserveUpload(input: AgentArtifactScope & {
-    id: string; clientRequestId: string; purpose: Exclude<AgentArtifactPurpose, 'result'>;
-    mimeType: AgentArtifactMimeType; sizeBytes: number; contentSha256: string;
+    id: string; clientRequestId: string; purpose: AgentArtifactPurpose;
+    mimeType: AgentArtifactMimeType; sizeBytes: number; contentSha256: string; ingestTrust?: AgentArtifactIngestTrust;
   }): Promise<{ artifact: AgentArtifactRecord; shouldStore: boolean }> {
     return this.client.transaction(async (client) => {
+      const ingestTrust = input.ingestTrust ?? 'user_upload';
       await this.requireCurrentScope(input, client, true);
       await client.query(
         `INSERT INTO agent_image_artifacts(
            id,chat_id,owner_user_id,organization_id,work_id,kind,status,purpose,mime_type,size_bytes,
-           upload_state,client_request_id,content_sha256
-         ) VALUES($1,$2,$3,$4,$5,'reference','available',$6,$7,$8,'pending',$9,$10)
+           upload_state,client_request_id,content_sha256,provenance
+         ) VALUES($1,$2,$3,$4,$5,'reference','available',$6,$7,$8,'pending',$9,$10,$11::jsonb)
          ON CONFLICT(chat_id,owner_user_id,client_request_id) WHERE client_request_id IS NOT NULL DO NOTHING`,
-        [input.id,input.chatId,input.actorUserId,input.organizationId,input.workId,input.purpose,input.mimeType,input.sizeBytes,input.clientRequestId,input.contentSha256],
+        [input.id,input.chatId,input.actorUserId,input.organizationId,input.workId,input.purpose,input.mimeType,input.sizeBytes,input.clientRequestId,input.contentSha256,
+          JSON.stringify(ingestTrust === 'trusted_saved' ? { ingest_trust: 'trusted_saved' } : {})],
       );
       const result = await client.query<ArtifactRow>(
         `SELECT artifact.* FROM agent_image_artifacts artifact
@@ -118,7 +121,8 @@ export class PostgresAgentArtifactRepository {
       const row = result.rows[0];
       if (row === undefined) throw new ConflictError('Image upload intent could not be saved');
       if (row.work_id !== input.workId || row.organization_id !== input.organizationId || row.purpose !== input.purpose
-        || row.mime_type !== input.mimeType || row.size_bytes !== input.sizeBytes || row.content_sha256 !== input.contentSha256) {
+        || row.mime_type !== input.mimeType || row.size_bytes !== input.sizeBytes || row.content_sha256 !== input.contentSha256
+        || artifactIngestTrust(row.provenance) !== ingestTrust) {
         throw new ConflictError('Image upload request was already used with different content');
       }
       if (row.upload_state === 'pending') {
@@ -478,6 +482,31 @@ export class PostgresAgentArtifactRepository {
     return bound === undefined ? this.client.transaction(work) : work(bound);
   }
 
+  public async markUploadedReferenceAdopted(scope: AgentArtifactScope, input: {
+    artifactId:string;entityId:string;expectedRevision:number;expectedTargetRevision:string;idempotencyKey:string;
+  },client:DatabaseClient):Promise<AgentArtifactRecord>{
+    const current=await this.findScoped(scope,input.artifactId,client,true);
+    if(current.kind==='reference'&&current.status==='available'&&current.targetType==='entity'){
+      if(current.targetId===input.entityId&&current.targetRevision===input.expectedTargetRevision
+        && current.revision===input.expectedRevision+1)return current;
+      throw new ConflictError('Uploaded reference is already bound');
+    }
+    if(current.kind!=='reference'||current.status!=='available'||current.targetType!==null||current.targetId!==null
+      ||current.revision!==input.expectedRevision||current.uploadState!=='ready'||current.s3Key===null
+      ||current.sizeBytes<=0||current.sizeBytes>5*1024*1024){
+      throw new ConflictError('Uploaded reference is stale or unavailable');
+    }
+    const result=await client.query<ArtifactRow>(
+      `UPDATE agent_image_artifacts SET target_type='entity',target_id=$2::uuid,target_revision=$3,
+         revision=revision+1,updated_at=NOW()
+       WHERE id=$1::uuid AND kind='reference' AND status='available' AND target_type IS NULL AND target_id IS NULL
+         AND revision=$4 AND upload_state='ready' AND size_bytes>0 AND size_bytes<=$5 RETURNING *`,
+      [input.artifactId,input.entityId,input.expectedTargetRevision,input.expectedRevision,5*1024*1024],
+    );
+    if(result.rows[0]===undefined)throw new ConflictError('Uploaded reference changed; review it again');
+    return mapArtifact(result.rows[0]);
+  }
+
   public async setReview(scope: AgentArtifactScope, id: string, review: AgentArtifactReview, client: DatabaseClient = this.client): Promise<AgentArtifactRecord> {
     await this.requireCurrentScope(scope, client);
     const result = await client.query<ArtifactRow>(
@@ -627,6 +656,9 @@ function stringArray(value: unknown): string[] {
 }
 function record(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+function artifactIngestTrust(value: unknown): AgentArtifactIngestTrust {
+  return record(value).ingest_trust === 'trusted_saved' ? 'trusted_saved' : 'user_upload';
 }
 function review(value: unknown): AgentArtifactReview | null {
   const parsed = record(value);

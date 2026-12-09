@@ -10,7 +10,7 @@ suite('永久削除スキーマの起動検証', () => {
     db = await createSyntheticPostgresDatabase({ databaseUrl: process.env.DATABASE_URL!, prefix: 'releasecompat' });
     await runPendingMigrations(db.database);
   }, 120000);
-  afterAll(async () => { await db?.close(); });
+  afterAll(async () => { await db?.close(); }, 120_000);
   it('050が実スキーマで確認された場合にだけ作品削除を有効にする', async () => {
     const runtime = await attestRuntimeSchema(db.database);
     expect(runtime.capabilities.workDeletion).toBe(true);

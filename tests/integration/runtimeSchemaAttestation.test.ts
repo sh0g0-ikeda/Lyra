@@ -12,6 +12,7 @@ import {
   describeRuntimeSchema,
   prepareCanonicalRuntimeSchema,
   readRuntimeSchemaCatalog,
+  ORIHIME_BUDGET_RUNTIME_MIGRATIONS,
   WORK_CHAT_AGENT_RUNTIME_MIGRATIONS,
   WORK_BOOTSTRAP_RUNTIME_MIGRATIONS,
 } from '../../src/lib/runtimeSchemaAttestation.js';
@@ -43,7 +44,7 @@ describePostgres('runtime schema attestation PostgreSQL boundary', () => {
     for (const pool of pools) await pool.end();
     for (const schema of schemas) await admin.query(`DROP SCHEMA ${schema} CASCADE`);
     await admin.end();
-  });
+  }, 120_000);
 
   it('055の前後で旧機能を起動でき一括生成は正確な追加schemaがある場合のみ許可する', async () => {
     const { database, pool } = await isolatedDatabase('batch55');
@@ -137,6 +138,33 @@ describePostgres('runtime schema attestation PostgreSQL boundary', () => {
       expect(WORK_CHAT_AGENT_RUNTIME_MIGRATIONS.at(-1)).toBe('061_add_agent_worker_notifications.sql');
 
       await pool.query('DROP INDEX agent_generation_dispatches_claim');
+      await expect(attestRuntimeSchema(database)).rejects.toThrow('SCHEMA_UNSUPPORTED');
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('062なしと完全な062の両方を認定し、欠損したbudget catalogは拒否する', async () => {
+    const { database, pool } = await isolatedDatabase('orihime_budget');
+    const directory = await mkdtemp(join(tmpdir(), 'lyra-pre-orihime-budget-'));
+    try {
+      for (const filename of await readdir(join(process.cwd(), 'migrations'))) {
+        if (/^0(?:0[1-9]|[1-5][0-9]|6[01])_.+\.sql$/u.test(filename)) {
+          await copyFile(join(process.cwd(), 'migrations', filename), join(directory, filename));
+        }
+      }
+      await withPostgresTestMigrationLock(admin, () => runPendingMigrations(database, { migrationsDir: directory }));
+      const before = await attestRuntimeSchema(database);
+      expect(before.capabilities.workChatAgent).toBe(true);
+      expect(before.capabilities.orihimeBudget).toBeUndefined();
+
+      await copyFile(join(process.cwd(), 'migrations', '062_add_orihime_budget.sql'), join(directory, '062_add_orihime_budget.sql'));
+      await withPostgresTestMigrationLock(admin, () => runPendingMigrations(database, { migrationsDir: directory }));
+      const after = await attestRuntimeSchema(database);
+      expect(after.capabilities.orihimeBudget).toBe(true);
+      expect(ORIHIME_BUDGET_RUNTIME_MIGRATIONS.at(-1)).toBe('062_add_orihime_budget.sql');
+
+      await pool.query('DROP INDEX orihime_budget_reservations_held');
       await expect(attestRuntimeSchema(database)).rejects.toThrow('SCHEMA_UNSUPPORTED');
     } finally {
       await rm(directory, { recursive: true, force: true });
@@ -246,6 +274,14 @@ describePostgres('runtime schema attestation PostgreSQL boundary', () => {
       const afterWorkChatAgent = await attestRuntimeSchema(database);
       expect(afterWorkChatAgent.repositoryProfile).toBe(before.repositoryProfile);
       expect(afterWorkChatAgent.capabilities.workChatAgent).toBe(true);
+      await copyFile(
+        join(process.cwd(), 'migrations', '062_add_orihime_budget.sql'),
+        join(directory, '062_add_orihime_budget.sql'),
+      );
+      await withPostgresTestMigrationLock(admin, () => runPendingMigrations(database, { migrationsDir: directory }));
+      const afterOrihimeBudget = await attestRuntimeSchema(database);
+      expect(afterOrihimeBudget.repositoryProfile).toBe(before.repositoryProfile);
+      expect(afterOrihimeBudget.capabilities.orihimeBudget).toBe(true);
     } finally { await rm(directory, { recursive: true, force: true }); }
   }, 120_000);
 

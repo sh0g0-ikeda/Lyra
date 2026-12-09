@@ -32,6 +32,9 @@ export interface GenerationQuoteServiceDependencies {
 }
 
 interface AgentAcceptanceContext { candidate: AgentCandidateAdmission; leaseToken: string }
+interface LinkedAgentAcceptanceContext {
+  onJobPersisted(client: DatabaseClient, jobId: string): Promise<void>;
+}
 
 /** A quote check and legacy enqueue are NOT atomic; all accepted writes share one client here. */
 export class GenerationQuoteService {
@@ -83,10 +86,19 @@ export class GenerationQuoteService {
     return this.acceptInternal(input.userId,input.quoteId,input.quoteToken,input.requestKey,input.organizationId,
       {candidate,leaseToken:input.leaseToken});
   }
+  /** Server-only import admission. The approved agent step link is committed in
+   * the same transaction as the quote, job and credit ledger. */
+  public async acceptLinkedImport(input: { userId: string; quoteId: string; quoteToken: string; requestKey: string;
+    organizationId: string | null; onJobPersisted(client: DatabaseClient, jobId: string): Promise<void> }): Promise<GenerationQuoteReceipt> {
+    if (this.dependencies.agentEnabled !== true) throw new ConflictError('Work chat generation is disabled');
+    return this.acceptInternal(input.userId,input.quoteId,input.quoteToken,input.requestKey,input.organizationId,
+      undefined,{onJobPersisted:input.onJobPersisted});
+  }
   private async acceptInternal(userId: string, quoteId: string, quoteToken: string, requestKey: string,
-    organizationId: string | null, agent?: AgentAcceptanceContext): Promise<GenerationQuoteReceipt> {
+    organizationId: string | null, agent?: AgentAcceptanceContext, linked?: LinkedAgentAcceptanceContext): Promise<GenerationQuoteReceipt> {
     const initial=await this.repository.find(this.dependencies.database,userId,organizationId,quoteId,{tokenHash:hashQuoteToken(quoteToken)});
     if (agent === undefined && initial.plan.snapshot.agentInput !== undefined) throw new ConflictError('Agent quotes require an approved agent execution');
+    if (linked !== undefined && initial.plan.operation !== 'entity_import_analysis') throw new ConflictError('Only import analysis supports linked agent admission');
     let prepared:PreparedGenerationQuoteSource=null;
     if(initial.acceptedJobId===null){
       this.ensureEnabled();
@@ -108,13 +120,15 @@ export class GenerationQuoteService {
         if(quote.acceptedJobId !== null){
           if(quote.requestKey !== requestKey) throw new ConflictError('Quote already accepted; reconcile its existing receipt');
           if(agent !== undefined) await new AgentGenerationAdmissionRepository(bindTransaction(client)).assertReplay(client,quote,agent.candidate);
+          if(linked !== undefined)await linked.onJobPersisted(client,quote.acceptedJobId);
           return this.repository.receipt(client,userId,organizationId,quoteId);
         }
         this.ensureEnabled();
         assertQuoteMatchesRequiredImageModel(quote.plan, this.dependencies.requiredImageModel);
         if(quote.expiresAt.getTime()<=Date.now()) throw new ConflictError('Generation quote expired; request a new quote');
         await this.repository.assertUnusedRequestKey(client,quote,requestKey);
-        await this.admit(client,quote,prepared,requestKey,agent);
+        const jobId=await this.admit(client,quote,prepared,requestKey,agent);
+        if(linked !== undefined)await linked.onJobPersisted(client,jobId);
         return this.repository.receipt(client,userId,organizationId,quoteId);
       });
     } catch(error) {
@@ -137,7 +151,7 @@ export class GenerationQuoteService {
     if(result.quote.acceptedJobId !== null) await this.dispatchSafely(quoteId);
     return result;
   }
-  private async admit(client: DatabaseClient, quote: GenerationQuote, prepared: PreparedGenerationQuoteSource, requestKey: string, agent?: AgentAcceptanceContext): Promise<void> {
+  private async admit(client: DatabaseClient, quote: GenerationQuote, prepared: PreparedGenerationQuoteSource, requestKey: string, agent?: AgentAcceptanceContext): Promise<string> {
     const bound=bindTransaction(client);
     const plan=quote.plan;
     const approvedInput=agent === undefined ? undefined : await new AgentGenerationAdmissionRepository(bound).approvedInputs(client,quote,agent.candidate,agent.leaseToken);
@@ -172,6 +186,7 @@ export class GenerationQuoteService {
     // observe a pending agent quote and send it to an official-image worker.
     await this.repository.markAccepted(client,quote.id,job.id,requestKey,agent !== undefined);
     if(agent !== undefined) await new AgentGenerationAdmissionRepository(bound).bindAccepted(client,quote,agent.candidate,job.id,requestKey);
+    return job.id;
   }
   private async requireScope(client: DatabaseClient,userId: string,organizationId: string|null): Promise<void> {
     if(organizationId!==null){const bound=bindTransaction(client);await new OrganizationService(new PostgresOrganizationRepository(bound,bound)).requireMembership(organizationId,userId,'generate',client);}

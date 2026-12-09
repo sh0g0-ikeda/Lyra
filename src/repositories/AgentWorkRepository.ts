@@ -10,7 +10,7 @@ import { assertLegacyPersonalWriteAllowed } from './LegacyAccountDeletionWriteFe
 
 export interface AgentWorkScope extends AgentActorScope { workId: string }
 export type AgentSnapshotKind = 'work' | 'chapter' | 'episode' | 'entity' | 'page' | 'episode_pages';
-type ContentTable = 'works' | 'chapters' | 'episodes' | 'entities' | 'pages' | 'panels' | 'panel_frames' | 'balloons';
+type ContentTable = 'works' | 'chapters' | 'episodes' | 'entities' | 'pages' | 'panels' | 'panel_frames' | 'balloons' | 'scenes' | 'entity_states' | 'reference_sets';
 type ContentRow = Record<string, unknown>;
 export interface AgentResourceSnapshot {
   kind: AgentSnapshotKind; id: string; workId: string;
@@ -56,7 +56,7 @@ export class PostgresAgentWorkRepository {
     return result.rows[0].page_id;
   }
 
-  public async snapshot(scope: AgentWorkScope, kind: AgentSnapshotKind, id: string, lock = false): Promise<AgentResourceSnapshot> {
+  public async snapshot(scope: AgentWorkScope, kind: AgentSnapshotKind, id: string, lock = false, creativeDetails = false): Promise<AgentResourceSnapshot> {
     await this.requireWork(scope, lock);
     const tables: AgentResourceSnapshot['tables'] = {};
     if (kind === 'work') {
@@ -84,9 +84,41 @@ export class PostgresAgentWorkRepository {
       }
     }
     if (kind !== 'episode_pages' && Object.values(tables)[0]?.length === 0) throw new NotFoundError('Editing target not found');
+    // Only the v2 creative actions extend their approval fence. Existing v1
+    // hashes and undo journals retain their exact historical projection.
+    if (creativeDetails) await this.addCreativeDetails(scope, kind, id, tables, lock);
     const snapshot = { kind, id, workId: scope.workId, tables };
     canonicalJson(snapshot);
     return snapshot;
+  }
+
+  private async addCreativeDetails(scope: AgentWorkScope, kind: AgentSnapshotKind, id: string,
+    tables: AgentResourceSnapshot['tables'], lock: boolean): Promise<void> {
+    if (kind === 'entity') {
+      tables.entity_states = await this.rows('entity_states', 't.entity_id=$1::uuid', [id], lock);
+      tables.reference_sets = await this.rows('reference_sets', 't.entity_id=$1::uuid', [id], lock);
+      return;
+    }
+    if (kind === 'page' || kind === 'episode_pages') return;
+    // Sibling ordering and cross-chapter moves depend on the hierarchy, while
+    // deleting a parent must detect changes anywhere in the affected subtree.
+    tables.chapters = await this.rows('chapters', 't.work_id=$1::uuid', [scope.workId], lock);
+    tables.episodes = await this.rows('episodes', 't.chapter_id=ANY($1::uuid[])', [tables.chapters.map(rowId)], lock);
+    const episodeIds = tables.episodes.filter((row) => kind === 'work'
+      || (kind === 'chapter' ? row.chapter_id === id : row.id === id)).map(rowId);
+    tables.scenes = await this.rows('scenes', 't.episode_id=ANY($1::uuid[])', [episodeIds], lock);
+    tables.pages = await this.rows('pages', 't.episode_id=ANY($1::uuid[])', [episodeIds], lock);
+    const pageIds = tables.pages.map(rowId);
+    for (const table of ['panels', 'panel_frames', 'balloons'] as const) {
+      tables[table] = await this.rows(table, 't.page_id=ANY($1::uuid[])', [pageIds], lock);
+    }
+    tables.entity_states = await this.rows('entity_states', 't.scene_id=ANY($1::uuid[])', [tables.scenes.map(rowId)], lock);
+    if (kind === 'work') {
+      tables.entities = await this.rows('entities', 't.work_id=$1::uuid', [scope.workId], lock);
+      const ids = tables.entities.map(rowId);
+      tables.entity_states = await this.rows('entity_states', 't.entity_id=ANY($1::uuid[])', [ids], lock);
+      tables.reference_sets = await this.rows('reference_sets', 't.entity_id=ANY($1::uuid[])', [ids], lock);
+    }
   }
 
   public async requirePagesIdle(snapshot: AgentResourceSnapshot): Promise<void> {

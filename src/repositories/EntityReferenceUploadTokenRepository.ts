@@ -4,7 +4,7 @@ import type {
   EntityReferenceUploadPurpose,
   EntityReferenceUploadToken,
 } from '../domain/types/entityReferenceUpload.js';
-import { ConfigurationError, ForbiddenError } from '../domain/errors/index.js';
+import { ConfigurationError, ConflictError, ForbiddenError } from '../domain/errors/index.js';
 import type { DatabaseClient, TransactionRunner } from '../lib/db.js';
 import {
   CANONICAL_REPOSITORY_SCHEMA_PROFILE,
@@ -35,6 +35,7 @@ export interface EntityReferenceUploadTokenRepository {
   create(input: CreateEntityReferenceUploadTokenInput): Promise<EntityReferenceUploadToken>;
   inspect(input: ConsumeEntityReferenceUploadTokenInput): Promise<EntityReferenceUploadToken | null>;
   consume(input: ConsumeEntityReferenceUploadTokenInput): Promise<EntityReferenceUploadToken | null>;
+  createOrRefreshTrusted?(input:CreateEntityReferenceUploadTokenInput):Promise<EntityReferenceUploadToken>;
 }
 
 interface EntityReferenceUploadTokenRow extends QueryResultRow {
@@ -69,6 +70,25 @@ export class PostgresEntityReferenceUploadTokenRepository implements EntityRefer
       await assertLegacyEntityReferenceUploadAdmission(transactionClient, input);
       return this.createWithAdmission(transactionClient, input);
     });
+  }
+
+  public async createOrRefreshTrusted(input:CreateEntityReferenceUploadTokenInput):Promise<EntityReferenceUploadToken>{
+    const result=await this.client.query<EntityReferenceUploadTokenRow>(
+      `INSERT INTO entity_reference_upload_tokens(token_hash,user_id,organization_id,entity_id,purpose,mime_type,size_bytes,s3_key,expires_at)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+       ON CONFLICT(token_hash) DO UPDATE SET expires_at=EXCLUDED.expires_at
+       WHERE entity_reference_upload_tokens.user_id=EXCLUDED.user_id
+         AND entity_reference_upload_tokens.organization_id IS NOT DISTINCT FROM EXCLUDED.organization_id
+         AND entity_reference_upload_tokens.entity_id IS NOT DISTINCT FROM EXCLUDED.entity_id
+         AND entity_reference_upload_tokens.purpose=EXCLUDED.purpose
+         AND entity_reference_upload_tokens.mime_type=EXCLUDED.mime_type
+         AND entity_reference_upload_tokens.size_bytes=EXCLUDED.size_bytes
+         AND entity_reference_upload_tokens.s3_key=EXCLUDED.s3_key
+         AND entity_reference_upload_tokens.consumed_at IS NULL
+       RETURNING *`,[input.tokenHash,input.userId,input.organizationId,input.entityId,input.purpose,input.mimeType,
+        input.sizeBytes,input.s3Key,input.expiresAt]);
+    if(result.rows[0]===undefined)throw new ConflictError('Trusted reference upload was already consumed or changed');
+    return mapEntityReferenceUploadTokenRow(result.rows[0]);
   }
 
   private async createWithAdmission(

@@ -13,6 +13,7 @@ import { agentMessageReceiptSchema, agentMessagesResponseSchema } from '../../pa
 import { AgentProposalContextRepository } from '../../src/repositories/AgentProposalContextRepository.js';
 import { createWorkChatAgentRuntime } from '../../src/infrastructure/agent/WorkChatAgentRuntime.js';
 import { env } from '../../src/lib/env.js';
+import { assessSavedPageGeneration } from '../../src/services/page/PageGenerationReadiness.js';
 
 const pgDescribe = process.env.APP_ENV === 'test' && process.env.DATABASE_URL ? describe : describe.skip;
 pgDescribe('制作エージェントの作品内文脈取得', () => {
@@ -45,6 +46,31 @@ pgDescribe('制作エージェントの作品内文脈取得', () => {
   function reader(): AgentContextService {
     return new AgentContextService(db, { signedUrl: async (key) => `https://signed.invalid/${key}`, artifact: async () => { throw new Error('unexpected artifact'); } });
   }
+  it('v2のジョブ検索は同じ作品だけを返し内部paramsや別作品のジョブを漏らさない', async () => {
+    const f = await fixture(); const other = await fixture(); const ownJob = randomUUID(), otherJob = randomUUID();
+    for (const [jobId, actor, pageId] of [[ownJob, f.actorUserId, f.page], [otherJob, f.actorUserId, other.page]]) {
+      await pool.query("INSERT INTO generation_jobs(id,user_id,job_type,status,credit_cost,params) VALUES($1,$2,'page_generate','queued',0,$3::jsonb)",
+        [jobId, actor, JSON.stringify({ page_id: pageId, private_provider_body: 'must-not-leak', s3_key: 'private.png' })]);
+    }
+    const v2 = new AgentContextService(db, { signedUrl: async () => '', artifact: async () => { throw new Error('unused'); } }, 'canonical', () => true);
+    const listed = await v2.read(f, { tool: 'list_jobs', target_id: null, query: '', cursor: null });
+    expect(listed.data).toMatchObject({ items: [{ id: ownJob, status: 'queued' }], next_cursor: null });
+    expect(JSON.stringify(listed)).not.toContain('must-not-leak');
+    expect(JSON.stringify(listed)).not.toContain(otherJob);
+    await expect(v2.read(f, { tool: 'get_job', target_id: otherJob, query: '', cursor: null })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(reader().read(f, { tool: 'list_jobs', target_id: null, query: '', cursor: null })).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+  });
+  it('生成前診断は既存blocker検査を使い別作品を拒否してジョブや課金を作らない', async () => {
+    const f = await fixture(); const other = await fixture();
+    const assess = vi.fn((scope: { actorUserId: string; organizationId: string | null }, pageId: string) => assessSavedPageGeneration(db, scope.actorUserId, pageId, scope.organizationId, true));
+    const v2 = new AgentContextService(db, { signedUrl: async () => '', artifact: async () => { throw new Error('unused'); } }, 'canonical', () => true, { page: assess });
+    const result = await v2.read(f, { tool: 'get_generation_readiness', target_id: f.page, query: '', cursor: null });
+    expect(result.data).toMatchObject({ ready: false, blockers: expect.arrayContaining([expect.objectContaining({ code: 'FRAME_REQUIRED' })]) });
+    await expect(v2.read(f, { tool: 'get_generation_readiness', target_id: other.page, query: '', cursor: null })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(assess).toHaveBeenCalledTimes(1);
+    expect((await pool.query('SELECT id FROM generation_jobs WHERE user_id=$1', [f.actorUserId])).rows).toHaveLength(0);
+    expect((await pool.query('SELECT id FROM credit_ledger WHERE user_id=$1', [f.actorUserId])).rows).toHaveLength(0);
+  });
   function application(enabled = true): AgentApplicationService {
     return new AgentApplicationService({enabled,database:db,repository:new PostgresAgentRepository(db),
       artifacts:new AgentArtifactService(new PostgresAgentArtifactRepository(db),{signedUrl:async(key)=>`https://signed.invalid/${key}`,store:async()=>{throw new Error('not uploading');}}),
@@ -160,5 +186,23 @@ pgDescribe('制作エージェントの作品内文脈取得', () => {
       text += data.content_json; cursor = data.next_cursor; count += 1;
     } while (cursor !== null);
     expect(count).toBeGreaterThan(1); expect(JSON.parse(text)).toMatchObject({ storyFullDraft: '原稿'.repeat(20000) });
+  });
+  it('v2では編集対象のsceneとentity stateを読み旧contextの形を維持する', async () => {
+    const f = await fixture(); const sceneId = randomUUID(); const stateId = randomUUID();
+    await pool.query("UPDATE episodes SET story_full_draft='短い原稿' WHERE id=$1", [f.episode]);
+    await pool.query('INSERT INTO scenes(id,episode_id,"order",location) VALUES($1,$2,1,$3)', [sceneId, f.episode, '学校']);
+    await pool.query('INSERT INTO entity_states(id,entity_id,scene_id,hair_note) VALUES($1,$2,$3,$4)', [stateId, f.entity, sceneId, '赤い髪']);
+    const images = { signedUrl: vi.fn(), artifact: vi.fn() };
+    const next = new AgentContextService(db, images, 'canonical', () => true);
+    const current = new AgentContextService(db, images);
+    const episode = await next.read(f, { tool: 'get_story', target_id: f.episode, query: 'episode', cursor: null });
+    expect(JSON.parse((episode.data as { content_json: string }).content_json)).toMatchObject({
+      story: { storyFullDraft: '短い原稿' }, related: { scenes: [{ id: sceneId, location: '学校' }] },
+    });
+    const entity = await next.read(f, { tool: 'get_entity', target_id: f.entity, query: '', cursor: null });
+    expect(JSON.parse((entity.data as { content_json: string }).content_json)).toMatchObject({ entity_states: [{ id: stateId, hair_note: '赤い髪' }] });
+    const legacy = await current.read(f, { tool: 'get_story', target_id: f.episode, query: 'episode', cursor: null });
+    expect(JSON.parse((legacy.data as { content_json: string }).content_json)).toMatchObject({ storyFullDraft: '短い原稿' });
+    expect(JSON.parse((legacy.data as { content_json: string }).content_json)).not.toHaveProperty('related');
   });
 });

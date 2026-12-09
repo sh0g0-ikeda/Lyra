@@ -364,12 +364,98 @@ export const DEPLOYMENT_DATA_INVARIANT_QUERIES: readonly DeploymentDataInvariant
   },
 ];
 
+export const ORIHIME_BUDGET_DEPLOYMENT_DATA_INVARIANT_QUERIES: readonly DeploymentDataInvariantQuery[] = [
+  {
+    name: 'orihime_budget.initial_grant',
+    sql: `SELECT account.id::text AS id FROM orihime_budget_accounts account
+      LEFT JOIN orihime_budget_funding_lots lot ON lot.account_id=account.id AND lot.funding_kind='promo_initial'
+      GROUP BY account.id HAVING COUNT(lot.id) <> 1 ORDER BY account.id LIMIT $1`,
+  },
+  {
+    name: 'orihime_budget.funding_scope',
+    sql: `SELECT lot.id::text AS id FROM orihime_budget_funding_lots lot
+      INNER JOIN orihime_budget_accounts account ON account.id=lot.account_id
+      INNER JOIN credit_ledger ledger ON ledger.id=lot.source_credit_ledger_id
+      WHERE lot.source_credit_ledger_id IS NOT NULL AND NOT (
+        (account.organization_id IS NULL AND ledger.organization_id IS NULL AND ledger.user_id=account.user_id)
+        OR (account.organization_id IS NOT NULL AND ledger.organization_id=account.organization_id)
+      ) ORDER BY lot.id LIMIT $1`,
+  },
+  {
+    name: 'orihime_budget.funding_conservation',
+    sql: `SELECT lot.id::text AS id FROM orihime_budget_funding_lots lot
+      LEFT JOIN orihime_budget_reservation_allocations allocation ON allocation.funding_lot_id=lot.id
+      LEFT JOIN orihime_budget_reservations reservation ON reservation.id=allocation.reservation_id
+      GROUP BY lot.id HAVING lot.minted_cost_cap_micro_jpy <>
+        lot.available_cost_cap_micro_jpy
+        + COALESCE(SUM(allocation.reserved_micro_jpy-allocation.settled_micro_jpy)
+          FILTER (WHERE reservation.status IN ('reserved','held')),0)
+        + COALESCE(SUM(allocation.settled_micro_jpy)
+          FILTER (WHERE reservation.status='settled'),0)
+      ORDER BY lot.id LIMIT $1`,
+  },
+  {
+    name: 'orihime_budget.reservation_allocations',
+    sql: `SELECT reservation.id::text AS id FROM orihime_budget_reservations reservation
+      LEFT JOIN orihime_budget_reservation_allocations allocation ON allocation.reservation_id=reservation.id
+      GROUP BY reservation.id HAVING
+        COALESCE(SUM(allocation.reserved_micro_jpy),0) <> reservation.maximum_cost_micro_jpy
+        OR (reservation.status='settled' AND COALESCE(SUM(allocation.settled_micro_jpy),0) <> reservation.actual_cost_micro_jpy)
+        OR (reservation.status<>'settled' AND COALESCE(SUM(allocation.settled_micro_jpy),0) <> 0)
+      ORDER BY reservation.id LIMIT $1`,
+  },
+  {
+    name: 'orihime_budget.step_provider_result_scope',
+    sql: `SELECT result.step_id::text AS id FROM orihime_step_provider_results result
+      INNER JOIN orihime_budget_reservations reservation ON reservation.id=result.reservation_id
+      INNER JOIN orihime_budget_accounts account ON account.id=reservation.account_id
+      INNER JOIN agent_run_steps step ON step.id=result.step_id
+      INNER JOIN agent_runs run ON run.id=step.run_id
+      INNER JOIN agent_chat_messages message ON message.id=run.request_message_id
+      WHERE result.reservation_id IS NOT NULL AND (
+        reservation.run_id IS DISTINCT FROM step.run_id
+        OR reservation.call_id IS DISTINCT FROM ('step:' || result.step_id::text || ':' || result.request_hash || ':' || result.occurrence::text)
+        OR message.context->>'origin' IS DISTINCT FROM 'orihime_v2'
+        OR NOT ((run.organization_id IS NULL AND account.organization_id IS NULL AND account.user_id=run.actor_user_id)
+          OR (run.organization_id IS NOT NULL AND account.organization_id=run.organization_id AND account.user_id IS NULL))
+        OR (reservation.status='settled' AND (
+          reservation.actual_cost_micro_jpy IS DISTINCT FROM result.actual_cost_micro_jpy
+          OR reservation.usage_metadata IS DISTINCT FROM result.usage_metadata
+          OR reservation.provider_request_id IS DISTINCT FROM result.provider_request_id
+        ))
+      ) ORDER BY result.step_id LIMIT $1`,
+  },
+  {
+    name: 'orihime_budget.job_provider_result_scope',
+    sql: `SELECT result.job_id::text AS id FROM orihime_job_provider_results result
+      INNER JOIN orihime_budget_reservations reservation ON reservation.id=result.reservation_id
+      WHERE result.reservation_id IS NOT NULL AND (
+        NOT EXISTS (
+          SELECT 1 FROM agent_run_steps step
+          INNER JOIN agent_step_generation_jobs link ON link.step_id=step.id
+          WHERE step.run_id=reservation.run_id AND link.job_id=result.job_id
+        )
+        OR (reservation.status='settled' AND (
+          reservation.actual_cost_micro_jpy IS DISTINCT FROM result.actual_cost_micro_jpy
+          OR reservation.usage_metadata IS DISTINCT FROM result.usage_metadata
+          OR reservation.provider_request_id IS DISTINCT FROM result.provider_request_id
+        ))
+      ) ORDER BY result.job_id LIMIT $1`,
+  },
+];
+
 export async function checkDeploymentDataInvariants(
   database: DatabaseClient,
 ): Promise<DeploymentDataInvariantReport> {
   const violations: DeploymentDataInvariantViolation[] = [];
+  const budgetTable = await database.query<InvariantRow>(
+    "SELECT to_regclass(quote_ident(current_schema()) || '.orihime_budget_accounts')::text AS id",
+  );
+  const queries = budgetTable.rows[0]?.id === null || budgetTable.rows[0]?.id === undefined
+    ? DEPLOYMENT_DATA_INVARIANT_QUERIES
+    : [...DEPLOYMENT_DATA_INVARIANT_QUERIES, ...ORIHIME_BUDGET_DEPLOYMENT_DATA_INVARIANT_QUERIES];
 
-  for (const query of DEPLOYMENT_DATA_INVARIANT_QUERIES) {
+  for (const query of queries) {
     const result = await database.query<InvariantRow>(query.sql, [SAMPLE_LIMIT]);
     if (result.rows.length === 0) {
       continue;
@@ -383,7 +469,7 @@ export async function checkDeploymentDataInvariants(
 
   return {
     ok: violations.length === 0,
-    checkedCount: DEPLOYMENT_DATA_INVARIANT_QUERIES.length,
+    checkedCount: queries.length,
     violations,
   };
 }

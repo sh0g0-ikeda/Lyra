@@ -7,8 +7,13 @@ export function assertAttestedRuntimeCapabilities(runtime: AttestedRuntime, conf
   GENERATION_BATCHES_ENABLED?: boolean;
   WORK_CHAT_AGENT_ENABLED?: boolean;
   WORK_CHAT_AGENT_DRAIN_ENABLED?: boolean;
+  ORIHIME_ENABLED?: boolean;
+  ORIHIME_DRAIN_ENABLED?: boolean;
 }): void {
   assertVerifiedRuntimeProof(runtime);
+  if ((config.ORIHIME_ENABLED === true || config.ORIHIME_DRAIN_ENABLED === true) && runtime.capabilities.orihimeBudget !== true) {
+    throw new ConfigurationError('Orihime requires its attested budget schema (062)');
+  }
   if ((config.WORK_CHAT_AGENT_ENABLED === true || config.WORK_CHAT_AGENT_DRAIN_ENABLED === true) && runtime.capabilities.workChatAgent !== true) {
     throw new ConfigurationError('Work chat agent requires its attested schema');
   }
@@ -84,6 +89,8 @@ interface RuntimeGuardConfig {
   WORK_CHAT_AGENT_ENABLED?: boolean;
   WORK_CHAT_AGENT_DRAIN_ENABLED?: boolean;
   WORK_CHAT_AGENT_QUEUE_URL?: string;
+  ORIHIME_ENABLED?: boolean;
+  ORIHIME_DRAIN_ENABLED?: boolean;
   GENERATION_QUOTES_ENABLED?: boolean;
   GENERATION_JOB_CANCELLATION_ENABLED?: boolean;
   GENERATION_WORKER_WARM_ENABLED?: boolean;
@@ -601,6 +608,10 @@ export function assertWorkChatAgentRuntimeConfig(config: RuntimeGuardConfig): vo
   };
   if (queueIdentity(config.WORK_CHAT_AGENT_QUEUE_URL) === queueIdentity(config.SQS_QUEUE_URL_GENERATION)) {
     throw new ConfigurationError('Work chat agent requires a dedicated queue separate from existing generation workers');
+  }
+  if (config.ORIHIME_ENABLED === true
+    && (!config.ENTITY_IMPORT_ANALYSIS_ENABLED || !config.ENTITY_STATE_REFERENCE_GENERATION_ENABLED)) {
+    throw new ConfigurationError('Orihime reference tools require import analysis and entity state reference generation');
   }
 }
 

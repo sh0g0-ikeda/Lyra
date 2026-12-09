@@ -10,7 +10,7 @@ describe('agent画像の永続保存', () => {
     const sign = vi.fn(async () => 'https://private.invalid/image?signature=fresh');
     const storage = new S3AgentImageStorage({send},{bucketName:'test-private'}, {sign});
     const data = await sharp({create:{width:640,height:960,channels:3,background:'#ff0000'}}).png().toBuffer();
-    const input = {artifactId:randomUUID(),userId:randomUUID(),workId:randomUUID(),data,mimeType:'image/png' as const};
+    const input = {artifactId:randomUUID(),userId:randomUUID(),workId:randomUUID(),data,mimeType:'image/png' as const,ingestTrust:'user_upload' as const};
     const first = await storage.store(input); const second = await storage.store(input);
     expect(first).toEqual(second);
     expect(first.s3Key).toContain(`saved/${input.userId}/agent/${input.workId}/${input.artifactId}/`);
@@ -26,16 +26,27 @@ describe('agent画像の永続保存', () => {
   it('保存先IDの改ざんや画像の実体破損はS3書込み前に拒否する', async () => {
     const send = vi.fn(async (_command: PutObjectCommand) => ({}));
     const storage = new S3AgentImageStorage({send},{bucketName:'test-private'}, {sign:async () => null});
-    const input = {artifactId:randomUUID(),userId:randomUUID(),workId:randomUUID(),data:Buffer.from('not an image'),mimeType:'image/png' as const};
+    const input = {artifactId:randomUUID(),userId:randomUUID(),workId:randomUUID(),data:Buffer.from('not an image'),mimeType:'image/png' as const,ingestTrust:'user_upload' as const};
     await expect(storage.store(input)).rejects.toMatchObject({code:'VALIDATION_ERROR'});
     await expect(storage.store({...input,artifactId:'../other'})).rejects.toMatchObject({code:'VALIDATION_ERROR'});
     expect(send).not.toHaveBeenCalled();
+  });
+  it('user uploadは5MBのまま、trusted saved imageだけ20MBまで保存する', async () => {
+    const send = vi.fn(async () => ({}));
+    const thumbnail = { render: vi.fn(async () => ({ imageData: Buffer.from('thumbnail'), mimeType: 'image/webp' as const })) };
+    const storage = new S3AgentImageStorage({send},{bucketName:'test-private'}, {sign:async () => null}, thumbnail as never);
+    const data = Buffer.concat([Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]),Buffer.alloc(5*1024*1024)]);
+    const base = {artifactId:randomUUID(),userId:randomUUID(),workId:randomUUID(),data,mimeType:'image/png' as const};
+    await expect(storage.store(base)).rejects.toMatchObject({code:'VALIDATION_ERROR'});
+    await expect(storage.store({...base,ingestTrust:'user_upload'})).rejects.toMatchObject({code:'VALIDATION_ERROR'});
+    await expect(storage.store({...base,ingestTrust:'trusted_saved'})).resolves.toBeDefined();
+    expect(send).toHaveBeenCalledTimes(2);
   });
   it('ストレージ失敗の内部情報や署名不能なURLを利用者に露出しない', async () => {
     const send = vi.fn(async () => { throw new Error('secret storage credential'); });
     const storage = new S3AgentImageStorage({send},{bucketName:'test-private'}, {sign:async () => null});
     const data = await sharp({create:{width:2,height:2,channels:3,background:'#ffffff'}}).png().toBuffer();
-    await expect(storage.store({artifactId:randomUUID(),userId:randomUUID(),workId:randomUUID(),data,mimeType:'image/png'}))
+    await expect(storage.store({artifactId:randomUUID(),userId:randomUUID(),workId:randomUUID(),data,mimeType:'image/png',ingestTrust:'user_upload'}))
       .rejects.toThrow('Agent image storage is unavailable');
     await expect(storage.signedUrl('saved/known/image.png')).rejects.toThrow('Agent image URL is unavailable');
   });

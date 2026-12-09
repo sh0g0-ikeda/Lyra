@@ -23,6 +23,8 @@ async function main(): Promise<void> {
     const workerId = randomUUID();
     const workers = Array.from({ length: CHAT_CONCURRENCY }, (_, index) => new AgentRunWorkerService(
       runtime.repository, runtime.processor, notifications ?? runtime.notifications, { workerId: `${workerId}:${index}` },
+      runtime.creativeDispatcher,
+      runtime.pricingRecovery,
     ));
     const loop = new AgentWorkerLoop(workers, runtime.dispatcher, notifications,
       createTaskScaleInProtectionFromEnvironment(process.env));

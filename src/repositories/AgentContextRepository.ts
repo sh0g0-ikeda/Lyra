@@ -20,6 +20,50 @@ export class PostgresAgentContextRepository {
 
   public async authorize(scope: AgentWorkScope): Promise<void> { await this.works.requireWork(scope); }
 
+  public async listJobs(scope: AgentWorkScope, status: string, cursor: string | null): Promise<AgentContextPage> {
+    if (!['', 'queued', 'processing', 'completed', 'failed', 'cancelled'].includes(status)) throw new ValidationError('Invalid job status filter');
+    const offset = parseAgentCursor(cursor);
+    return toPage(await this.scopedJobs(scope, null, status, offset), offset);
+  }
+
+  public async job(scope: AgentWorkScope, jobId: string): Promise<Record<string, unknown>> {
+    const rows = await this.scopedJobs(scope, jobId, '', 0);
+    if (rows[0] === undefined) throw new NotFoundError('Work job not found');
+    return rows[0];
+  }
+
+  private async scopedJobs(scope: AgentWorkScope, jobId: string | null, status: string, offset: number): Promise<Record<string, unknown>[]> {
+    await this.authorize(scope);
+    const found = await this.database.query(`SELECT j.id,j.job_type,j.status,j.credit_cost,j.created_at,j.completed_at,
+      CASE WHEN j.job_type='page_generate' THEN p.id WHEN j.job_type IN ('entity_generate','entity_import_analysis') THEN ent.id ELSE ep.id END AS target_id,
+      CASE WHEN j.job_type='page_generate' THEN p.episode_id WHEN j.job_type IN ('episode_story_autofill','episode_page_skeleton') THEN ep.id ELSE NULL END AS episode_id,
+      j.cancel_requested_at IS NOT NULL AS cancellation_requested
+      FROM generation_jobs j
+      LEFT JOIN pages p ON p.id::text=j.params->>'page_id'
+      LEFT JOIN episodes pe ON pe.id=p.episode_id LEFT JOIN chapters pc ON pc.id=pe.chapter_id
+      LEFT JOIN entities ent ON ent.id::text=j.params->>'entity_id'
+      LEFT JOIN episodes ep ON ep.id::text=j.params->>'episode_id' LEFT JOIN chapters ec ON ec.id=ep.chapter_id
+      WHERE j.organization_id IS NOT DISTINCT FROM $3::uuid AND ($3::uuid IS NOT NULL OR j.user_id=$2::uuid)
+      AND ((j.job_type='page_generate' AND pc.work_id=$1::uuid)
+        OR (j.job_type='entity_generate' AND ent.work_id=$1::uuid)
+        OR (j.job_type IN ('episode_story_autofill','episode_page_skeleton') AND ec.work_id=$1::uuid)
+        OR (j.job_type='entity_import_analysis' AND j.params->>'work_id'=$1::text AND (ent.id IS NULL OR ent.work_id=$1::uuid)))
+      AND ($4::uuid IS NULL OR j.id=$4::uuid) AND ($5='' OR j.status=$5)
+      AND ($4::uuid IS NOT NULL OR NOT EXISTS(SELECT 1 FROM generation_job_history_hides h WHERE h.generation_job_id=j.id AND h.user_id=$2::uuid))
+      ORDER BY j.created_at DESC,j.id DESC LIMIT $6 OFFSET $7`,
+    [scope.workId, scope.actorUserId, scope.organizationId, jobId, status, jobId === null ? AGENT_CONTEXT_PAGE_SIZE + 1 : 1, offset]);
+    return found.rows;
+  }
+
+  public async listGenerationBatches(scope: AgentWorkScope, cursor: string | null): Promise<AgentContextPage> {
+    await this.authorize(scope); const offset = parseAgentCursor(cursor);
+    const found = await this.database.query(`SELECT id AS batch_id,work_id,episode_id,kind,status,maximum_credits,created_at,updated_at
+      FROM generation_batches WHERE work_id=$1::uuid AND organization_id IS NOT DISTINCT FROM $3::uuid
+      AND ($3::uuid IS NOT NULL OR user_id=$2::uuid) ORDER BY created_at DESC,id DESC LIMIT $4 OFFSET $5`,
+    [scope.workId, scope.actorUserId, scope.organizationId, AGENT_CONTEXT_PAGE_SIZE + 1, offset]);
+    return toPage(found.rows, offset);
+  }
+
   public async searchWork(scope: AgentWorkScope, query: string, cursor: string | null): Promise<AgentContextPage> {
     await this.authorize(scope);
     return this.page(`SELECT * FROM (

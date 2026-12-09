@@ -13,6 +13,17 @@ export interface AgentRunNotificationPort {
   recoverMissing(limit: number): Promise<number>;
 }
 
+export interface AgentCreativeJobRedispatchPort {
+  /** Bounded server-only recovery. Implementations must select only jobs linked
+   * to an authorized, non-cancelled agent run and preserve the persisted v2
+   * request origin used by worker metering. */
+  recoverMissing(limit: number): Promise<number>;
+}
+
+export interface AgentPricingRecoveryPort {
+  recoverWaiting(limit: number): Promise<number>;
+}
+
 export interface AgentRunWorkerOptions {
   workerId: string;
   leaseDurationMs?: number;
@@ -41,6 +52,8 @@ export class AgentRunWorkerService {
     private readonly processor: Pick<AgentRunProcessor, 'process'>,
     private readonly notifications: AgentRunNotificationPort,
     private readonly options: AgentRunWorkerOptions,
+    private readonly creativeDispatcher?: AgentCreativeJobRedispatchPort,
+    private readonly pricingRecovery?: AgentPricingRecoveryPort,
   ) {
     if (options.workerId.trim().length === 0 || options.workerId.length > 200) throw new Error('Invalid agent worker ID');
     this.leaseDurationMs = options.leaseDurationMs ?? AGENT_RUN_LEASE_MS;
@@ -69,8 +82,10 @@ export class AgentRunWorkerService {
   private async executeOnce(): Promise<AgentRunWorkerResult> {
     if (this.stopped) return result(0, false, false, 'stopped');
     await this.repository.settleUnauthorizedWaitingRuns(100);
+    const pricingWoken = await this.pricingRecovery?.recoverWaiting(100) ?? 0;
+    await this.creativeDispatcher?.recoverMissing(100).catch(() => 0);
     await this.notifications.recoverMissing(100).catch(() => 0);
-    const woken = await this.repository.wakeCompletedJobRuns(100);
+    const woken = pricingWoken + await this.repository.wakeCompletedJobRuns(100);
     if (this.stopped) return result(woken, false, false, 'stopped');
     const claim = await this.repository.claimNextRun({ workerId: this.options.workerId, leaseDurationMs: this.leaseDurationMs });
     if (claim === null) return result(woken, false, false, 'idle');

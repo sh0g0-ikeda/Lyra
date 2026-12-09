@@ -50,6 +50,23 @@ describe('制作工程内の画面領域', () => {
     await act(async () => renderer!.unmount());
   });
 
+  it('会話が自身でスクロールする場合に入力欄が履歴の外側へ固定される', async () => {
+    let renderer: ReturnType<typeof create>;
+    await act(async () => {
+      renderer = create(<Screen title="チャット" showHeader={false} scroll={false}
+        footer={React.createElement('composer')}>
+        {React.createElement('conversation-list')}
+      </Screen>);
+    });
+    expect(renderer!.root.findAllByType('scroll')).toHaveLength(0);
+    const conversation = renderer!.root.findByType('conversation-list');
+    const composer = renderer!.root.findByType('composer');
+    expect(conversation.parent?.props.style).toEqual(expect.objectContaining({ flex: 1 }));
+    expect(composer.parent).not.toBe(conversation.parent);
+    expect(renderer!.root.findByType('keyboard').findAllByType('composer')).toHaveLength(1);
+    await act(async () => renderer!.unmount());
+  });
+
   it('ゲストのautoと言語chromeは日英選択を反映し、ログイン後auto・none・embeddedは隠す', async () => {
     mocks.session = null;
     mocks.setLanguage.mockImplementation((language: 'ja' | 'en') => { mocks.language = language; });

@@ -26,6 +26,7 @@ const routeMethods = new Set([
 
 const routeMountPrefixes = new Map([
   ['agent.ts', '/api/agent'],
+  ['orihime.ts', '/api/agent'],
   ['accountDeletion.ts', '/api'],
   ['workDeletion.ts', '/api'],
   ['workBootstraps.ts', '/api'],

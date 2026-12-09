@@ -7,6 +7,7 @@ import type { PageGenerationInputSnapshot, PageGenerationMode } from '../domain/
 import type { DatabaseClient, TransactionRunner } from '../lib/db.js';
 import { sanitizePersistedErrorMessage } from '../lib/errorSanitizer.js';
 import { buildPersistedPromptDiagnostics } from '../lib/promptDiagnostics.js';
+import { STORED_RASTER_IMAGE_MAX_BYTES } from '../domain/generation/RasterImageInput.js';
 import {
   enqueueTerminalGenerationJobNotificationAfterRegistryLock,
   lockMobilePushTokenRegistryForTerminalSettlement,
@@ -211,7 +212,7 @@ export class PostgresPageGenerationExecutionRepository implements PageGeneration
       await lockMobilePushTokenRegistryForTerminalSettlement(transactionClient);
       if (input.agentCandidate !== undefined) {
         if (input.artifactMimeType === undefined || input.artifactSizeBytes === undefined || input.artifactThumbnailS3Key === undefined
-          || input.artifactSizeBytes < 1 || input.artifactSizeBytes > 5 * 1024 * 1024) return false;
+          || input.artifactSizeBytes < 1 || input.artifactSizeBytes > STORED_RASTER_IMAGE_MAX_BYTES) return false;
         // Lock and validate every participant before the first write. Returning
         // false after a partial update would commit a released page with no
         // durable artifact/job receipt.
@@ -243,7 +244,7 @@ export class PostgresPageGenerationExecutionRepository implements PageGeneration
            WHERE id=$1::uuid RETURNING id`,
           [input.agentCandidate.artifactId,input.jobId,input.s3Key,input.artifactMimeType,input.artifactSizeBytes,
             JSON.stringify({
-              cdn_url:input.cdnUrl,generation_mode:input.generationMode,generated_at:input.generatedAt,
+              ingest_trust:'trusted_saved',cdn_url:input.cdnUrl,generation_mode:input.generationMode,generated_at:input.generatedAt,
               ...toImageProvenanceRecord(input),
             }),input.artifactThumbnailS3Key],
         );

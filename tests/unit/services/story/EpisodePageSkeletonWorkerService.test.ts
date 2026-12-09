@@ -177,6 +177,32 @@ class FakePageService implements PageServicePort {
 }
 
 describe('EpisodePageSkeletonWorkerService', () => {
+  it('Orihime予算待ちはproviderとgeneric失敗を呼ばずSQS再配信を要求する', async () => {
+    const repository = new FakeEpisodePageSkeletonRepository();
+    const service = new FakePageSkeletonService();
+    let executionCalls = 0;
+    const execution = { run: async () => {
+      executionCalls += 1;
+      return { status: 'deferred' as const };
+    } };
+    const worker = new EpisodePageSkeletonWorkerService(
+      repository,
+      service,
+      undefined,
+      undefined,
+      undefined,
+      execution,
+    );
+
+    await expect(worker.processJob('job')).resolves.toEqual({
+      status: 'retry',
+      reason: 'Orihime creative job is waiting for budget',
+    });
+    expect(executionCalls).toBe(1);
+    expect(service.lastOptions).toBeUndefined();
+    expect(repository.failed).toBeNull();
+  });
+
   // Spec 5/11: explicit legacy strategy owns admission, attempt CAS, graph writes
   // and terminal settlement in one transaction; canonical ports stay unchanged.
   it('legacy atomic portを選ぶ場合は分離commit保存terminal経路を呼ばない', async () => {

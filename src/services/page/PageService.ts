@@ -1,6 +1,9 @@
+import { canonicalHash } from '../../domain/agent/AgentPolicy.js';
+import type { DatabaseClient } from '../../lib/db.js';
 import { describeSavedFrameCapacity } from './EpisodePlanContinuity.js';
 import { normalizeAutofillDialogueReadingOrder } from '../../domain/policies/autofillDialogueReadingOrder.js';
 ﻿import {
+  ResourceStaleError,
   ConfigurationError,
   ConflictError,
   NotFoundError,
@@ -201,6 +204,11 @@ export interface EpisodePlanReliabilityOptions {
   completionFirstEnabled?: boolean;
 }
 
+export interface PreparedPageAutofill {
+  userId: string; pageId: string; language: AppLanguage; organizationId: string | null;
+  context: PageAutofillContext; fingerprint: string; compiled: AutofillExecutionResult;
+}
+
 interface AutofillExecutionResult {
   suggestion: PageAutofillSuggestion;
   compilerUsed: boolean;
@@ -315,12 +323,16 @@ export class PageService implements PageServicePort {
     return updatedPage;
   }
 
-  public async autofillFromScenes(
+  public async autofillFromScenes(userId: string, pageId: string, language: AppLanguage, organizationId: string | null = null): Promise<PageAutofillResult> {
+    return this.applyPreparedAutofillFromScenes(await this.prepareAutofillFromScenes(userId, pageId, language, organizationId));
+  }
+
+  public async prepareAutofillFromScenes(
     userId: string,
     pageId: string,
     language: AppLanguage,
     organizationId: string | null = null,
-  ): Promise<PageAutofillResult> {
+  ): Promise<PreparedPageAutofill> {
     if (
       this.panelRepository === undefined ||
       this.panelEntityAssignmentService === undefined ||
@@ -345,7 +357,27 @@ export class PageService implements PageServicePort {
       throw new ValidationError('Page panel count must match frame count before scene autofill can run');
     }
 
+    const fingerprint = this.pageRepository.readAutofillFingerprint === undefined
+      ? canonicalHash(JSON.parse(JSON.stringify(context))) : await this.pageRepository.readAutofillFingerprint(context);
     const compiled = await this.compileAutofillSafely(context, language);
+    return JSON.parse(JSON.stringify({ userId, pageId, language, organizationId, context, fingerprint, compiled })) as PreparedPageAutofill;
+  }
+
+  public async applyPreparedAutofillFromScenes(prepared: PreparedPageAutofill, client?: DatabaseClient): Promise<PageAutofillResult> {
+    if (client === undefined && this.pageRepository.withAutofillTransaction !== undefined) {
+      return this.pageRepository.withAutofillTransaction((transactionClient) => this.applyPreparedAutofillFromScenes(prepared, transactionClient));
+    }
+    const pageRepository = client === undefined ? this.pageRepository : this.pageRepository.bindToTransaction?.(client);
+    const panelRepository = client === undefined ? this.panelRepository : this.panelRepository?.bindToTransaction?.(client);
+    const assignmentService = client === undefined ? this.panelEntityAssignmentService : this.panelEntityAssignmentService?.bindToTransaction?.(client);
+    if (pageRepository === undefined || panelRepository === undefined || assignmentService === undefined) throw new ConfigurationError('Autofill transaction binding is unavailable');
+    if (client !== undefined && pageRepository.lockAutofillInputs === undefined) throw new ConfigurationError('Autofill input locking is unavailable');
+    const { userId, pageId, language, organizationId, context, compiled } = prepared;
+    await pageRepository.lockAutofillInputs?.(pageId, userId, organizationId);
+    const current = await pageRepository.findAutofillContextByIdAndUserId(pageId, userId, organizationId);
+    if (current === null) throw new NotFoundError('Page not found');
+    const fingerprint = pageRepository.readAutofillFingerprint === undefined ? canonicalHash(JSON.parse(JSON.stringify(current))) : await pageRepository.readAutofillFingerprint(current);
+    if (fingerprint !== prepared.fingerprint) throw new ResourceStaleError();
     const fallbackSuggestion = compiled.compilerUsed
       ? buildFallbackAutofillSuggestion(context, language)
       : { panels: [] };
@@ -359,7 +391,7 @@ export class PageService implements PageServicePort {
     ) {
       const nextPageSettings = mergePageSettings(context, compiled.suggestion.page);
       if (nextPageSettings !== null) {
-        await this.updatePageSettings(userId, pageId, nextPageSettings, organizationId);
+        await this.updatePageSettingsWithRepository(pageRepository, userId, pageId, nextPageSettings, organizationId);
       }
     }
 
@@ -431,14 +463,14 @@ export class PageService implements PageServicePort {
       const merge = mergePanelSuggestion(panel,
         preserveManuscriptPanelSize(context.layoutConfig, panel, suggestion));
       if (merge.panelUpdate !== null) {
-        const updated = await this.panelRepository.updatePanel(panel.id, userId, merge.panelUpdate, organizationId);
+        const updated = await panelRepository.updatePanel(panel.id, userId, merge.panelUpdate, organizationId);
         if (updated === null) {
           throw new NotFoundError('Panel not found');
         }
       }
 
       if (merge.assignments !== null) {
-        await this.panelEntityAssignmentService.replacePanelEntityAssignments(
+        await assignmentService.replacePanelEntityAssignments(
           userId,
           panel.id,
           merge.assignments,
@@ -1749,6 +1781,7 @@ export class PageService implements PageServicePort {
         compilerError: null,
       };
     } catch (error) {
+      if (typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string' && error.code.startsWith('ORIHIME_')) throw error;
       if (!(error instanceof ConfigurationError)) {
         throw error;
       }

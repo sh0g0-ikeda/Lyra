@@ -34,7 +34,8 @@ describe('ページ画面の取得エラー回復契約', () => {
     );
   });
 
-  it('ページ・コマ・枠のdirty判定に同期済みresource IDを使う', () => {
-    expect(source.match(/editorDraftHasUnsavedChanges\(\{/g)).toHaveLength(3);
+  it('ページ・コマはserver baseline、枠は同期済みrevisionでdirty判定する', () => {
+    expect(source.match(/evaluateEditorDraftBaseline\(\{/g)).toHaveLength(2);
+    expect(source.match(/editorDraftHasUnsavedChanges\(\{/g)).toHaveLength(1);
   });
 });

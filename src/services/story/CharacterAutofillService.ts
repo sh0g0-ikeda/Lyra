@@ -1,3 +1,4 @@
+import type { DatabaseClient } from '../../lib/db.js';
 import type { CharacterAppearanceIssue, CharacterAutofillResult } from '../../../packages/api-contract/src/characterAutofill.js';
 import { NotFoundError, ResourceStaleError } from '../../domain/errors/index.js';
 import type { Episode } from '../../domain/types/story.js';
@@ -22,6 +23,11 @@ export type CharacterAutofillExtractor = (
   episode: Episode,
 ) => Promise<{ candidates: CharacterAutofillCandidate[]; unresolved: CharacterAppearanceIssue[] }>;
 
+export interface PreparedCharacterAutofill {
+  userId: string; episodeId: string; version: number; organizationId: string | null;
+  includeAppearanceReview: boolean; candidates: CharacterAutofillCandidate[]; unresolved: CharacterAppearanceIssue[];
+}
+
 /**
  * Keeps provider work outside the database transaction, then checks the episode
  * revision again before handing the result to the repository's locked save.
@@ -41,6 +47,14 @@ export class CharacterAutofillService implements CharacterAutofillServicePort {
     organizationId: string | null = null,
     includeAppearanceReview = false,
   ): Promise<CharacterAutofillResult> {
+    const prepared = await this.prepareEpisodeCharacters(userId, episodeId, version, organizationId, includeAppearanceReview);
+    return this.applyPreparedEpisodeCharacters(prepared);
+  }
+
+  public async prepareEpisodeCharacters(
+    userId: string, episodeId: string, version: number, organizationId: string | null = null,
+    includeAppearanceReview = false,
+  ): Promise<PreparedCharacterAutofill> {
     const episode = await this.readCurrentEpisode(userId, episodeId, organizationId);
     if (episode.version !== version) throw new ResourceStaleError();
 
@@ -49,14 +63,15 @@ export class CharacterAutofillService implements CharacterAutofillServicePort {
     const current = await this.readCurrentEpisode(userId, episodeId, organizationId);
     if (current.version !== version) throw new ResourceStaleError();
 
+    return JSON.parse(JSON.stringify({ userId, episodeId, version, organizationId, includeAppearanceReview, candidates, unresolved })) as PreparedCharacterAutofill;
+  }
+
+  public applyPreparedEpisodeCharacters(prepared: PreparedCharacterAutofill, client?: DatabaseClient): Promise<CharacterAutofillResult> {
     return this.characterAutofillRepository.saveCandidates({
-      userId,
-      episodeId,
-      version,
-      organizationId,
-      candidates,
-      ...(includeAppearanceReview ? { review: { unresolved } } : {}),
-    });
+      userId: prepared.userId, episodeId: prepared.episodeId, version: prepared.version,
+      organizationId: prepared.organizationId, candidates: prepared.candidates,
+      ...(prepared.includeAppearanceReview ? { review: { unresolved: prepared.unresolved } } : {}),
+    }, client);
   }
 
   private async readCurrentEpisode(

@@ -19,7 +19,7 @@ describe('AgentApi', () => {
     const request = vi.fn().mockResolvedValue({ chat: { id, work_id: id, scope: { type: 'work', id }, created_at: '2026-12-09T00:00:00.000Z', updated_at: '2026-12-09T00:00:00.000Z', max_self_regenerations: 2 } });
     const api = new AgentApi(request, 'org id');
     await api.resolveChat({ type: 'work', id });
-    expect(request).toHaveBeenCalledWith('/api/agent/chats/resolve?organization_id=org%20id', expect.anything(), { method: 'PUT', body: { scope: { type: 'work', id } } });
+    expect(request).toHaveBeenCalledWith('/api/agent/v2/chats/resolve?organization_id=org%20id', expect.anything(), { method: 'PUT', body: { scope: { type: 'work', id } } });
   });
 
   it('空のメッセージはサーバーへ送らない', async () => {
@@ -38,7 +38,15 @@ describe('AgentApi', () => {
   it('履歴cursorを組織スコープ付きで次ページへ送る', async () => {
     const request = vi.fn().mockResolvedValue({ chat: { id, work_id: id, scope: { type: 'work', id }, created_at: '2026-12-09T00:00:00.000Z', updated_at: '2026-12-09T00:00:00.000Z', max_self_regenerations: 2 }, messages: [], runs: [], artifacts: [], next_cursor: null });
     await new AgentApi(request, 'org').getMessages(id, 'older-token');
-    expect(request.mock.calls[0]?.[0]).toBe(`/api/agent/chats/${id}/messages?limit=100&cursor=older-token&organization_id=org`);
+    expect(request.mock.calls[0]?.[0]).toBe(`/api/agent/v2/chats/${id}/messages?limit=100&cursor=older-token&organization_id=org`);
+  });
+
+  it('選択肢の決定はv2 decisionへrevisionとdigestと冪等keyを送る', async () => {
+    const cardId = '22222222-2222-4222-8222-222222222222';
+    const optionId = '33333333-3333-4333-8333-333333333333';
+    const request = vi.fn().mockResolvedValue({ run: {} });
+    await new AgentApi(request, 'org').choice(cardId, { option_id: optionId, expected_version: 3, choice_digest: 'b'.repeat(64), idempotency_key: id });
+    expect(request).toHaveBeenCalledWith(`/api/agent/v2/choices/${cardId}/decision?organization_id=org`, expect.anything(), { method: 'POST', body: { option_id: optionId, expected_version: 3, choice_digest: 'b'.repeat(64), idempotency_key: id } });
   });
 
   it('画像添付はdata URLと用途を検証して送る', async () => {

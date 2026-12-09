@@ -3,6 +3,13 @@ import { resolveOpenAIImageRuntimeModel } from '../src/domain/constants/openAIIm
 import { resolveEpisodeExportWorkerDependencies } from './episodeExportDependencies.js';
 import type { EpisodeExportWorkerPort } from './episodeExport.js';
 import { db } from '../src/lib/db.js';
+import { PostgresOrihimeBudgetRepository } from '../src/repositories/OrihimeBudgetRepository.js';
+import { PostgresOrihimeCreativeJobRepository } from '../src/repositories/OrihimeCreativeJobRepository.js';
+import { PostgresOrihimeJobProviderResultRepository } from '../src/repositories/OrihimeJobProviderResultRepository.js';
+import { OrihimeBudgetService } from '../src/services/agent/OrihimeBudgetService.js';
+import { OrihimeCreativeJobExecution } from '../src/services/agent/OrihimeCreativeJobExecution.js';
+import { OrihimeCreativeJobRuntime } from '../src/infrastructure/agent/OrihimeCreativeJobRuntime.js';
+import { createOrihimeRuntimeConfig } from '../src/infrastructure/agent/OrihimeExecutionContext.js';
 import { QuotedGenerationInputs } from '../src/services/generation/QuotedGenerationInputs.js';
 import { QuotedImportWorkerService } from '../src/services/generation/QuotedImportWorkerService.js';
 import { OpenAIEntityImportAnalyzer } from '../src/infrastructure/openai/OpenAIEntityImportAnalyzer.js';
@@ -347,6 +354,20 @@ export function resolveWorkerDependencies(
       env.ENTITY_IMPORT_ANALYSIS_ENABLED,
       persistenceProfile,
     ) : undefined);
+  const orihimeConfig = createOrihimeRuntimeConfig(env);
+  const orihimeBudget = orihimeConfig === undefined
+    ? undefined
+    : new OrihimeBudgetService(new PostgresOrihimeBudgetRepository(db), orihimeConfig.budget);
+  const orihimeCreativeExecution = orihimeConfig === undefined || orihimeBudget === undefined
+    ? undefined
+    : new OrihimeCreativeJobExecution(
+      new PostgresOrihimeCreativeJobRepository(db),
+      new OrihimeCreativeJobRuntime(
+        orihimeBudget,
+        orihimeConfig.provider,
+        new PostgresOrihimeJobProviderResultRepository(db),
+      ),
+    );
 
   return {
     assertJobLane,
@@ -393,6 +414,7 @@ export function resolveWorkerDependencies(
       pageService,
       env.EPISODE_STORY_AUTOFILL_CANCELLATION_ENABLED,
       persistenceProfile === 'legacy_2debe_v1' ? episodeStoryAutofillExecutionRepository : undefined,
+      orihimeCreativeExecution,
     ),
     episodePageSkeletonWorkerService: new EpisodePageSkeletonWorkerService(
       episodePageSkeletonExecutionRepository,
@@ -400,6 +422,7 @@ export function resolveWorkerDependencies(
       pageService,
       generationJobCancellationControl,
       persistenceProfile === 'legacy_2debe_v1' ? episodePageSkeletonExecutionRepository : undefined,
+      orihimeCreativeExecution,
     ),
   };
 }
