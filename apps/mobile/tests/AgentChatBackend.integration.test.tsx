@@ -32,6 +32,11 @@ import { withPostgresTestMigrationLock } from '../../../tests/integration/postgr
 const state = vi.hoisted(() => ({ workId: '', api: {} as { agentRequest?: AgentRequestTransport } }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => randomUUID() }));
 vi.mock('expo-image-picker', () => ({ launchImageLibraryAsync: vi.fn() }));
+// Device file conversion is covered by its adapter and chat-screen tests; this
+// suite connects React to real HTTP/repositories/PostgreSQL without native Expo.
+vi.mock('@/lib/prepareEntityReferenceImage', () => ({ prepareEntityReferenceImage: async () => {
+  throw new Error('This backend workflow does not pick a device image');
+} }));
 vi.mock('@react-navigation/native', () => ({ useNavigation: () => ({ setParams: vi.fn() }), useRoute: () => ({ params: undefined }) }));
 vi.mock('react-native', () => ({
   AppState: { addEventListener: () => ({ remove: vi.fn() }) },
