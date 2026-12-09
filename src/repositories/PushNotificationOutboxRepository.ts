@@ -91,6 +91,9 @@ export async function enqueueTerminalGenerationJobNotificationAfterRegistryLock(
     return null;
   }
 
+  // Older settlement callers omit params from their snapshot. Read the persisted
+  // lane here so candidate jobs never enter the ordinary notification channel,
+  // including while agent admission is disabled or its tables are not installed.
   const inserted = await client.query<PushNotificationOutboxRow>(
     `
     INSERT INTO mobile_push_notification_outbox (
@@ -100,7 +103,11 @@ export async function enqueueTerminalGenerationJobNotificationAfterRegistryLock(
       terminal_status,
       generation_retry_count
     )
-    VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::int)
+    SELECT $1::uuid, $2::uuid, $3::uuid, $4, $5::int
+    FROM generation_jobs AS jobs
+    WHERE jobs.id = $1::uuid
+      AND NOT (jobs.params ? 'agent_candidate')
+      AND NOT (jobs.params ? 'agent_generation_input')
     ON CONFLICT (
       generation_job_id,
       terminal_status,
@@ -187,6 +194,12 @@ async function findOutbox(
     WHERE generation_job_id = $1::uuid
       AND terminal_status = $2
       AND generation_retry_count = $3::int
+      AND EXISTS (
+        SELECT 1 FROM generation_jobs AS jobs
+        WHERE jobs.id = $1::uuid
+          AND NOT (jobs.params ? 'agent_candidate')
+          AND NOT (jobs.params ? 'agent_generation_input')
+      )
     `,
     [jobId, terminalStatus, retryCount],
   );

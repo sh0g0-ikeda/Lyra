@@ -233,6 +233,28 @@ describe('PostgresGenerationJobRepository', () => {
     ]);
   });
 
+  it('履歴一覧はagent専用markerをcursorとLIMITの適用前に除外する', async () => {
+    const client = new QueryCapturingClient();
+    const repository = new PostgresGenerationJobRepository(client);
+
+    await repository.listHistory({
+      userId: 'user-1',
+      organizationId: null,
+      limit: 20,
+      cursor: null,
+    });
+
+    const query = client.queries[0] ?? '';
+    expect(query).toContain("generation_jobs.params ? 'agent_candidate'");
+    expect(query).toContain("generation_jobs.params ? 'agent_generation_input'");
+    expect(query.indexOf("generation_jobs.params ? 'agent_candidate'"))
+      .toBeLessThan(query.indexOf('SELECT visible_jobs.*'));
+    expect(query.indexOf("generation_jobs.params ? 'agent_generation_input'"))
+      .toBeLessThan(query.indexOf('SELECT visible_jobs.*'));
+    expect(query.indexOf("generation_jobs.params ? 'agent_candidate'"))
+      .toBeLessThan(query.indexOf('LIMIT $6'));
+  });
+
   it('法人ジョブ停止は指定法人の active member に限定する', async () => {
     const client = new QueryCapturingClient();
     const repository = new PostgresGenerationJobRepository(client);

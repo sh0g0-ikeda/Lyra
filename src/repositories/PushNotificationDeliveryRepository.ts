@@ -111,6 +111,7 @@ export class PostgresPushNotificationDeliveryRepository implements PushNotificat
         AND jobs.status=outbox.terminal_status AND jobs.retry_count=outbox.generation_retry_count
         AND jobs.organization_id IS NOT DISTINCT FROM outbox.organization_id
         AND jobs.cancel_requested_at IS NULL AND jobs.cancelled_at IS NULL
+        AND NOT (jobs.params ? 'agent_candidate') AND NOT (jobs.params ? 'agent_generation_input')
         AND users.account_deletion_started_at IS NULL AND users.account_deleted_at IS NULL
         AND (jobs.organization_id IS NULL OR EXISTS (SELECT 1 FROM organization_members members
           WHERE members.organization_id=jobs.organization_id AND members.user_id=jobs.user_id AND members.status='active'))`, [deliveryId, leaseToken]);
@@ -128,6 +129,7 @@ export class PostgresPushNotificationDeliveryRepository implements PushNotificat
       JOIN mobile_push_tokens tokens ON tokens.id=deliveries.push_token_id AND tokens.user_id=outbox.user_id
       WHERE deliveries.id=$1::uuid AND deliveries.lease_token=$2::uuid AND deliveries.status='processing'
         AND jobs.cancel_requested_at IS NULL AND jobs.cancelled_at IS NULL
+        AND NOT (jobs.params ? 'agent_candidate') AND NOT (jobs.params ? 'agent_generation_input')
         AND NOT EXISTS (SELECT 1 FROM account_deletion_requests deletion_requests
           WHERE deletion_requests.user_id=outbox.user_id
             AND deletion_requests.status IN ('processing', 'pending_external_action', 'completed'))
@@ -318,7 +320,9 @@ function buildClaimQuery(schemaProfile: RepositorySchemaProfile = CANONICAL_REPO
         deliveries.locked_at,
         outbox.id AS outbox_id,
         outbox.terminal_status,
-        (${deliveryAuthorization})
+        ((${deliveryAuthorization})
+          AND NOT (jobs.params ? 'agent_candidate')
+          AND NOT (jobs.params ? 'agent_generation_input'))
           AS delivery_authorized,
         jobs.id AS job_id,
         jobs.user_id,

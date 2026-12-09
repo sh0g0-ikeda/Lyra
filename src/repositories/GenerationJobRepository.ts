@@ -428,6 +428,10 @@ export class PostgresGenerationJobRepository
             )
           )
         )
+        AND NOT (
+          generation_jobs.params ? 'agent_candidate'
+          OR generation_jobs.params ? 'agent_generation_input'
+        )
         AND (cardinality($7::text[]) = 0 OR generation_jobs.status = ANY($7::text[]))
         AND (cardinality($8::text[]) = 0 OR generation_jobs.job_type = ANY($8::text[]))
         AND (

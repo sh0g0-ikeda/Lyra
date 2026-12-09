@@ -19,6 +19,19 @@ capabilities endpoint gate new admission. New Mobile handles an old backend's
 missing capability without disabling any existing editor or generation flow.
 Existing binaries' contracts must be exercised against the expanded database.
 
+Released-client isolation also applies to candidate generation jobs. A persisted
+`agent_candidate` or `agent_generation_input` key identifies a private agent lane,
+including malformed or null marker values. The ordinary jobs API must exclude
+these jobs before pagination and deny detail, cancellation, hiding and incidental
+recovery without changing job or credit state. Agent execution and its privileged
+cancellation path retain access. This boundary does not depend on admission being
+enabled and must work before the additive agent schema is installed.
+Ordinary generation notifications must exclude this lane both when creating the
+outbox and when claiming or revalidating an already queued delivery. Agent run
+notifications continue exclusively through the capability-gated agent channel.
+Validation uses the unmodified 1.0.14 and 1.0.15 mobile clients against the new API
+and PostgreSQL, plus ordinary/agent job and notification regression tests.
+
 Agent orchestration and candidate generation have separate worker entrypoints.
 The candidate consumer uses a dedicated SQS queue and private artifact storage;
 both consumers check the persisted job lane before calling a generation service.
