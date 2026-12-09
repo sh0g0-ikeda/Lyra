@@ -14,7 +14,7 @@ const CHAT_CONCURRENCY = 2;
 
 async function main(): Promise<void> {
   assertProductionRuntimeConfig(env);
-  if (!env.WORK_CHAT_AGENT_ENABLED) throw new ConfigurationError('Work chat agent is disabled');
+  if (!env.WORK_CHAT_AGENT_ENABLED && !env.WORK_CHAT_AGENT_DRAIN_ENABLED) throw new ConfigurationError('Work chat agent is disabled');
   await startAttestedRuntime({ attest: () => attestRuntimeSchema(db), start: async (attested) => {
     assertAttestedRuntimeCapabilities(attested, env);
     const runtime = createWorkChatAgentRuntime(env, db, attested.repositoryProfile);

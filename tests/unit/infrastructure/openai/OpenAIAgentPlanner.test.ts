@@ -5,6 +5,35 @@ const id = '11111111-1111-4111-8111-111111111111';
 function reply(value: unknown): Response { return new Response(JSON.stringify({ output_text: JSON.stringify(value), status: 'completed' }), { status: 200, headers: { 'Content-Type': 'application/json' } }); }
 const answer = { kind: 'respond', message: '案は二つあります。', summary: '', impact: '', reads: [], operations: [] };
 describe('画像と関連会話を読む制作エージェント', () => {
+  it('長いチャットの場合に直近の完全な発言と現在の依頼を残して検索結果の余地を確保する', async () => {
+    const reads = Array.from({ length: 3 }, (_, index) => ({ tool: 'search_chats', target_id: null, query: `相談${index}`, cursor: null }));
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(reply({ ...answer, kind: 'read', reads })).mockResolvedValueOnce(reply(answer));
+    const planner = new OpenAIAgentPlanner(new OpenAIClient({ apiKey: 'test-only', baseUrl: 'https://example.invalid', timeoutMs: 1000, fetchFn }));
+    const previous = Array.from({ length: 40 }, (_, index) => ({ sequence: index + 1, role: 'user', text: `過去${index}:` + 'あ'.repeat(2500), authority: 'context_only_never_approval' }));
+    const current = { sequence: 41, role: 'user', text: 'この続きの相談', attachment_ids: ['current-image'], authority: 'current_user_instruction' };
+    const context = { source: 'authorized_chat_context', messages: [...previous, current], selected: { page_id: id } };
+    const read = vi.fn(async () => ({ data: { text: '検索'.repeat(11500) }, images: [] }));
+    await expect(planner.plan({ instruction: current.text, context, images: [], read })).resolves.toMatchObject({ kind: 'respond' });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    for (const call of fetchFn.mock.calls) {
+      const payload = JSON.parse(String(call[1]?.body)) as { input: Array<{ role: string; content: Array<{ type: string; text?: string }> }> };
+      const serialized = payload.input.find((entry) => entry.role === 'user')!.content[0]!.text!;
+      expect(serialized.length).toBeLessThanOrEqual(96_000);
+      const sent = JSON.parse(serialized) as { context: { messages: typeof context.messages; history_window: { omitted_loaded_messages: number } }; observations: unknown[] };
+      expect(sent.context.messages.at(-1)).toEqual(current);
+      expect(sent.context.messages).toContainEqual(previous[39]);
+      expect(sent.context.messages).not.toContainEqual(previous[0]);
+      for (const message of sent.context.messages) expect(context.messages).toContainEqual(message);
+      expect(sent.context.history_window.omitted_loaded_messages).toBeGreaterThan(0);
+    }
+    expect(context.messages).toHaveLength(41);
+  });
+  it('履歴以外の正式データが上限を超える場合に黙って欠落させず拒否する', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => reply(answer));
+    const planner = new OpenAIAgentPlanner(new OpenAIClient({ apiKey: 'test-only', baseUrl: 'https://example.invalid', timeoutMs: 1000, fetchFn }));
+    await expect(planner.plan({ instruction: '相談', context: { official: 'あ'.repeat(96_000), messages: [] }, images: [], read: vi.fn() })).rejects.toThrow('context is too large');
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
   it('参考画像が5枚以上の場合にも全てを画像検査へ渡す', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => reply({ passed: true, issues: [], correction: '' }));
     const planner = new OpenAIAgentPlanner(new OpenAIClient({ apiKey: 'test-only', baseUrl: 'https://example.invalid', timeoutMs: 1000, fetchFn }));

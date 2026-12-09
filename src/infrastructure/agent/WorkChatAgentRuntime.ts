@@ -66,7 +66,7 @@ export function createWorkChatAgentRuntime(
   environment: Env, database: DatabaseClient & TransactionRunner, profile: RepositorySchemaProfile,
   overrides: {planner?:AgentPlannerPort;images?:AgentImageStoragePort;queue?:QuotedJobQueuePort} = {},
 ): WorkChatAgentRuntime | undefined {
-  if (!environment.WORK_CHAT_AGENT_ENABLED) return undefined;
+  if (!environment.WORK_CHAT_AGENT_ENABLED && !environment.WORK_CHAT_AGENT_DRAIN_ENABLED) return undefined;
   assertWorkChatAgentRuntimeConfig(environment);
   const client = new OpenAIClient({apiKey:environment.OPENAI_API_KEY!,baseUrl:environment.OPENAI_BASE_URL,
     timeoutMs:Math.min(environment.OPENAI_TIMEOUT_MS,120_000)});
@@ -120,7 +120,8 @@ export function createWorkChatAgentRuntime(
   const humanRepository = new PostgresAgentHumanActionRepository();
   const undo = new AgentUndoService({database,repository,humanRepository,mutationService:mutation});
   const humanActions = new AgentHumanActionService({repository:humanRepository,artifacts,artifactRepository,references,undo});
-  const application = new AgentApplicationService({enabled:true,database,repository,artifacts,proposals,humanActions});
+  const application = new AgentApplicationService({enabled:environment.WORK_CHAT_AGENT_ENABLED,
+    drainEnabled:environment.WORK_CHAT_AGENT_DRAIN_ENABLED,database,repository,artifacts,proposals,humanActions});
   return {application,processor,repository,dispatcher,images,imageLoader,notifications:new PostgresAgentNotificationRepository(database)};
 }
 

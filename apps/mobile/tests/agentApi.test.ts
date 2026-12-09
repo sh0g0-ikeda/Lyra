@@ -10,6 +10,11 @@ describe('AgentApi', () => {
     await expect(new AgentApi(request, null).getCapabilities()).resolves.toBeNull();
   });
 
+  it('drain中の既存会話用capabilityを後方互換の追加fieldとして受け取る', async () => {
+    const request = vi.fn().mockResolvedValue({ enabled: false, drain_enabled: true, contract_version: 1, max_self_regenerations: 5, max_upload_bytes: 5 * 1024 * 1024 });
+    await expect(new AgentApi(request, null).getCapabilities()).resolves.toMatchObject({ enabled: false, drain_enabled: true });
+  });
+
   it('組織を指定してchatを解決し、入力を契約として検証する', async () => {
     const request = vi.fn().mockResolvedValue({ chat: { id, work_id: id, scope: { type: 'work', id }, created_at: '2026-12-09T00:00:00.000Z', updated_at: '2026-12-09T00:00:00.000Z', max_self_regenerations: 2 } });
     const api = new AgentApi(request, 'org id');

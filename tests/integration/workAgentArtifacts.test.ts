@@ -176,6 +176,54 @@ dbDescribe('work agent image artifacts', () => {
     expect((await pool.query(`SELECT status FROM agent_image_artifacts WHERE id=$1`,[activeArtifactId])).rows[0].status).toBe('candidate');
   });
 
+  // audit01: a reviewed page candidate is bound to every shared character input used to generate it.
+  it('ページ候補は割当キャラの本文・共有参照・割当stateが変われば採用できない', async () => {
+    const fixture=await createFixture(pool);
+    await pool.query(`UPDATE pages SET status='generated',generation_mode='standard' WHERE id=$1`,[fixture.pageId]);
+    const entityId=randomUUID(),stateId=randomUUID(),panelId=randomUUID();
+    await pool.query(`INSERT INTO entities(id,work_id,user_id,entity_type,name,structured_fields)
+      VALUES($1,$2,$3,'character','Aoi','{"hair":"red"}'::jsonb)`,[entityId,fixture.workId,fixture.userId]);
+    await pool.query(`INSERT INTO reference_sets(entity_id,reference_images,primary_ref_id,status)
+      VALUES($1,'[{"ref_id":"base","s3_key":"base.png"}]'::jsonb,'base','ready')`,[entityId]);
+    await pool.query(`INSERT INTO entity_states(id,entity_id,name,description,reference_image)
+      VALUES($1,$2,'School','uniform','{"ref_id":"state","s3_key":"state.png"}'::jsonb)`,[stateId,entityId]);
+    await pool.query(`INSERT INTO panels(id,page_id,"order",entities) VALUES($1,$2,1,$3::jsonb)`,[
+      panelId,fixture.pageId,JSON.stringify([{entity_id:entityId,state_id:stateId,role:'subject'}]),
+    ]);
+    const repository=new PostgresAgentArtifactRepository(database);
+    const scope={actorUserId:fixture.userId,organizationId:null,workId:fixture.workId,chatId:fixture.chatId};
+    const revision=await repository.readPageTargetRevision(scope,fixture.pageId);
+    const artifactId=randomUUID();
+    await pool.query(`INSERT INTO agent_image_artifacts(id,chat_id,run_id,step_id,owner_user_id,work_id,kind,status,purpose,
+      mime_type,size_bytes,s3_key,target_type,target_id,target_revision,review)
+      VALUES($1,$2,$3,$4,$5,$6,'candidate','candidate','result','image/png',123,'agent/shared-stale.png','page',$7,$8,
+        '{"passed":true,"issues":[]}'::jsonb)`,
+    [artifactId,fixture.chatId,fixture.runId,fixture.stepId,fixture.userId,fixture.workId,fixture.pageId,revision]);
+
+    await pool.query(`UPDATE entities SET structured_fields='{"hair":"blue"}'::jsonb WHERE id=$1`,[entityId]);
+    await expect(repository.transaction((client)=>repository.commitPageAdoption(scope,{
+      artifactId,expectedRevision:1,expectedTargetRevision:revision,idempotencyKey:randomUUID(),
+    },client))).rejects.toMatchObject({code:'CONFLICT'});
+    expect((await pool.query(`SELECT status FROM agent_image_artifacts WHERE id=$1`,[artifactId])).rows[0].status).toBe('candidate');
+
+    const assertDependencyStale=async(mutate:()=>Promise<unknown>):Promise<void>=>{
+      const dependencyRevision=await repository.readPageTargetRevision(scope,fixture.pageId);
+      const dependencyArtifactId=randomUUID();
+      await pool.query(`INSERT INTO agent_image_artifacts(id,chat_id,run_id,step_id,owner_user_id,work_id,kind,status,purpose,
+        mime_type,size_bytes,s3_key,target_type,target_id,target_revision,review)
+        VALUES($1,$2,$3,$4,$5,$6,'candidate','candidate','result','image/png',123,'agent/dependency-stale.png','page',$7,$8,
+          '{"passed":true,"issues":[]}'::jsonb)`,
+      [dependencyArtifactId,fixture.chatId,fixture.runId,fixture.stepId,fixture.userId,fixture.workId,fixture.pageId,dependencyRevision]);
+      await mutate();
+      await expect(repository.transaction((client)=>repository.commitPageAdoption(scope,{
+        artifactId:dependencyArtifactId,expectedRevision:1,expectedTargetRevision:dependencyRevision,idempotencyKey:randomUUID(),
+      },client))).rejects.toMatchObject({code:'CONFLICT'});
+    };
+    await assertDependencyStale(()=>pool.query(`UPDATE reference_sets SET primary_ref_id=NULL WHERE entity_id=$1`,[entityId]));
+    await assertDependencyStale(()=>pool.query(`UPDATE entity_states SET description='winter uniform' WHERE id=$1`,[stateId]));
+    expect((await pool.query(`SELECT generated_image->>'s3_key' AS key FROM pages WHERE id=$1`,[fixture.pageId])).rows[0].key).toBe('official.png');
+  });
+
   it('組織artifactはactive/trialingのeditor以上だけに許可し削除中作品を拒否する', async () => {
     const ownerId=randomUUID(),memberId=randomUUID(),organizationId=randomUUID(),workId=randomUUID(),chatId=randomUUID(),artifactId=randomUUID();
     for(const userId of [ownerId,memberId]) await pool.query(`INSERT INTO users(id,supabase_id,email) VALUES($1,$2,$3)`,[userId,userId,`${userId}@example.invalid`]);
@@ -225,6 +273,40 @@ dbDescribe('work agent image artifacts', () => {
     expect(quotes.accept).toHaveBeenCalledTimes(1);
     expect((await pool.query(`SELECT generation_job_id,generation_input_revision FROM agent_image_artifacts WHERE id=$1`,[artifactId])).rows[0])
       .toEqual({generation_job_id:jobId,generation_input_revision:'input-r2'});
+  });
+
+  // audit04: expiry recovery is classified from the persisted quote, not from a provider error string.
+  it('期限切れ未accept receiptはDBの期限を根拠に同一条件のquoteへ更新しaccepted jobを再利用する', async () => {
+    const fixture=await createFixture(pool);
+    const artifactId=randomUUID(),expiredQuoteId=randomUUID(),freshQuoteId=randomUUID(),jobId=randomUUID();
+    await pool.query(`INSERT INTO agent_image_artifacts(id,chat_id,run_id,step_id,owner_user_id,work_id,kind,status,purpose,mime_type,size_bytes,
+      target_type,target_id,target_revision) VALUES($1,$2,$3,$4,$5,$6,'candidate','candidate','result','image/png',1,'page',$7,'target-r3')`,
+    [artifactId,fixture.chatId,fixture.runId,fixture.stepId,fixture.userId,fixture.workId,fixture.pageId]);
+    await pool.query(`INSERT INTO generation_quotes(id,token_hash,user_id,operation,target_id,request,plan,expires_at) VALUES
+      ($1,$3,$4,'page_generate',$6,'{}','{}',NOW()-INTERVAL '1 minute'),
+      ($2,$5,$4,'page_generate',$6,'{}','{}',NOW()+INTERVAL '5 minutes')`,
+    [expiredQuoteId,freshQuoteId,'c'.repeat(64),fixture.userId,'d'.repeat(64),fixture.pageId]);
+    await insertJob(pool,{id:jobId,userId:fixture.userId,pageId:fixture.pageId,params:{},status:'queued',commitStarted:false});
+    const artifacts=new PostgresAgentArtifactRepository(database);
+    const context={actorUserId:fixture.userId,organizationId:null,workId:fixture.workId,chatId:fixture.chatId,
+      runId:fixture.runId,stepId:fixture.stepId,leaseToken:randomUUID()};
+    await artifacts.saveQuoteReceipt(context,{quoteId:expiredQuoteId,quoteToken:'o'.repeat(43),artifactId,amountCredits:3,
+      inputRevision:'input-r3',imageModel:'gpt-image-2'});
+    const expired=await artifacts.findQuoteReceiptForArtifact(context,artifactId);
+    expect(expired?.expiresAt.getTime()).toBeLessThan(Date.now());
+    const quotes={
+      issue:vi.fn().mockResolvedValue({quote:{id:freshQuoteId,plan:{amountCredits:3,inputRevision:'input-r3',imageModel:'gpt-image-2'}},quoteToken:'f'.repeat(43)}),
+      accept:vi.fn().mockResolvedValue({quote:{acceptedJobId:jobId}}),
+    };
+    const service=new AgentGenerationService(quotes,artifacts);
+    await expect(service.refreshExpired(context,{operation:'page_generate'},artifactId,undefined,expired!))
+      .resolves.toMatchObject({kind:'ready',quote:{quoteId:freshQuoteId}});
+    const requestKey=randomUUID();
+    await expect(service.accept(context,{quoteId:freshQuoteId,requestKey,artifactId})).resolves.toEqual({jobId});
+    await pool.query(`UPDATE generation_quotes SET expires_at=NOW()-INTERVAL '1 minute' WHERE id=$1`,[freshQuoteId]);
+    await expect(service.accept(context,{quoteId:freshQuoteId,requestKey,artifactId})).resolves.toEqual({jobId});
+    expect(quotes.issue).toHaveBeenCalledOnce();
+    expect(quotes.accept).toHaveBeenCalledOnce();
   });
 
   it('明示採用はentity referenceとartifactを同一TXで更新し、staleとreplayを安全に扱う', async () => {

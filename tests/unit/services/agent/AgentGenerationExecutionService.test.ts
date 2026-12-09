@@ -120,10 +120,33 @@ describe('AgentGenerationExecutionService',()=>{
     const begin=vi.fn(),create=vi.fn(),accept=vi.fn().mockResolvedValue({jobId:id(21)});
     const pending={...record(),generationJobId:null,s3Key:null,sizeBytes:1,sourceArtifactIds:[id(15)]};
     const service=build({begin,create,accept,pending,receipt:{quoteId:id(20),quoteToken:'token',artifactId:id(16),requestKey:null,acceptedJobId:null,
-      amountCredits:3,inputRevision:'input',imageModel:'gpt-image-2'}});
+      amountCredits:3,inputRevision:'input',imageModel:'gpt-image-2',expiresAt:new Date(Date.now()+60_000)}});
     await expect(service.execute(context())).resolves.toMatchObject({kind:'waiting_job',jobId:id(21)});
     expect(create).not.toHaveBeenCalled();
     expect(begin).not.toHaveBeenCalled();
+  });
+
+  // audit04: only an expired, unaccepted quote with the exact approved commercial/input tuple may be replaced.
+  it('再開時の期限切れ未accept quoteは同一条件の新quoteに差し替えて1度だけacceptする',async()=>{
+    const begin=vi.fn(),create=vi.fn(),accept=vi.fn().mockResolvedValue({jobId:id(22)});
+    const refreshExpired=vi.fn().mockResolvedValue({kind:'ready',quote:{quoteId:id(21),amountCredits:3,inputRevision:'input',imageModel:'gpt-image-2'}});
+    const pending={...record(),generationJobId:null,s3Key:null,sizeBytes:1,sourceArtifactIds:[id(15)]};
+    const service=build({begin,create,accept,refreshExpired,pending,receipt:{quoteId:id(20),quoteToken:'token',artifactId:id(16),requestKey:null,acceptedJobId:null,
+      amountCredits:3,inputRevision:'input',imageModel:'gpt-image-2',expiresAt:new Date(Date.now()-60_000)}});
+    await expect(service.execute(context())).resolves.toMatchObject({kind:'waiting_job',jobId:id(22),result:{quote_id:id(21)}});
+    expect(refreshExpired).toHaveBeenCalledOnce();
+    expect(begin).not.toHaveBeenCalled();
+    expect(accept).toHaveBeenCalledOnce();
+  });
+
+  it('期限切れquoteの再発行で価格・input・modelが変わればacceptせず再承認に戻す',async()=>{
+    const accept=vi.fn();
+    const refreshExpired=vi.fn().mockResolvedValue({kind:'changed'});
+    const pending={...record(),generationJobId:null,s3Key:null,sizeBytes:1,sourceArtifactIds:[id(15)]};
+    const service=build({accept,refreshExpired,pending,receipt:{quoteId:id(20),quoteToken:'token',artifactId:id(16),requestKey:null,acceptedJobId:null,
+      amountCredits:3,inputRevision:'input',imageModel:'gpt-image-2',expiresAt:new Date(Date.now()-60_000)}});
+    await expect(service.execute(context())).resolves.toMatchObject({kind:'additional_credit'});
+    expect(accept).not.toHaveBeenCalled();
   });
 
   it('review不合格は同額でも自動課金せずcorrection付き追加承認を返す',async()=>{
@@ -147,7 +170,7 @@ function build(overrides:Record<string,unknown>){
   const repository={create:overrides.create??vi.fn(),findByGenerationJob:overrides.findByGenerationJob??vi.fn(),
     findPendingForStep:vi.fn().mockResolvedValue(overrides.pending??null),findQuoteReceiptForArtifact:vi.fn().mockResolvedValue(overrides.receipt??null)} as unknown as PostgresAgentArtifactRepository;
   const artifacts={get:overrides.get??vi.fn(),review:overrides.review??vi.fn(),listByIds:vi.fn().mockResolvedValue([])} as unknown as AgentArtifactService;
-  const generation={begin:overrides.begin??vi.fn(),accept:overrides.accept??vi.fn()} as unknown as AgentGenerationService;
+  const generation={begin:overrides.begin??vi.fn(),refreshExpired:overrides.refreshExpired??vi.fn(),accept:overrides.accept??vi.fn()} as unknown as AgentGenerationService;
   const findJob=(overrides.findJob??vi.fn()) as (jobId:string,userId:string,organizationId?:string|null)=>Promise<unknown>;
   const review=(overrides.reviewer??vi.fn()) as (input:{instruction:string;imageUrl:string;references:Array<{id:string;url:string;label:string}>})=>Promise<{passed:boolean;issues:string[];correction:string}>;
   const approvedBase=(overrides.approvedBase??generationBase()) as Awaited<ReturnType<AgentGenerationTargetRevisionPort['approved']>>;

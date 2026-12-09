@@ -10,6 +10,11 @@ const enabled = {
   WORK_CHAT_AGENT_QUEUE_URL:'https://sqs.ap-northeast-1.amazonaws.com/123/agent-generation',
 };
 describe('作品chat agentの起動互換性', () => {
+  it('新規受付OFFでもdrain中は独立queueと生成精算設定を必要とする', () => {
+    const draining = {...enabled, WORK_CHAT_AGENT_ENABLED:false, WORK_CHAT_AGENT_DRAIN_ENABLED:true};
+    expect(() => assertProductionRuntimeConfig(draining, 'test')).not.toThrow();
+    expect(() => assertProductionRuntimeConfig({...draining, WORK_CHAT_AGENT_QUEUE_URL:undefined}, 'test')).toThrow(/Work chat/iu);
+  });
   it('機能OFFの場合に追加queueや生成設定がなくても既存起動を妨げない', () => {
     expect(() => assertProductionRuntimeConfig({APP_ENV:'test',DEV_AUTH_BYPASS:false,WORK_CHAT_AGENT_ENABLED:false},'test')).not.toThrow();
   });

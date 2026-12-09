@@ -5,6 +5,7 @@ import { AGENT_MAX_SELF_REGENERATIONS, type AgentRunStatus } from '../../../pack
 export const AGENT_MAX_JSON_BYTES = 2_000_000;
 export const AGENT_MAX_READS_PER_TURN = 12;
 export const AGENT_MAX_CONTEXT_CHARS = 96_000;
+export const AGENT_MAX_CHAT_HISTORY_CHARS = 32_000;
 export const AGENT_RUN_LEASE_MS = 180_000;
 export const AGENT_PROPOSAL_TTL_MS = 30 * 60 * 1000;
 export const AGENT_MAX_OPERATIONS = 512;

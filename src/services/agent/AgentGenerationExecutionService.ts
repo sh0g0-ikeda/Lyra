@@ -9,7 +9,7 @@ import type {
   AgentGenerationExecutionContext, AgentGenerationExecutionPort, AgentGenerationExecutionResult,
 } from './AgentOperationService.js';
 import { AgentArtifactService } from './AgentArtifactService.js';
-import { AgentGenerationService } from './AgentGenerationService.js';
+import { AgentGenerationService, requiresAgentQuoteRefresh } from './AgentGenerationService.js';
 import type { AgentGenerationBaseRevision } from './AgentProposalService.js';
 
 type GenerationCommand = Extract<AgentCommand, { operation: 'generate_page' | 'generate_reference' }>;
@@ -113,9 +113,17 @@ export class AgentGenerationExecutionService implements AgentGenerationExecution
       targetType,targetId,targetRevision,sourceArtifactIds,regenerationCount});
     const request = quoteRequest(context.command,targetId,this.imageModel,pageTarget?.operation);
     const receipt=await this.artifactRepository.findQuoteReceiptForArtifact(generationContext(context),artifactId);
-    const quote=receipt===null?await this.generation.begin(generationContext(context),request,artifactId,{
-      instructions:context.command.payload.instructions,sourceArtifactIds,
-    }):{quoteId:receipt.quoteId,amountCredits:receipt.amountCredits,inputRevision:receipt.inputRevision,imageModel:receipt.imageModel};
+    const agentInput={instructions:context.command.payload.instructions,sourceArtifactIds};
+    let quote:{quoteId:string;amountCredits:number;inputRevision:string;imageModel:string|null};
+    if(receipt===null){
+      quote=await this.generation.begin(generationContext(context),request,artifactId,agentInput);
+    }else if(requiresAgentQuoteRefresh(receipt)){
+      const refreshed=await this.generation.refreshExpired(generationContext(context),request,artifactId,agentInput,receipt);
+      if(refreshed.kind==='changed')return{kind:'additional_credit',plan:priceChangedPlan(context.command,targetId,sourceArtifactIds)};
+      quote=refreshed.quote;
+    }else{
+      quote={quoteId:receipt.quoteId,amountCredits:receipt.amountCredits,inputRevision:receipt.inputRevision,imageModel:receipt.imageModel};
+    }
     await this.assertApprovedInputsCurrent(context,targetId);
     if (quote.amountCredits !== context.approvedAmountCredits) return {kind:'additional_credit',plan:priceChangedPlan(context.command,targetId,sourceArtifactIds)};
     const accepted = await this.generation.accept(generationContext(context),{

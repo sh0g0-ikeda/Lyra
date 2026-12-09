@@ -12,6 +12,7 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/u);
 export const agentScopeSchema = z.object({ type: z.enum(['work', 'chapter', 'episode']), id }).strict();
 export const agentCapabilitiesSchema = z.object({
   enabled: z.boolean(), contract_version: z.literal(1),
+  drain_enabled: z.boolean().optional(),
   max_self_regenerations: z.number().int().min(0).max(AGENT_MAX_SELF_REGENERATIONS),
   max_upload_bytes: z.number().int().positive().max(AGENT_MAX_UPLOAD_BYTES),
 }).strict();

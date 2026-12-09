@@ -32,7 +32,7 @@ import { withPostgresTestMigrationLock } from '../../../tests/integration/postgr
 const state = vi.hoisted(() => ({ workId: '', api: {} as { agentRequest?: AgentRequestTransport } }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => randomUUID() }));
 vi.mock('expo-image-picker', () => ({ launchImageLibraryAsync: vi.fn() }));
-vi.mock('@react-navigation/native', () => ({ useRoute: () => ({ params: undefined }) }));
+vi.mock('@react-navigation/native', () => ({ useNavigation: () => ({ setParams: vi.fn() }), useRoute: () => ({ params: undefined }) }));
 vi.mock('react-native', () => ({
   AppState: { addEventListener: () => ({ remove: vi.fn() }) },
   FlatList: ({ data, renderItem, ListHeaderComponent, ListFooterComponent }: { data: { id: string }[]; renderItem: (input: { item: { id: string } }) => React.ReactNode; ListHeaderComponent: React.ReactNode; ListFooterComponent: React.ReactNode }) => <>{ListHeaderComponent}{data.map((item) => <React.Fragment key={item.id}>{renderItem({ item })}</React.Fragment>)}{ListFooterComponent}</>,

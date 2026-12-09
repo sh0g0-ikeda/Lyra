@@ -3,7 +3,8 @@ import * as Crypto from 'expo-crypto';
 import * as ImagePicker from 'expo-image-picker';
 import { AppState, FlatList, Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useQuery } from '@tanstack/react-query';
-import { useRoute, type RouteProp } from '@react-navigation/native';
+import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
+import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 
 import { ImagePreviewModal } from '@/components/ImagePreviewModal';
 import { PrimaryButton } from '@/components/PrimaryButton';
@@ -41,9 +42,13 @@ export function AgentChatScreen(): React.JSX.Element {
     return null;
   }, [context.selectedChapterId, context.selectedEpisodeId, context.selectedWorkId]);
   const route = useRoute<RouteProp<MobileTabParamList, 'Chat'>>();
+  const pushedChatId = route.params?.agentChatId;
   const capability = useQuery({ queryKey: ['agent-capabilities'], queryFn: () => agentApi.getCapabilities(), staleTime: 60_000 });
-  const chat = useQuery({ enabled: capability.data?.enabled === true && scope !== null, queryKey: ['agent-chat', organizationId, scope?.type, scope?.id], queryFn: () => agentApi.resolveChat(scope as AgentScope) });
-  const sessionKey = route.params?.agentChatId ?? chat.data?.chat.id ?? 'unselected';
+  // A push identifies an existing chat. Never resolve the picker scope until that
+  // route is cleared: resolving here would create an unrelated work chat.
+  const runtimeAvailable = capability.data?.enabled === true || capability.data?.drain_enabled === true;
+  const chat = useQuery({ enabled: pushedChatId === undefined && runtimeAvailable && scope !== null, queryKey: ['agent-chat', organizationId, scope?.type, scope?.id], queryFn: () => agentApi.resolveChat(scope as AgentScope) });
+  const sessionKey = pushedChatId ?? chat.data?.chat.id ?? 'unselected';
   return <AgentChatSession key={sessionKey} />;
 }
 
@@ -71,6 +76,14 @@ function AgentChatSession(): React.JSX.Element {
   const [busyActions, setBusyActions] = useState<Set<string>>(new Set());
   const [pendingUpload, setPendingUpload] = useState<PendingUpload | null>(null);
   const activeChatIdRef = useRef<string | null>(null);
+  // A notification deliberately carries only work/chat IDs. Capture the already
+  // selected hierarchy on entry; only a later explicit selection change drops it.
+  const pushedSelectionRef = useRef({
+    organizationId: selection.organizationId,
+    workId: selection.workId,
+    chapterId: selection.chapterId,
+    episodeId: selection.episodeId,
+  });
   const busyActionIds = useRef(new Set<string>());
   const idempotencyKeys = useRef(new Map<string, string>());
   const scope = useMemo<AgentScope | null>(() => {
@@ -80,25 +93,44 @@ function AgentChatSession(): React.JSX.Element {
     return null;
   }, [context.selectedChapterId, context.selectedEpisodeId, context.selectedWorkId]);
   const route = useRoute<RouteProp<MobileTabParamList, 'Chat'>>();
+  const navigation = useNavigation<BottomTabNavigationProp<MobileTabParamList, 'Chat'>>();
   const pushedChatId = route.params?.agentChatId;
   const capability = useQuery({ queryKey: ['agent-capabilities'], queryFn: () => agentApi.getCapabilities(), staleTime: 60_000 });
-  const chat = useQuery({ enabled: capability.data?.enabled === true && scope !== null, queryKey: ['agent-chat', organizationId, scope?.type, scope?.id], queryFn: () => agentApi.resolveChat(scope as AgentScope) });
-  const selectedChatId = pushedChatId ?? chat.data?.chat.id;
+  const runtimeAvailable = capability.data?.enabled === true || capability.data?.drain_enabled === true;
+  const chat = useQuery({ enabled: pushedChatId === undefined && runtimeAvailable && scope !== null, queryKey: ['agent-chat', organizationId, scope?.type, scope?.id], queryFn: () => agentApi.resolveChat(scope as AgentScope) });
+  const pushedBaseline = pushedSelectionRef.current;
+  const pushedSelectionChanged = pushedChatId !== undefined && (pushedBaseline.organizationId !== selection.organizationId || pushedBaseline.workId !== selection.workId || pushedBaseline.chapterId !== selection.chapterId || pushedBaseline.episodeId !== selection.episodeId);
+  // Do not leave even one interactive render that can submit into a stale push chat.
+  const selectedChatId = pushedSelectionChanged ? undefined : pushedChatId ?? chat.data?.chat.id;
   const messages = useQuery({ enabled: selectedChatId !== undefined, queryKey: ['agent-messages', organizationId, selectedChatId], queryFn: () => agentApi.getMessages(selectedChatId ?? ''), refetchInterval: (query) => query.state.data?.runs.some((run) => ['queued', 'running', 'waiting_job', 'cancel_requested'].includes(run.status)) ? 3000 : 60_000, refetchIntervalInBackground: false });
   const activeChatId = selectedChatId ?? null;
+  const displayedChat = messages.data?.chat ?? chat.data?.chat;
+  const retryChatIdRef = useRef<string | null>(null);
+  const allowNew = capability.data?.enabled === true;
   useEffect(() => { activeChatIdRef.current = activeChatId; }, [activeChatId]);
+  useEffect(() => {
+    if (activeChatId === null || displayedChat?.id !== activeChatId || retryChatIdRef.current === activeChatId) return;
+    retryChatIdRef.current = activeChatId;
+    setRetryCount(displayedChat.max_self_regenerations);
+  }, [activeChatId, displayedChat]);
+  useEffect(() => {
+    if (pushedChatId === undefined || !pushedSelectionChanged) return;
+    // Do not infer episode scope from a push. Only an explicit later selection
+    // change clears the opaque chat route and permits a new scope resolution.
+    navigation.setParams({ agentChatId: undefined, agentRunId: undefined });
+  }, [navigation, pushedChatId, pushedSelectionChanged]);
   const allMessages = uniqueById([...historyPages.flatMap((page) => page.data.messages), ...(messages.data?.messages ?? [])]).sort((a, b) => a.sequence - b.sequence);
   const allRuns = uniqueById([...historyPages.flatMap((page) => page.data.runs), ...(messages.data?.runs ?? [])]);
   const allArtifacts = uniqueById([...historyPages.flatMap((page) => page.data.artifacts), ...(messages.data?.artifacts ?? []), ...allRuns.flatMap((run) => run.candidates)]);
   const historyCursor = historyPages.length > 0 ? historyPages[historyPages.length - 1]?.data.next_cursor ?? null : messages.data?.next_cursor ?? null;
   const refresh = useCallback(async (expectedChatId = activeChatIdRef.current): Promise<void> => {
     if (expectedChatId === null) return;
-    await Promise.all([chat.refetch(), messages.refetch()]);
+    await Promise.all([...(pushedChatId === undefined ? [chat.refetch()] : []), messages.refetch()]);
     if (activeChatIdRef.current !== expectedChatId || historyPages.length === 0) return;
     const refreshed = await Promise.all(historyPages.map(async (page) => ({ cursor: page.cursor, data: await agentApi.getMessages(expectedChatId, page.cursor) })));
     if (activeChatIdRef.current !== expectedChatId) return;
     setHistoryPages((current) => current.map((page) => refreshed.find((fresh) => fresh.cursor === page.cursor) ?? page));
-  }, [chat, messages, agentApi, historyPages]);
+  }, [chat, messages, agentApi, historyPages, pushedChatId]);
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => { if (state === 'active') void refresh().catch(() => { if (activeChatIdRef.current !== null) setActionError('会話の更新に失敗しました。もう一度お試しください。'); }); });
     return () => subscription.remove();
@@ -125,7 +157,7 @@ function AgentChatSession(): React.JSX.Element {
   }, [refresh]);
   const isBusy = useCallback((operation: string): boolean => busyActions.has(operation), [busyActions]);
   const send = async (): Promise<void> => {
-    if (activeChatId === null || (text.trim().length === 0 && attachments.length === 0)) return;
+    if (!allowNew || activeChatId === null || (text.trim().length === 0 && attachments.length === 0)) return;
     const chatId = activeChatId;
     const requestText = text;
     const requestAttachments = attachments;
@@ -133,7 +165,7 @@ function AgentChatSession(): React.JSX.Element {
     await mutation(`send:${chatId}:${requestText}:${requestAttachments.map((artifact) => artifact.id).join(',')}`, chatId, (clientRequestId) => agentApi.sendMessage(chatId, { client_request_id: clientRequestId, text: requestText, attachment_ids: requestAttachments.map((artifact) => artifact.id), ...(Object.keys(requestTarget).length === 0 ? {} : { context: requestTarget }) }), () => { setText(''); setAttachments([]); });
   };
   const upload = async (): Promise<void> => {
-    if (activeChatId === null || attachments.length >= 4) return;
+    if (!allowNew || activeChatId === null || attachments.length >= 4) return;
     const chatId = activeChatId;
     let uploadRequest = pendingUpload?.chatId === chatId ? pendingUpload : null;
     try {
@@ -168,11 +200,11 @@ function AgentChatSession(): React.JSX.Element {
     const chatId = artifact.chat_id;
     await mutation(`adopt:${artifact.id}:${artifact.revision}:${artifact.target_revision ?? ''}`, chatId, (idempotencyKey) => agentApi.adopt(artifact.id, { expected_candidate_revision: artifact.revision, expected_target_revision: artifact.target_revision ?? '', idempotency_key: idempotencyKey }));
   };
-  const saveRetryPolicy = async (): Promise<void> => { if (activeChatId === null) return; const chatId = activeChatId; await mutation(`settings:${chatId}:${retryCount}`, chatId, (clientRequestId) => agentApi.settings(chatId, { client_request_id: clientRequestId, max_self_regenerations: retryCount })); };
+  const saveRetryPolicy = async (): Promise<void> => { if (!allowNew || activeChatId === null) return; const chatId = activeChatId; await mutation(`settings:${chatId}:${retryCount}`, chatId, (clientRequestId) => agentApi.settings(chatId, { client_request_id: clientRequestId, max_self_regenerations: retryCount })); };
   const confirmUndo = async (): Promise<void> => { if (undoPreview === null || selectedUndoChanges.length === 0) return; const chatId = undoPreview.run_id === undefined ? null : activeChatIdRef.current; if (chatId === null) return; const selected = [...selectedUndoChanges].sort(); await mutation(`undo-confirm:${undoPreview.undo_id}:${undoPreview.digest}:${selected.join(',')}`, chatId, (idempotencyKey) => agentApi.undoConfirm(undoPreview.undo_id, { digest: undoPreview.digest, selected_change_ids: selected, idempotency_key: idempotencyKey }), () => { setUndoPreview(null); setSelectedUndoChanges([]); }); };
   const toggleUndoChange = (changeId: string): void => setSelectedUndoChanges((current) => current.includes(changeId) ? current.filter((id) => id !== changeId) : [...current, changeId]);
   const loadOlder = async (): Promise<void> => { if (activeChatId === null || historyCursor === null) return; const chatId = activeChatId; const cursor = historyCursor; await mutation(`history:${chatId}:${cursor}`, chatId, () => agentApi.getMessages(chatId, cursor), (older) => setHistoryPages((current) => current.some((page) => page.cursor === cursor) ? current : [...current, { cursor, data: older }])); };
-  const disabled = capability.data === null || capability.data?.enabled === false;
+  const disabled = capability.data === null || !runtimeAvailable;
   const error = capability.error ?? chat.error ?? messages.error;
   return <Screen title={t(language, 'navigation.chat')}>
     <View style={styles.root}>
@@ -183,7 +215,8 @@ function AgentChatSession(): React.JSX.Element {
       {error !== null && error !== undefined ? <Text style={styles.error}>{error instanceof ApiError ? error.message : 'チャットを読み込めませんでした。'}</Text> : null}
       {actionError === null ? null : <Text style={styles.error}>{actionError}</Text>}
       {undoPreview === null ? null : <View style={styles.undoPanel}><Text style={styles.policyText}>元に戻す内容を確認</Text>{undoPreview.changes.map((change) => change.status === 'safe' ? <Pressable key={change.change_id} accessibilityRole="checkbox" accessibilityState={{ checked: selectedUndoChanges.includes(change.change_id) }} onPress={() => toggleUndoChange(change.change_id)} style={[styles.choice, selectedUndoChanges.includes(change.change_id) && styles.choiceSelected]}><Text style={styles.choiceText}>{selectedUndoChanges.includes(change.change_id) ? '✓ ' : ''}{change.label}</Text></Pressable> : <Text key={change.change_id} style={styles.error}>競合のため戻せません: {change.label}{change.reason === null ? '' : `（${change.reason}）`}</Text>)}<View style={styles.row}><PrimaryButton label="選択した変更を戻す" onPress={() => void confirmUndo()} disabled={selectedUndoChanges.length === 0 || isBusy(`undo-confirm:${undoPreview.undo_id}:${undoPreview.digest}:${[...selectedUndoChanges].sort().join(',')}`)} /><PrimaryButton label="取り消し" onPress={() => { setUndoPreview(null); setSelectedUndoChanges([]); }} /></View></View>}
-      <View style={styles.policy}><Text style={styles.policyText}>画像の自己再生成: {retryCount} 回（初回を含め最大 {retryCount + 1} 回）</Text><View style={styles.row}>{[0, 1, 2, 3, 4, 5].map((value) => <Pressable key={value} onPress={() => setRetryCount(value)} style={[styles.choice, retryCount === value && styles.choiceSelected]}><Text style={styles.choiceText}>{value}</Text></Pressable>)}<PrimaryButton label="設定を提案" onPress={() => void saveRetryPolicy()} disabled={disabled || activeChatId === null || isBusy(`settings:${activeChatId ?? ''}:${retryCount}`)} /></View><Text style={styles.hint}>設定の変更は確認を経て反映されます。追加の画像生成は費用と理由を示して確認します。</Text></View>
+       {!allowNew && !disabled ? <Text style={styles.notice}>新しい依頼は一時停止中です。進行中の会話の確認・承認・採用・停止は続けられます。</Text> : null}
+       <View style={styles.policy}><Text style={styles.policyText}>画像の自己再生成: {retryCount} 回（初回を含め最大 {retryCount + 1} 回）</Text><View style={styles.row}>{[0, 1, 2, 3, 4, 5].map((value) => <Pressable key={value} disabled={!allowNew} onPress={() => setRetryCount(value)} style={[styles.choice, retryCount === value && styles.choiceSelected]}><Text style={styles.choiceText}>{value}</Text></Pressable>)}<PrimaryButton label="設定を提案" onPress={() => void saveRetryPolicy()} disabled={disabled || !allowNew || activeChatId === null || isBusy(`settings:${activeChatId ?? ''}:${retryCount}`)} /></View><Text style={styles.hint}>設定の変更は確認を経て反映されます。追加の画像生成は費用と理由を示して確認します。</Text></View>
       <FlatList data={allMessages} keyExtractor={(message) => message.id} style={styles.messages} contentContainerStyle={styles.messageContent}
         renderItem={({ item }) => <View style={[styles.bubble, item.role === 'user' ? styles.user : styles.assistant]}>
           <Text style={styles.role}>{item.role === 'user' ? 'あなた' : item.role === 'assistant' ? 'Lyra AI' : 'システム'}</Text><Text style={styles.message}>{item.text}</Text>
@@ -193,7 +226,7 @@ function AgentChatSession(): React.JSX.Element {
         </View>}
         ListHeaderComponent={historyCursor === null ? null : <PrimaryButton label="以前の会話を読み込む" onPress={() => void loadOlder()} disabled={activeChatId === null || isBusy(`history:${activeChatId ?? ''}:${historyCursor}`)} />}
         ListFooterComponent={<RunList runs={allRuns} artifacts={allArtifacts} onAction={action} onAdopt={adopt} isBusy={isBusy} onPreview={setPreviewUri} />} />
-      <View style={styles.composer}>{attachments.map((artifact) => artifact.thumbnail_url ?? artifact.image_url ? <Image key={artifact.id} source={{ uri: artifact.thumbnail_url ?? artifact.image_url ?? '' }} style={styles.thumbnail} /> : <Text key={artifact.id} style={styles.hint}>画像を添付済み</Text>)}<Text style={styles.hint}>添付画像の用途</Text><View style={styles.row}>{([['character', 'キャラ'], ['appearance', '服・髪・小物'], ['composition', '構図・ポーズ'], ['style', '画風・色味']] as const).map(([value, label]) => <Pressable key={value} onPress={() => setImagePurpose(value)} style={[styles.choice, imagePurpose === value && styles.choiceSelected]}><Text style={styles.choiceText}>{label}</Text></Pressable>)}</View><TextInput value={text} onChangeText={setText} placeholder="相談や編集したい内容を入力" placeholderTextColor={colors.muted} multiline style={styles.input} editable={!disabled && activeChatId !== null} /><View style={styles.row}><PrimaryButton label="画像" onPress={() => void upload()} disabled={disabled || activeChatId === null || attachments.length >= 4 || isBusy(`upload:${activeChatId ?? ''}:${pendingUpload?.clientRequestId ?? ''}`)} /><PrimaryButton label="送信" onPress={() => void send()} disabled={disabled || activeChatId === null || (text.trim().length === 0 && attachments.length === 0) || isBusy(`send:${activeChatId ?? ''}:${text}:${attachments.map((artifact) => artifact.id).join(',')}`)} /></View></View>
+      <View style={styles.composer}>{attachments.map((artifact) => <View key={artifact.id} style={styles.row}>{artifact.thumbnail_url ?? artifact.image_url ? <Image source={{ uri: artifact.thumbnail_url ?? artifact.image_url ?? '' }} style={styles.thumbnail} /> : <Text style={styles.hint}>画像を添付済み</Text>}<Pressable accessibilityRole="button" accessibilityLabel="添付画像を取り消す" onPress={() => setAttachments((current) => current.filter((currentArtifact) => currentArtifact.id !== artifact.id))} style={styles.choice}><Text style={styles.choiceText}>取り消す</Text></Pressable></View>)}<Text style={styles.hint}>添付画像の用途</Text><View style={styles.row}>{([['character', 'キャラ'], ['appearance', '服・髪・小物'], ['composition', '構図・ポーズ'], ['style', '画風・色味']] as const).map(([value, label]) => <Pressable key={value} disabled={!allowNew} onPress={() => setImagePurpose(value)} style={[styles.choice, imagePurpose === value && styles.choiceSelected]}><Text style={styles.choiceText}>{label}</Text></Pressable>)}</View><TextInput value={text} onChangeText={setText} placeholder="相談や編集したい内容を入力" placeholderTextColor={colors.muted} multiline style={styles.input} editable={!disabled && allowNew && activeChatId !== null} /><View style={styles.row}><PrimaryButton label="画像" onPress={() => void upload()} disabled={disabled || !allowNew || activeChatId === null || attachments.length >= 4 || isBusy(`upload:${activeChatId ?? ''}:${pendingUpload?.clientRequestId ?? ''}`)} /><PrimaryButton label="送信" onPress={() => void send()} disabled={disabled || !allowNew || activeChatId === null || (text.trim().length === 0 && attachments.length === 0) || isBusy(`send:${activeChatId ?? ''}:${text}:${attachments.map((artifact) => artifact.id).join(',')}`)} /></View></View>
     </View>
     <ImagePreviewModal language={language} uri={previewUri} onClose={() => setPreviewUri(null)} />
   </Screen>;

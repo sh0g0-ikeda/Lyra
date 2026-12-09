@@ -80,6 +80,7 @@ const envSchema = z.object({
   // Additive admission only. Runtime guards require attested 059/060 and a
   // dedicated queue before this can enable any route or worker.
   WORK_CHAT_AGENT_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
+  WORK_CHAT_AGENT_DRAIN_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   WORK_CHAT_AGENT_QUEUE_URL: z.string().url().optional(),
   OPENAI_BASE_URL: z.string().url().default('https://api.openai.com/v1'),
   OPENAI_TIMEOUT_MS: z.coerce.number().int().min(1000).max(600000).default(300000),

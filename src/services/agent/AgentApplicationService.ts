@@ -24,6 +24,7 @@ export interface AgentHumanActionPort {
 
 export interface AgentApplicationDependencies {
   enabled: boolean;
+  drainEnabled?: boolean;
   database: DatabaseClient & TransactionRunner;
   repository: AgentRepositoryPort;
   artifacts: AgentArtifactService;
@@ -38,12 +39,14 @@ export class AgentApplicationService implements AgentApplicationPort {
 
   public capabilities(): AgentCapabilities {
     return { enabled: this.dependencies.enabled, contract_version: 1,
+      ...(this.dependencies.drainEnabled === true ? { drain_enabled: true } : {}),
       max_self_regenerations: AGENT_MAX_SELF_REGENERATIONS, max_upload_bytes: AGENT_MAX_UPLOAD_BYTES };
   }
 
   public async resolve(scope: AgentActorScope, target: AgentScope): Promise<AgentChat> {
-    this.requireEnabled();
-    return publicAgentChat(await this.dependencies.repository.resolveChat({ ...scope, scope: target }));
+    this.requireAvailable();
+    return publicAgentChat(await this.dependencies.repository.resolveChat({ ...scope, scope: target,
+      createIfMissing: this.dependencies.enabled }));
   }
 
   public async messages(scope: AgentActorScope, chatId: string, query: { limit: number; cursor: string | null }): Promise<AgentMessagesResponse> {
@@ -69,6 +72,7 @@ export class AgentApplicationService implements AgentApplicationPort {
   }
 
   public async send(scope: AgentActorScope, chatId: string, untrustedInput: AgentSendMessage): Promise<AgentMessageReceipt> {
+    this.requireAdmission();
     const input = parse(agentSendMessageSchema, untrustedInput);
     const chat = await this.requireChat(scope, chatId);
     const workScope = { ...scope, workId: chat.workId };
@@ -91,7 +95,7 @@ export class AgentApplicationService implements AgentApplicationPort {
   }
 
   public async getRun(scope: AgentActorScope, runId: string): Promise<AgentRun> {
-    this.requireEnabled();
+    this.requireAvailable();
     const context = await this.dependencies.repository.findRequestContext({ ...scope, runId });
     if (context === null) throw new NotFoundError('Agent run not found');
     const [proposal, steps, jobs, changes, artifacts] = await Promise.all([
@@ -112,7 +116,7 @@ export class AgentApplicationService implements AgentApplicationPort {
   }
 
   public async decide(scope: AgentActorScope, proposalId: string, input: AgentProposalDecision): Promise<AgentRun> {
-    this.requireEnabled();
+    this.requireAvailable();
     const proposal = await this.dependencies.repository.findProposal({ ...scope, proposalId });
     if (proposal === null) throw new NotFoundError('Agent proposal not found');
     const context = await this.dependencies.repository.findRequestContext({ ...scope, runId: proposal.runId });
@@ -124,13 +128,14 @@ export class AgentApplicationService implements AgentApplicationPort {
   }
 
   public async cancel(scope: AgentActorScope, runId: string, idempotencyKey: string): Promise<AgentRun> {
-    this.requireEnabled();
+    this.requireAvailable();
     const result = await this.dependencies.repository.requestCancellation({ ...scope, runId, idempotencyKey });
     if (result === null) throw new NotFoundError('Agent run not found');
     return this.getRun(scope, runId);
   }
 
   public async upload(scope: AgentActorScope, chatId: string, untrustedInput: AgentUploadRequest): Promise<AgentArtifact> {
+    this.requireAdmission();
     const input = parse(agentUploadImageSchema, untrustedInput);
     const chat = await this.requireChat(scope, chatId);
     const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/u.exec(input.data_url);
@@ -146,6 +151,7 @@ export class AgentApplicationService implements AgentApplicationPort {
   }
 
   public async settings(scope: AgentActorScope, chatId: string, untrustedInput: AgentSettingsRequest): Promise<AgentMessageReceipt> {
+    this.requireAdmission();
     const input = parse(agentSettingsRequestSchema, untrustedInput);
     await this.requireChat(scope, chatId);
     const receipt = await this.dependencies.repository.enqueueUserMessage({ ...scope, chatId,
@@ -155,25 +161,30 @@ export class AgentApplicationService implements AgentApplicationPort {
   }
 
   public async adopt(scope: AgentActorScope, artifactId: string, input: AgentAdoptCandidate): Promise<AgentArtifact> {
-    this.requireEnabled();
+    this.requireAvailable();
     return publicAgentArtifact(await this.dependencies.humanActions.adopt(scope, artifactId, input));
   }
   public async previewUndo(scope: AgentActorScope, runId: string): Promise<AgentUndoPreview> {
-    this.requireEnabled();
+    this.requireAvailable();
     return this.dependencies.humanActions.previewUndo(scope, runId);
   }
   public async confirmUndo(scope: AgentActorScope, undoId: string, input: AgentUndoConfirm): Promise<AgentRun> {
-    this.requireEnabled();
+    this.requireAvailable();
     const result = await this.dependencies.humanActions.confirmUndo(scope, undoId, input);
     return this.getRun(scope, result.runId);
   }
   private async requireChat(scope: AgentActorScope, chatId: string): Promise<AgentChatRecord> {
-    this.requireEnabled();
+    this.requireAvailable();
     const chat = await this.dependencies.repository.findChat({ ...scope, chatId });
     if (chat === null) throw new NotFoundError('Agent chat not found');
     return chat;
   }
-  private requireEnabled(): void { if (!this.dependencies.enabled) throw new NotFoundError('Agent feature is unavailable'); }
+  private requireAvailable(): void {
+    if (!this.dependencies.enabled && !this.dependencies.drainEnabled) throw new NotFoundError('Agent feature is unavailable');
+  }
+  private requireAdmission(): void {
+    if (!this.dependencies.enabled) throw new NotFoundError('New agent requests are unavailable');
+  }
 }
 
 export function publicAgentChat(chat: AgentChatRecord): AgentChat {

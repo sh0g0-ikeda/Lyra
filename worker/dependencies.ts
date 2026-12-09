@@ -196,7 +196,7 @@ export function resolveWorkerDependencies(
   assertProductionRuntimeConfig(env);
   if (attestedRuntime !== undefined) assertAttestedRuntimeCapabilities(attestedRuntime, env);
   const persistenceProfile = attestedRuntime?.repositoryProfile ?? env.LYRA_PERSISTENCE_PROFILE;
-  if (overrides.agentGeneration !== undefined && (!env.WORK_CHAT_AGENT_ENABLED || attestedRuntime?.capabilities.workChatAgent !== true)) {
+  if (overrides.agentGeneration !== undefined && ((!env.WORK_CHAT_AGENT_ENABLED && !env.WORK_CHAT_AGENT_DRAIN_ENABLED) || attestedRuntime?.capabilities.workChatAgent !== true)) {
     throw new ConfigurationError('Agent generation requires the attested agent runtime');
   }
   const laneRepository = new GenerationWorkerLaneRepository(db);

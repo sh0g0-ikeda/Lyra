@@ -68,6 +68,19 @@ suite('work chat agent durable repository', () => {
     expect(count.rows[0]?.count).toBe('3');
   });
 
+  it('drain中のresolveは既存chatだけを返し、未作成scopeに新規chatを作らない', async () => {
+    const fixture=await seedPersonal();
+    await expect(repository.resolveChat({actorUserId:fixture.userId,organizationId:null,
+      scope:{type:'work',id:fixture.workId},createIfMissing:false})).rejects.toMatchObject({code:'NOT_FOUND'});
+    expect((await database.query<{count:string}>('SELECT COUNT(*)::text AS count FROM agent_chats WHERE work_id=$1',[fixture.workId])).rows[0]?.count).toBe('0');
+    const created=await repository.resolveChat({actorUserId:fixture.userId,organizationId:null,scope:{type:'work',id:fixture.workId}});
+    await expect(repository.resolveChat({actorUserId:fixture.userId,organizationId:null,
+      scope:{type:'work',id:fixture.workId},createIfMissing:false})).resolves.toMatchObject({id:created.id});
+    await expect(repository.resolveChat({actorUserId:fixture.userId,organizationId:null,
+      scope:{type:'chapter',id:fixture.chapterId},createIfMissing:false})).rejects.toMatchObject({code:'NOT_FOUND'});
+    expect((await database.query<{count:string}>('SELECT COUNT(*)::text AS count FROM agent_chats WHERE work_id=$1',[fixture.workId])).rows[0]?.count).toBe('1');
+  });
+
   it('personal/org scope・編集role・削除guardを毎回検証する', async () => {
     const personal = await seedPersonal();
     const other = await seedUser();
@@ -182,6 +195,10 @@ suite('work chat agent durable repository', () => {
     const proposalInput = proposalFields(organization.workId);
     await repository.createProposal({ runId: abandoned.run.id, leaseToken: claim!.leaseToken, ...proposalInput,
       digest: canonicalHash(toAgentProposalDigestPayload(proposalInput)) });
+    const pendingStepId=randomUUID();
+    await database.query(`INSERT INTO agent_run_steps(id,run_id,proposal_item_id,ordinal,label,operation,target_type,target_id,idempotency_key,status)
+      SELECT $1,id,$2,0,'authorization cleanup','update_story','work',$3,$1,'pending' FROM agent_runs WHERE id=$4`,
+    [pendingStepId,proposalInput.items[0]!.id,organization.workId,abandoned.run.id]);
     await database.query("UPDATE organization_members SET status='removed' WHERE organization_id=$1 AND user_id=$2", [organization.organizationId, organization.editorId]);
     const next = await repository.enqueueUserMessage({ actorUserId: organization.ownerId, organizationId: organization.organizationId,
       chatId: chat.id, clientRequestId: randomUUID(), text: 'next', attachmentIds: [] });
@@ -189,26 +206,32 @@ suite('work chat agent durable repository', () => {
     expect(await repository.settleUnauthorizedWaitingRuns(10)).toBe(1);
     expect((await database.query<{ status: string; error_code: string }>('SELECT status,error_code FROM agent_runs WHERE id=$1', [abandoned.run.id])).rows[0])
       .toEqual({ status: 'failed', error_code: 'AUTHORIZATION_REVOKED' });
+    expect((await database.query<{status:string;error_code:string}>('SELECT status,error_code FROM agent_run_steps WHERE id=$1',[pendingStepId])).rows[0])
+      .toEqual({status:'cancelled',error_code:'AUTHORIZATION_REVOKED'});
     await expect(repository.claimNextRun({ workerId: 'next-worker', leaseDurationMs: 30_000 }))
       .resolves.toMatchObject({ run: { id: next.run.id } });
   });
 
-  it('完了step後の終端worker失敗をpartialとして保存する', async () => {
+  // audit06: final worker failure records the sequentially executing step separately from untouched later steps.
+  it('完了step後の終端worker失敗で実行中stepをfailed、後続stepをskippedとして保存する', async () => {
     const fixture = await seedPersonal();
-    const prepared = await prepareApprovedRun(fixture);
-    const stepId = randomUUID();
-    const idempotencyKey = randomUUID();
+    const prepared = await prepareApprovedRun(fixture,3);
+    const stepIds=[randomUUID(),randomUUID(),randomUUID()];
+    const idempotencyKeys=[randomUUID(),randomUUID(),randomUUID()];
     await repository.transaction(async (bound) => {
-      await bound.appendSteps(prepared.receipt.run.id, prepared.leaseToken, [{ id: stepId,
-        proposalItemId: prepared.proposal.items[0]!.id, ordinal: 0, label: '完了済み', operation: 'update_story',
-        targetType: 'work', targetId: fixture.workId, idempotencyKey }]);
-      await bound.completeStepWithReceipt({ stepId, leaseToken: prepared.leaseToken, idempotencyKey,
+      await bound.appendSteps(prepared.receipt.run.id, prepared.leaseToken, stepIds.map((id,index)=>({id,
+        proposalItemId:prepared.proposal.items[index]!.id,ordinal:index,label:`step-${index}`,operation:'update_story' as const,
+        targetType:'work' as const,targetId:fixture.workId,idempotencyKey:idempotencyKeys[index]!})));
+      await bound.completeStepWithReceipt({ stepId:stepIds[0]!, leaseToken: prepared.leaseToken, idempotencyKey:idempotencyKeys[0]!,
         beforeRevision: 'before', afterRevision: 'after', result: { ok: true }, changes: [] });
+      await bound.setStepState({stepId:stepIds[1]!,leaseToken:prepared.leaseToken,status:'running'});
     });
     const settled = await repository.settleWorkerFailure({ runId: prepared.receipt.run.id, leaseToken: prepared.leaseToken,
       errorCode: 'INVALID', retryable: false, maxAttempts: 1, nextAttemptAt: new Date() });
     expect(settled).toMatchObject({ outcome: 'terminal_failed', run: { status: 'partially_completed',
       partialInfo: { completed_steps: 1, failure: 'INVALID' } } });
+    expect((await database.query<{status:string;error_code:string|null}>('SELECT status,error_code FROM agent_run_steps WHERE run_id=$1 ORDER BY ordinal',[prepared.receipt.run.id])).rows)
+      .toEqual([{status:'completed',error_code:null},{status:'failed',error_code:'INVALID'},{status:'skipped',error_code:'PRIOR_STEP_FAILED'}]);
   });
 
   it('proposal decisionをhuman digest/version/preflightへ束縛し権限剥奪後は拒否する', async () => {
@@ -422,7 +445,7 @@ suite('work chat agent durable repository', () => {
     });
   });
 
-  async function prepareApprovedRun(fixture: PersonalFixture): Promise<{
+  async function prepareApprovedRun(fixture: PersonalFixture, itemCount=1): Promise<{
     receipt: Awaited<ReturnType<PostgresAgentRepository['enqueueUserMessage']>>;
     proposal: Awaited<ReturnType<PostgresAgentRepository['createProposal']>>;
     leaseToken: string;
@@ -430,7 +453,7 @@ suite('work chat agent durable repository', () => {
     const chat = await repository.resolveChat({ actorUserId: fixture.userId, organizationId: null, scope: { type: 'work', id: fixture.workId } });
     const receipt = await repository.enqueueUserMessage({ actorUserId: fixture.userId, organizationId: null, chatId: chat.id, clientRequestId: randomUUID(), text: 'prepare', attachmentIds: [] });
     const claim = await repository.claimNextRun({ workerId: randomUUID(), leaseDurationMs: 30_000 });
-    const proposalInput = proposalFields(fixture.workId);
+    const proposalInput = proposalFields(fixture.workId,itemCount);
     const proposal = await repository.createProposal({
       runId: receipt.run.id, leaseToken: claim!.leaseToken, ...proposalInput,
       digest: canonicalHash(toAgentProposalDigestPayload(proposalInput)),
@@ -441,18 +464,18 @@ suite('work chat agent durable repository', () => {
     return { receipt, proposal, leaseToken: execution.leaseToken };
   }
 
-  function proposalItem(targetId: string): Omit<AgentProposalItemRecord, 'proposalId'> {
+  function proposalItem(targetId: string, ordinal=0): Omit<AgentProposalItemRecord, 'proposalId'> {
     return {
-      id: randomUUID(), ordinal: 0, operation: 'update_story', targetType: 'work', targetId,
+      id: randomUUID(), ordinal, operation: 'update_story', targetType: 'work', targetId,
       baseRevision: 'revision', label: 'change', beforeSummary: 'before', afterSummary: 'after',
       amountCredits: 0, dependsOn: [], command: { title: 'after' },
     };
   }
 
-  function proposalFields(targetId: string): Omit<Parameters<PostgresAgentRepository['createProposal']>[0], 'runId' | 'leaseToken' | 'digest'> {
+  function proposalFields(targetId: string, itemCount=1): Omit<Parameters<PostgresAgentRepository['createProposal']>[0], 'runId' | 'leaseToken' | 'digest'> {
     return {
       version: 1, summary: 'summary', impact: '', outsideScope: false, amountCredits: 0,
-      expiresAt: new Date(Date.now() + 60_000), items: [proposalItem(targetId)],
+      expiresAt: new Date(Date.now() + 60_000), items: Array.from({length:itemCount},(_,index)=>proposalItem(targetId,index)),
     };
   }
 

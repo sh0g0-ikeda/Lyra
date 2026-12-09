@@ -222,12 +222,25 @@ const DEFAULT_CAPACITY_JOB_TYPES: readonly GenerationJobType[] = [
 // its seven-day expiry. Only missing/null/empty arrays are safe to prune; retain
 // malformed non-null values too, rather than losing a possible checkpoint.
 const NO_RETAINED_IMAGE_CHECKPOINTS_SQL = `
+  NOT (params ? 'agent_candidate' OR params ? 'agent_generation_input')
+  AND
   COALESCE(result->'input_snapshot'->'references', 'null'::jsonb) IN ('null'::jsonb, '[]'::jsonb)
   AND COALESCE(result->'retained_input_references', 'null'::jsonb) IN ('null'::jsonb, '[]'::jsonb)
   AND COALESCE(result->'state_reference_copies', 'null'::jsonb) IN ('null'::jsonb, '[]'::jsonb)
   AND COALESCE(result->'import_copy_intent', 'null'::jsonb) = 'null'::jsonb
   AND NOT EXISTS (SELECT 1 FROM state_reference_copy_attempts retained_attempt
     WHERE retained_attempt.job_id = generation_jobs.id)
+`;
+
+// Use only after schema attestation. Pre-agent installations must never query
+// these tables; expanded installations also retain references without markers.
+const NO_AGENT_JOB_REFERENCES_SQL = `
+  NOT EXISTS (SELECT 1 FROM agent_step_generation_jobs retained_step
+    WHERE retained_step.job_id = generation_jobs.id)
+  AND NOT EXISTS (SELECT 1 FROM agent_generation_quote_receipts retained_quote
+    WHERE retained_quote.accepted_job_id = generation_jobs.id)
+  AND NOT EXISTS (SELECT 1 FROM agent_image_artifacts retained_artifact
+    WHERE retained_artifact.generation_job_id = generation_jobs.id)
 `;
 
 export class PostgresGenerationJobRepository
@@ -241,6 +254,7 @@ export class PostgresGenerationJobRepository
   public constructor(
     private readonly client: DatabaseClient & Partial<TransactionRunner>,
     private readonly schemaProfile: RepositorySchemaProfile = CANONICAL_REPOSITORY_SCHEMA_PROFILE,
+    private readonly options: { agentSchemaAvailable?: boolean } = {},
   ) {}
 
   public async create(input: CreateGenerationJobInput): Promise<GenerationJob> {
@@ -1749,7 +1763,7 @@ export class PostgresGenerationJobRepository
         AND expires_at IS NOT NULL
         AND expires_at < NOW()
         AND status IN ('completed', 'failed', 'cancelled')
-        AND (${NO_RETAINED_IMAGE_CHECKPOINTS_SQL})
+        AND (${this.prunableJobReferencesSql()})
       RETURNING id
       `,
       [idsToDelete],
@@ -1772,7 +1786,7 @@ export class PostgresGenerationJobRepository
       WHERE expires_at IS NOT NULL
         AND expires_at < NOW()
         AND status IN ('completed', 'failed', 'cancelled')
-        AND (${NO_RETAINED_IMAGE_CHECKPOINTS_SQL})
+        AND (${this.prunableJobReferencesSql()})
       ORDER BY expires_at ASC, created_at ASC
       LIMIT $1
       `,
@@ -1780,6 +1794,12 @@ export class PostgresGenerationJobRepository
     );
 
     return result.rows.map((row) => row.id);
+  }
+
+  private prunableJobReferencesSql(): string {
+    return this.options.agentSchemaAvailable === true
+      ? `${NO_RETAINED_IMAGE_CHECKPOINTS_SQL} AND ${NO_AGENT_JOB_REFERENCES_SQL}`
+      : NO_RETAINED_IMAGE_CHECKPOINTS_SQL;
   }
 
   private async findActiveResourceJob(

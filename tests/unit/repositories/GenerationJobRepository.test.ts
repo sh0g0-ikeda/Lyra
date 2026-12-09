@@ -493,6 +493,15 @@ describe('PostgresGenerationJobRepository', () => {
     expect(isUniqueViolation({ code: '23505' })).toBe(true);
     expect(isUniqueViolation({ code: '23503' })).toBe(false);
   });
+  it('agent schemaなしでもmarker付きjobを保持しagent tableを参照しない', async () => {
+    const client = new QueryCapturingClient();
+    await new PostgresGenerationJobRepository(client).pruneExpiredTerminalJobs({maxDeletes:10,dryRun:false});
+    for (const sql of client.queries) {
+      expect(sql).toContain("params ? 'agent_candidate'");
+      expect(sql).toContain("params ? 'agent_generation_input'");
+      expect(sql).not.toContain('agent_step_generation_jobs');
+    }
+  });
 });
 
 function jobRow(): Record<string, unknown> {

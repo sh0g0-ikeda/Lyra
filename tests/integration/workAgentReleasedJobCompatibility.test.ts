@@ -152,6 +152,30 @@ suite('work-agent schemaにおける配布済みMobileのjob互換性', () => {
     )).rowCount).toBe(1);
   });
 
+  // AUDIT-05: retained agent receipts must not poison or starve an ordinary
+  // maintenance batch, including a historically malformed/missing marker.
+  it('期限切れagent jobをLIMIT前に保持し通常jobの削除を継続する', async () => {
+    const fixture = await seedFixture();
+    const ordinaryId = await insertPageJob(fixture, 'none', '2026-12-09T00:00:00Z');
+    await pool.query("UPDATE generation_jobs SET status='failed',expires_at=NOW()-INTERVAL '1 day' WHERE id=$1", [ordinaryId]);
+    const markedId = await insertPageJob(fixture, 'input', '2026-12-09T00:00:00Z');
+    await pool.query("UPDATE generation_jobs SET status='failed',params=jsonb_set(params,'{agent_generation_input}','null'),expires_at=NOW()-INTERVAL '3 days' WHERE id=$1", [markedId]);
+    const linkedId = await insertPageJob(fixture, 'none', '2026-12-09T00:00:00Z');
+    await pool.query("UPDATE generation_jobs SET status='failed',expires_at=NOW()-INTERVAL '2 days' WHERE id=$1", [linkedId]);
+    const chatId=randomUUID(), messageId=randomUUID(), runId=randomUUID(), proposalId=randomUUID(), itemId=randomUUID(), stepId=randomUUID();
+    await pool.query("INSERT INTO agent_chats(id,work_id,scope_type,created_by_user_id) VALUES($1,$2,'work',$3)", [chatId,fixture.workId,fixture.userId]);
+    await pool.query("INSERT INTO agent_chat_messages(id,chat_id,sequence,role,actor_user_id,text,client_request_id,request_hash) VALUES($1,$2,1,'user',$3,'generate',$4,$5)",[messageId,chatId,fixture.userId,randomUUID(),'a'.repeat(64)]);
+    await pool.query("INSERT INTO agent_runs(id,chat_id,request_message_id,actor_user_id,status) VALUES($1,$2,$3,$4,'running')",[runId,chatId,messageId,fixture.userId]);
+    await pool.query("INSERT INTO agent_proposals(id,run_id,version,digest,status,summary,impact,outside_scope,amount_credits,expires_at) VALUES($1,$2,1,$3,'approved','generate','',false,0,NOW()+INTERVAL '1 hour')",[proposalId,runId,'b'.repeat(64)]);
+    await pool.query("INSERT INTO agent_proposal_items(id,proposal_id,ordinal,operation,target_type,target_id,base_revision,label,before_summary,after_summary,amount_credits,command) VALUES($1,$2,0,'generate_page','page',$3,'r1','generate','','',0,'{}')",[itemId,proposalId,fixture.pageId]);
+    await pool.query("INSERT INTO agent_run_steps(id,run_id,proposal_item_id,ordinal,label,operation,target_type,target_id,idempotency_key,status) VALUES($1,$2,$3,0,'generate','generate_page','page',$4,$5,'waiting_job')",[stepId,runId,itemId,fixture.pageId,randomUUID()]);
+    await pool.query("INSERT INTO agent_step_generation_jobs(step_id,job_id,attempt_number,purpose) VALUES($1,$2,0,'initial')",[stepId,linkedId]);
+    const repository = new PostgresGenerationJobRepository(database, 'canonical', { agentSchemaAvailable: true });
+    expect((await repository.pruneExpiredTerminalJobs({ dryRun:true,maxDeletes:1 })).candidateIds).toEqual([ordinaryId]);
+    expect(await repository.pruneExpiredTerminalJobs({ dryRun:false,maxDeletes:1 })).toMatchObject({deletedCount:1,candidateIds:[ordinaryId]});
+    expect((await pool.query('SELECT id FROM generation_jobs WHERE id=ANY($1::uuid[])',[ [markedId,linkedId] ])).rowCount).toBe(2);
+  });
+
   async function seedFixture(): Promise<Fixture> {
     const userId = randomUUID();
     const workId = randomUUID();

@@ -123,4 +123,26 @@ describe('push notification registration', () => {
     );
     expect(mocks.unregister).toHaveBeenCalledOnce();
   });
+  it('登録中にlogoutした場合に登録完了後に解除し旧sessionの再登録を拒否する', async () => {
+    mocks.loadInstallationId.mockResolvedValue('11111111-1111-4111-8111-111111111111');
+    let finishRegistration!: () => void;
+    let beginRegistration!: () => void;
+    const started = new Promise<void>((resolve) => { beginRegistration = resolve; });
+    const delayed = new Promise<void>((resolve) => { finishRegistration = resolve; });
+    const persisted: string[] = [];
+    const api = {
+      registerPushToken: vi.fn(async () => { beginRegistration(); await delayed; persisted.push('registered'); return { installation_id: '11111111-1111-4111-8111-111111111111', platform: 'android' as const, status: 'registered' as const }; }),
+      removePushToken: vi.fn(async () => { persisted.push('removed'); }),
+    };
+    const first = registerPushNotifications(api, 'ja'); await started;
+    const queued = registerPushNotifications(api, 'ja', { workChatAgentV1: true });
+    const logout = unregisterPushNotifications(api);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    finishRegistration();
+    await Promise.all([first, queued, logout]);
+    expect(persisted.at(-1)).toBe('removed');
+    expect(api.registerPushToken).toHaveBeenCalledTimes(1);
+    await expect(registerPushNotifications(api, 'ja')).resolves.toBeNull();
+    expect(api.registerPushToken).toHaveBeenCalledTimes(1);
+  });
 });

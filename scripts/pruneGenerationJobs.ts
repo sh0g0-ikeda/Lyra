@@ -1,5 +1,6 @@
 import { pathToFileURL } from 'node:url';
 import { sanitizePersistedErrorMessage } from '../src/lib/errorSanitizer.js';
+import { attestRuntimeSchema } from '../src/lib/runtimeSchemaAttestation.js';
 
 export interface PruneGenerationJobsCliOptions {
   maxDeletes: number;
@@ -60,7 +61,10 @@ async function main(): Promise<void> {
   ]);
 
   try {
-    const repository = new PostgresGenerationJobRepository(db);
+    const attested = await attestRuntimeSchema(db);
+    const repository = new PostgresGenerationJobRepository(db, attested.repositoryProfile, {
+      agentSchemaAvailable: attested.capabilities.workChatAgent === true,
+    });
     const result = await repository.pruneExpiredTerminalJobs({
       maxDeletes: options.maxDeletes,
       dryRun: !options.apply,

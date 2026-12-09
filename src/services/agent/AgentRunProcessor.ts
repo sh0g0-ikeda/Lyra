@@ -106,6 +106,7 @@ export class AgentRunProcessor {
         source: 'authorized_chat_context',
         scope: chat.scope,
         selected: request.context,
+        history_before_sequence: (messages[0]?.sequence ?? 1) > 1 ? messages[0]!.sequence : null,
         ...(replanning ? { replan: { reason: 'official_data_changed',
           instruction: 'Read the latest official state. Propose only the remaining requested work. Do not repeat completed operations. All new changes need fresh human approval.',
           prior_steps: priorSteps.map((step) => ({ operation: step.operation, target_id: step.targetId,

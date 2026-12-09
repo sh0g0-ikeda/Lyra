@@ -32,6 +32,44 @@ notifications continue exclusively through the capability-gated agent channel.
 Validation uses the unmodified 1.0.14 and 1.0.15 mobile clients against the new API
 and PostgreSQL, plus ordinary/agent job and notification regression tests.
 
+### Audit repair contract (2026-12-09)
+
+The nine audit regressions are fixed without changing released Mobile request,
+response or job enums. Parent ownership covers admission/drain configuration,
+public contracts, maintenance pruning, bounded history and integration; Sol owns
+candidate adoption, expired quote recovery and terminal step settlement; Terra
+owns Mobile selection, saved retry policy and push-capability synchronization.
+Tests reproduce each failure before implementation and preserve existing schema
+and data. Authorization, approval/revision/price binding and idempotent debit,
+cancellation and refunds remain mandatory; migrations 059–061 are not rewritten.
+
+`WORK_CHAT_AGENT_ENABLED` admits new work. Independently setting
+`WORK_CHAT_AGENT_DRAIN_ENABLED=true` keeps the installed runtime and dedicated
+workers available. The capabilities response retains `enabled` for admission
+and adds optional `drain_enabled`; old clients without chat are unaffected.
+Drain mode allows only existing chat resolution and existing request reads,
+decisions, cancellation, adoption and undo. New chats, messages, uploads and
+settings requests are rejected. With both flags false, no agent dependencies or
+schema access are introduced into the historical runtime. Enable drain before
+admission, and disable admission before draining; turn drain off only after
+accepted work is settled.
+
+Page-image adoption rechecks the shared character/reference inputs under locks.
+Unaccepted expired generation quotes recover only within the approved input,
+model and price; changed conditions require renewed review. Terminal failures
+distinguish completed, failed and unexecuted operations. Maintenance excludes
+agent markers and, when its schema is attested, durable agent job references
+before pagination and deletion, preserving ordinary expired-job pruning.
+History supplied to the planner fits a character budget while preserving the
+current request and explicitly identifying omitted history. Push deep links
+cannot override a subsequent explicit workspace selection; saved retry settings
+and push capabilities are refreshed from the server.
+
+Validation covers these regression tests, authenticated unmodified released
+clients on old/expanded persistence paths, full CI, and independent integrated
+review. Production deployment and real-device/provider validation remain
+separate from this local repair and audit.
+
 Agent orchestration and candidate generation have separate worker entrypoints.
 The candidate consumer uses a dedicated SQS queue and private artifact storage;
 both consumers check the persisted job lane before calling a generation service.
@@ -118,7 +156,8 @@ authorization, billing and backwards compatibility receive independent review.
 
 This change does not apply migrations, deploy services or distribute Mobile.
 For a later authorized rollout, first replace API and existing worker binaries
-with this compatible build while `WORK_CHAT_AGENT_ENABLED=false` and the old
+with this compatible build while both `WORK_CHAT_AGENT_ENABLED=false` and
+`WORK_CHAT_AGENT_DRAIN_ENABLED=false` and the old
 schema remains in place. Retire pre-agent binaries before applying migrations:
 their strict startup attestation does not recognize the expanded catalog.
 Keep the feature disabled while applying additive migrations 059, 060 and 061.
@@ -131,18 +170,22 @@ Provision `WORK_CHAT_AGENT_QUEUE_URL` separately from `SQS_QUEUE_URL_GENERATION`
 with scoped producer/consumer IAM and the existing generation visibility/timeout
 contract. Start orchestration with `worker:agent` and candidate generation with
 `worker:agent-generation` (compiled production wrappers have the `:prod` suffix).
-These are separate long-running services, not HTTP request handlers. Enable them
+These are separate long-running services, not HTTP request handlers. Set
+`WORK_CHAT_AGENT_DRAIN_ENABLED=true` on API and both workers to start the existing
+work control plane before opening admission. Enable them
 only with quoted page/entity generation, job cancellation, supported image-model
 configuration and private image storage/delivery available. Native completion
 delivery additionally requires the existing push-provider configuration. Existing
 push tokens without the agent capability must never receive agent events.
 
-After worker readiness and non-production acceptance, enable the API feature flag.
+After worker readiness and non-production acceptance, set `WORK_CHAT_AGENT_ENABLED=true`.
 New Mobile discovers availability through authenticated `/api/agent/capabilities`;
 an old server or disabled feature keeps the existing editing tabs usable. A Mobile
-release is a separate action. Turning admission off retains all chat, job, undo
-and image records. Drain accepted runs and generation jobs with the compatible
-workers before stopping them; a flag change is not cancellation or a schema
+release is a separate action. Set `WORK_CHAT_AGENT_ENABLED=false` to stop new work,
+keeping `WORK_CHAT_AGENT_DRAIN_ENABLED=true` on API and workers. This retains reads,
+approval, cancellation, adoption and undo as well as all persisted records.
+Drain accepted runs and generation jobs before turning the drain flag off and
+stopping workers; a flag change is not cancellation or a schema
 rollback. Do not roll pruning/deletion consumers back to versions that cannot see
 agent image references. Keep migrations in place when rolling API admission back,
 and retain a backend build that recognizes both the old and expanded schemas.

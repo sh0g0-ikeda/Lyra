@@ -10,7 +10,7 @@ import { GenerationQueuePoller } from '../worker/sqsPoller.js';
 
 async function main(): Promise<void> {
   assertProductionRuntimeConfig(env);
-  if (!env.WORK_CHAT_AGENT_ENABLED || env.WORK_CHAT_AGENT_QUEUE_URL === undefined) {
+  if ((!env.WORK_CHAT_AGENT_ENABLED && !env.WORK_CHAT_AGENT_DRAIN_ENABLED) || env.WORK_CHAT_AGENT_QUEUE_URL === undefined) {
     throw new ConfigurationError('Dedicated work chat generation queue is unavailable');
   }
   const queueUrl = env.WORK_CHAT_AGENT_QUEUE_URL;

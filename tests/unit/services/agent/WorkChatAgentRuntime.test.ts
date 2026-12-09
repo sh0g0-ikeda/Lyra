@@ -4,6 +4,18 @@ import type { DatabaseClient, TransactionRunner } from '../../../../src/lib/db.j
 import { createWorkChatAgentRuntime } from '../../../../src/infrastructure/agent/WorkChatAgentRuntime.js';
 
 describe('制作chat runtimeの構築', () => {
+  it('drain中は新規受付を無効のまま既存処理のruntimeを構築する', () => {
+    const database={query:vi.fn(),transaction:vi.fn()} as DatabaseClient & TransactionRunner;
+    const runtime=createWorkChatAgentRuntime({...env,WORK_CHAT_AGENT_ENABLED:false,WORK_CHAT_AGENT_DRAIN_ENABLED:true,
+      GENERATION_ENABLED:true,PAGE_GENERATION_ENABLED:true,ENTITY_GENERATION_ENABLED:true,
+      GENERATION_QUOTES_ENABLED:true,GENERATION_JOB_CANCELLATION_ENABLED:true,OPENAI_IMAGE_SUNBURST_ENABLED:true,
+      OPENAI_API_KEY:'local-test-only',S3_BUCKET_IMAGES:'test-private',LOCAL_IMAGE_FALLBACK_ENABLED:false,
+      IMAGE_DELIVERY_MODE:'s3_presigned',SQS_QUEUE_URL_GENERATION:'https://sqs.ap-northeast-1.amazonaws.com/123/old',
+      WORK_CHAT_AGENT_QUEUE_URL:'https://sqs.ap-northeast-1.amazonaws.com/123/agent'},database,'canonical');
+    expect(runtime).toBeDefined();
+    expect(runtime?.application.capabilities()).toMatchObject({enabled:false,drain_enabled:true});
+    expect(database.query).not.toHaveBeenCalled();
+  });
   it('機能OFFなら旧schemaに問い合わせずproviderやworkerも作らない', () => {
     const query=vi.fn(); const transaction=vi.fn();
     const database={query,transaction} as DatabaseClient & TransactionRunner;

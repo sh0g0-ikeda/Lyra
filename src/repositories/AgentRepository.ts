@@ -87,18 +87,23 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
     return this.database.transaction((client) => work(new TransactionBoundAgentRepository(client), client));
   }
 
-  public async resolveChat(input: AgentActorScope & { scope: AgentChatRecord['scope'] }): Promise<AgentChatRecord> {
+  public async resolveChat(input: AgentActorScope & {
+    scope: AgentChatRecord['scope'];
+    createIfMissing?: boolean;
+  }): Promise<AgentChatRecord> {
     assertUuid(input.actorUserId, 'actor user ID');
     assertUuid(input.scope.id, 'agent scope ID');
     return this.database.transaction(async (client) => {
       const target = await findAuthorizedTarget(client, input, true);
       if (target === null) throw new NotFoundError('Agent chat target not found');
-      await client.query(
-        `INSERT INTO agent_chats(work_id,chapter_id,episode_id,scope_type,created_by_user_id)
-         VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5::uuid)
-         ON CONFLICT (work_id,chapter_id,episode_id) DO NOTHING`,
-        [target.workId, target.chapterId, target.episodeId, input.scope.type, input.actorUserId],
-      );
+      if (input.createIfMissing !== false) {
+        await client.query(
+          `INSERT INTO agent_chats(work_id,chapter_id,episode_id,scope_type,created_by_user_id)
+           VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5::uuid)
+           ON CONFLICT (work_id,chapter_id,episode_id) DO NOTHING`,
+          [target.workId, target.chapterId, target.episodeId, input.scope.type, input.actorUserId],
+        );
+      }
       const result = await client.query<ChatRow>(
         `SELECT * FROM agent_chats
          WHERE work_id=$1::uuid AND chapter_id IS NOT DISTINCT FROM $2::uuid
@@ -106,7 +111,10 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
         [target.workId, target.chapterId, target.episodeId],
       );
       const row = result.rows[0];
-      if (row === undefined) throw new ConflictError('Agent chat could not be resolved');
+      if (row === undefined) {
+        if (input.createIfMissing === false) throw new NotFoundError('Agent chat not found');
+        throw new ConflictError('Agent chat could not be resolved');
+      }
       return mapChat(row);
     });
   }
@@ -409,6 +417,23 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
          RETURNING attempt_count`, [input.runId, input.nextAttemptAt, input.errorCode]);
       const attemptCount = failure.rows[0]!.attempt_count;
       const retry = input.retryable && attemptCount < input.maxAttempts;
+      if (!retry) {
+        await client.query(
+          `WITH unfinished AS (
+             SELECT id,row_number() OVER (ORDER BY ordinal,id) AS position
+             FROM agent_run_steps
+             WHERE run_id=$1::uuid AND status IN ('pending','running','waiting_job')
+           )
+           UPDATE agent_run_steps steps SET
+             status=CASE WHEN unfinished.position=1 THEN 'failed' ELSE 'skipped' END,
+             error_code=CASE WHEN unfinished.position=1 THEN $2 ELSE 'PRIOR_STEP_FAILED' END,
+             result=CASE WHEN unfinished.position=1 THEN steps.result
+               ELSE COALESCE(steps.result,'{}'::jsonb)||jsonb_build_object('reason','prior_step_failed') END,
+             updated_at=NOW()
+           FROM unfinished WHERE steps.id=unfinished.id`,
+          [input.runId,input.errorCode],
+        );
+      }
       const completed = retry ? 0 : Number((await client.query<{ count: string }>(
         "SELECT COUNT(*)::text AS count FROM agent_run_steps WHERE run_id=$1::uuid AND status='completed'", [input.runId],
       )).rows[0]?.count ?? '0');

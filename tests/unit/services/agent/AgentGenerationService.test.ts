@@ -25,6 +25,7 @@ describe('AgentGenerationService', () => {
       findQuoteReceipt: vi.fn().mockResolvedValue({
         quoteId: '00000000-0000-4000-8000-000000000006', quoteToken: 'server-secret-token', artifactId: '00000000-0000-4000-8000-000000000007',
         requestKey: null, acceptedJobId: null, amountCredits: 3, inputRevision: 'rev-1', imageModel: 'gpt-image-2',
+        expiresAt: new Date('2100-01-01T00:00:00.000Z'),
       }),
       findScoped: vi.fn().mockResolvedValue({ id: '00000000-0000-4000-8000-000000000007', runId: context.runId, stepId: context.stepId, targetType: 'page', targetId: '00000000-0000-4000-8000-000000000008', targetRevision: 'target-rev-1', generationInputRevision: 'rev-1', sourceArtifactIds: [], regenerationCount: 0 }),
       bindAcceptedGeneration: vi.fn(),

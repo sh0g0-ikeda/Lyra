@@ -2023,5 +2023,5 @@ function resolveConfiguredPushTokenRegistryService(): PushTokenRegistryServicePo
   return new PushTokenRegistryService(new PostgresPushTokenRepository(db), new AesGcmPushTokenCipher({
     encryptionKeyBase64: env.PUSH_TOKEN_ENCRYPTION_KEY_BASE64,
     hashKeyBase64: env.PUSH_TOKEN_HASH_KEY_BASE64, keyId: env.PUSH_TOKEN_ENCRYPTION_KEY_ID,
-  }), env.WORK_CHAT_AGENT_ENABLED ? new PostgresAgentNotificationRepository(db) : undefined);
+  }), (env.WORK_CHAT_AGENT_ENABLED || env.WORK_CHAT_AGENT_DRAIN_ENABLED) ? new PostgresAgentNotificationRepository(db) : undefined);
 }

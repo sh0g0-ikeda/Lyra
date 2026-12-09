@@ -6,9 +6,10 @@ export function assertAttestedRuntimeCapabilities(runtime: AttestedRuntime, conf
   STATE_REFERENCE_COPY_V2_ADMISSION_ENABLED?: boolean;
   GENERATION_BATCHES_ENABLED?: boolean;
   WORK_CHAT_AGENT_ENABLED?: boolean;
+  WORK_CHAT_AGENT_DRAIN_ENABLED?: boolean;
 }): void {
   assertVerifiedRuntimeProof(runtime);
-  if (config.WORK_CHAT_AGENT_ENABLED === true && runtime.capabilities.workChatAgent !== true) {
+  if ((config.WORK_CHAT_AGENT_ENABLED === true || config.WORK_CHAT_AGENT_DRAIN_ENABLED === true) && runtime.capabilities.workChatAgent !== true) {
     throw new ConfigurationError('Work chat agent requires its attested schema');
   }
   if (config.GENERATION_BATCHES_ENABLED === true && runtime.capabilities.generationBatches !== true) {
@@ -81,6 +82,7 @@ interface RuntimeGuardConfig {
   OPENAI_TIMEOUT_MS?: number;
   SQS_QUEUE_URL_GENERATION?: string;
   WORK_CHAT_AGENT_ENABLED?: boolean;
+  WORK_CHAT_AGENT_DRAIN_ENABLED?: boolean;
   WORK_CHAT_AGENT_QUEUE_URL?: string;
   GENERATION_QUOTES_ENABLED?: boolean;
   GENERATION_JOB_CANCELLATION_ENABLED?: boolean;
@@ -584,7 +586,7 @@ export function assertProductionRuntimeConfig(
 /** Off means no extra deployment requirements. On requires a distinct queue;
  * the old consumer cannot recognize candidate-only image publication. */
 export function assertWorkChatAgentRuntimeConfig(config: RuntimeGuardConfig): void {
-  if (config.WORK_CHAT_AGENT_ENABLED !== true) return;
+  if (config.WORK_CHAT_AGENT_ENABLED !== true && config.WORK_CHAT_AGENT_DRAIN_ENABLED !== true) return;
   if (!config.GENERATION_ENABLED || !config.PAGE_GENERATION_ENABLED || !config.ENTITY_GENERATION_ENABLED
     || !config.GENERATION_QUOTES_ENABLED || !config.GENERATION_JOB_CANCELLATION_ENABLED
     || !config.OPENAI_IMAGE_SUNBURST_ENABLED || !config.OPENAI_API_KEY || !config.S3_BUCKET_IMAGES

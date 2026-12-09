@@ -62,6 +62,7 @@ export interface AgentGenerationQuoteReceipt {
   amountCredits: number;
   inputRevision: string;
   imageModel: string | null;
+  expiresAt: Date;
 }
 
 interface ArtifactRow extends QueryResultRow {
@@ -76,7 +77,15 @@ interface ArtifactRow extends QueryResultRow {
 
 interface QuoteReceiptRow extends QueryResultRow {
   quote_id: string; quote_token: string; artifact_id: string; request_key: string | null; accepted_job_id: string | null;
-  amount_credits: number; input_revision: string; image_model: string | null;
+  amount_credits: number; input_revision: string; image_model: string | null; expires_at: Date;
+}
+
+export interface PageAdoptionDependencies {
+  assignedEntityIds: string[];
+  assignedStateIds: string[];
+  entities: Record<string, unknown>[];
+  referenceSets: Record<string, unknown>[];
+  entityStates: Record<string, unknown>[];
 }
 
 export class PostgresAgentArtifactRepository {
@@ -266,11 +275,12 @@ export class PostgresAgentArtifactRepository {
   ):Promise<{targetRevision:string;operation:'page_generate'|'page_regenerate'}>{
     await this.requireCurrentScope(scope,client);
     const snapshot = await new PostgresAgentWorkRepository(client).snapshot(scope,'page',pageId);
+    const dependencies=await this.readPageAdoptionDependencies(scope,snapshot,client,false);
     const page=snapshot.tables.pages?.[0];
     const generated=page?.generated_image;
     const hasOfficial=typeof generated==='object'&&generated!==null&&!Array.isArray(generated)
       && typeof (generated as Record<string,unknown>).s3_key==='string';
-    return {targetRevision:fingerprintAgentPageAdoptionTarget(snapshot),operation:hasOfficial?'page_regenerate':'page_generate'};
+    return {targetRevision:fingerprintAgentPageAdoptionTarget(snapshot,dependencies),operation:hasOfficial?'page_regenerate':'page_generate'};
   }
 
   public async commitPageAdoption(
@@ -289,6 +299,7 @@ export class PostgresAgentArtifactRepository {
     }
     const work = new PostgresAgentWorkRepository(client);
     const before = await work.snapshot(scope,'page',artifact.targetId,true);
+    const dependencies=await this.readPageAdoptionDependencies(scope,before,client,true);
     if (artifact.status === 'adopted') {
       if (artifact.adoptionKey !== input.idempotencyKey) throw new ConflictError('Image candidate is already adopted');
       if (artifact.targetRevision !== input.expectedTargetRevision || artifact.revision !== input.expectedRevision + 1) {
@@ -302,7 +313,7 @@ export class PostgresAgentArtifactRepository {
       throw new ConflictError('Image candidate is stale or already handled');
     }
     await work.requirePagesIdle(before);
-    if (fingerprintAgentPageAdoptionTarget(before) !== input.expectedTargetRevision) {
+    if (fingerprintAgentPageAdoptionTarget(before,dependencies) !== input.expectedTargetRevision) {
       throw new ConflictError('Page content changed; generate or review a new candidate');
     }
     const page = before.tables.pages?.[0];
@@ -330,6 +341,56 @@ export class PostgresAgentArtifactRepository {
     },client);
     const after = await work.snapshot(scope,'page',artifact.targetId,true);
     return { artifactBefore:artifact,artifactAfter:adopted,targetBefore:before,targetAfter:after,replayed:false };
+  }
+
+  private async readPageAdoptionDependencies(
+    scope:AgentArtifactScope,
+    snapshot:AgentResourceSnapshot,
+    client:DatabaseClient,
+    lock:boolean,
+  ):Promise<PageAdoptionDependencies>{
+    const entityIds=new Set<string>();
+    const stateIds=new Set<string>();
+    for(const panel of snapshot.tables.panels??[]){
+      for(const field of [panel.entities,panel.dialogue]){
+        if(!Array.isArray(field))continue;
+        for(const value of field){
+          if(typeof value!=='object'||value===null||Array.isArray(value))continue;
+          const entry=value as Record<string,unknown>;
+          if(typeof entry.entity_id==='string')entityIds.add(entry.entity_id);
+          if(field===panel.entities&&typeof entry.state_id==='string')stateIds.add(entry.state_id);
+        }
+      }
+    }
+    const assignedEntityIds=[...entityIds].sort();
+    const assignedStateIds=[...stateIds].sort();
+    if(assignedEntityIds.length===0){
+      return{assignedEntityIds,assignedStateIds,entities:[],referenceSets:[],entityStates:[]};
+    }
+    const entityLock=lock?' FOR UPDATE OF entity':'';
+    const referenceLock=lock?' FOR SHARE OF reference_set':'';
+    const stateLock=lock?' FOR SHARE OF entity_state':'';
+    const entities=await client.query<{data:Record<string,unknown>}>(
+      `SELECT to_jsonb(entity)-'created_at'-'updated_at' AS data FROM entities entity
+       WHERE entity.id=ANY($1::uuid[]) AND entity.work_id=$2::uuid ORDER BY entity.id${entityLock}`,
+      [assignedEntityIds,scope.workId],
+    );
+    const referenceSets=await client.query<{data:Record<string,unknown>}>(
+      `SELECT to_jsonb(reference_set)-'updated_at' AS data FROM reference_sets reference_set
+       JOIN entities entity ON entity.id=reference_set.entity_id
+       WHERE reference_set.entity_id=ANY($1::uuid[]) AND entity.work_id=$2::uuid ORDER BY reference_set.entity_id${referenceLock}`,
+      [assignedEntityIds,scope.workId],
+    );
+    const entityStates=assignedStateIds.length===0?{rows:[] as Array<{data:Record<string,unknown>}>}:
+      await client.query<{data:Record<string,unknown>}>(
+        `SELECT to_jsonb(entity_state)-'created_at'-'updated_at' AS data FROM entity_states entity_state
+         JOIN entities entity ON entity.id=entity_state.entity_id
+         WHERE entity_state.id=ANY($1::uuid[]) AND entity_state.entity_id=ANY($2::uuid[])
+           AND entity.work_id=$3::uuid ORDER BY entity_state.id${stateLock}`,
+        [assignedStateIds,assignedEntityIds,scope.workId],
+      );
+    return{assignedEntityIds,assignedStateIds,entities:entities.rows.map((row)=>row.data),
+      referenceSets:referenceSets.rows.map((row)=>row.data),entityStates:entityStates.rows.map((row)=>row.data)};
   }
 
   public async listByRun(scope: AgentArtifactScope, runId: string, client: DatabaseClient = this.client): Promise<AgentArtifactRecord[]> {
@@ -368,7 +429,8 @@ export class PostgresAgentArtifactRepository {
     context:AgentArtifactScope&{runId:string;stepId:string},artifactId:string,client:DatabaseClient=this.client,
   ):Promise<AgentGenerationQuoteReceipt|null>{
     await this.requireCurrentScope(context,client);
-    const result=await client.query<QuoteReceiptRow>(`SELECT receipt.* FROM agent_generation_quote_receipts receipt
+    const result=await client.query<QuoteReceiptRow>(`SELECT receipt.*,quote.expires_at FROM agent_generation_quote_receipts receipt
+      JOIN generation_quotes quote ON quote.id=receipt.quote_id
       WHERE receipt.artifact_id=$1::uuid AND receipt.run_id=$2::uuid AND receipt.step_id=$3::uuid
         AND receipt.actor_user_id=$4::uuid AND receipt.organization_id IS NOT DISTINCT FROM $5::uuid
         AND receipt.work_id=$6::uuid AND receipt.chat_id=$7::uuid ORDER BY receipt.created_at DESC LIMIT 1`,
@@ -465,9 +527,12 @@ export class PostgresAgentArtifactRepository {
   public async findQuoteReceipt(context: AgentArtifactScope & { runId: string; stepId: string }, quoteId: string): Promise<AgentGenerationQuoteReceipt> {
     await this.requireCurrentScope(context,this.client);
     const result = await this.client.query<QuoteReceiptRow>(
-      `SELECT quote_id,quote_token,artifact_id,request_key,accepted_job_id,amount_credits,input_revision,image_model
-       FROM agent_generation_quote_receipts WHERE quote_id=$1::uuid AND run_id=$2::uuid AND step_id=$3::uuid
-         AND actor_user_id=$4::uuid AND organization_id IS NOT DISTINCT FROM $5::uuid AND work_id=$6::uuid AND chat_id=$7::uuid`,
+      `SELECT receipt.quote_id,receipt.quote_token,receipt.artifact_id,receipt.request_key,receipt.accepted_job_id,
+         receipt.amount_credits,receipt.input_revision,receipt.image_model,quote.expires_at
+       FROM agent_generation_quote_receipts receipt JOIN generation_quotes quote ON quote.id=receipt.quote_id
+       WHERE receipt.quote_id=$1::uuid AND receipt.run_id=$2::uuid AND receipt.step_id=$3::uuid
+         AND receipt.actor_user_id=$4::uuid AND receipt.organization_id IS NOT DISTINCT FROM $5::uuid
+         AND receipt.work_id=$6::uuid AND receipt.chat_id=$7::uuid`,
       [quoteId,context.runId,context.stepId,context.actorUserId,context.organizationId,context.workId,context.chatId],
     );
     if (result.rows[0] === undefined) throw new NotFoundError('Approved generation quote is unavailable');
@@ -553,7 +618,8 @@ function mapArtifact(row: ArtifactRow): AgentArtifactRecord {
 
 function mapQuoteReceipt(row: QuoteReceiptRow): AgentGenerationQuoteReceipt {
   return { quoteId:row.quote_id,quoteToken:row.quote_token,artifactId:row.artifact_id,requestKey:row.request_key,
-    acceptedJobId:row.accepted_job_id,amountCredits:row.amount_credits,inputRevision:row.input_revision,imageModel:row.image_model };
+    acceptedJobId:row.accepted_job_id,amountCredits:row.amount_credits,inputRevision:row.input_revision,imageModel:row.image_model,
+    expiresAt:row.expires_at };
 }
 
 function stringArray(value: unknown): string[] {
@@ -572,7 +638,10 @@ function review(value: unknown): AgentArtifactReview | null {
  * Adoption must notice every manual content or official-image change while
  * ignoring only fields advanced by the candidate generation lifecycle itself.
  */
-export function fingerprintAgentPageAdoptionTarget(snapshot: AgentResourceSnapshot): string {
+export function fingerprintAgentPageAdoptionTarget(
+  snapshot: AgentResourceSnapshot,
+  dependencies?:PageAdoptionDependencies,
+): string {
   if (snapshot.kind !== 'page') throw new ValidationError('Page adoption revision requires a page snapshot');
   const tables = Object.fromEntries(Object.entries(snapshot.tables).map(([table,rows]) => [table,
     rows.map((row) => Object.fromEntries(Object.entries(row).filter(([key]) => {
@@ -580,7 +649,8 @@ export function fingerprintAgentPageAdoptionTarget(snapshot: AgentResourceSnapsh
       return table !== 'pages' || (key !== 'status' && key !== 'generation_mode');
     }))),
   ]));
-  return canonicalHash({kind:snapshot.kind,id:snapshot.id,workId:snapshot.workId,tables});
+  const page={kind:snapshot.kind,id:snapshot.id,workId:snapshot.workId,tables};
+  return canonicalHash(dependencies===undefined?page:{page,dependencies});
 }
 
 function pageGenerationMode(value: unknown): 'standard' | 'thinking' | null {

@@ -1,5 +1,7 @@
 import { ConflictError } from '../../domain/errors/index.js';
-import type { AgentArtifactScope, PostgresAgentArtifactRepository } from '../../repositories/AgentArtifactRepository.js';
+import type {
+  AgentArtifactScope, AgentGenerationQuoteReceipt, PostgresAgentArtifactRepository,
+} from '../../repositories/AgentArtifactRepository.js';
 import type { AgentGenerationInputRequest } from '../../domain/agent/AgentGenerationInput.js';
 
 export interface AgentCandidateAdmission {
@@ -37,6 +39,12 @@ export interface AgentGenerationPort {
 
 export interface AgentGenerationContext extends AgentArtifactScope { runId: string; stepId: string; leaseToken: string }
 
+const AGENT_QUOTE_ACCEPT_SAFETY_MS=10_000;
+
+export function requiresAgentQuoteRefresh(receipt:Pick<AgentGenerationQuoteReceipt,'acceptedJobId'|'expiresAt'>,now=Date.now()):boolean{
+  return receipt.acceptedJobId===null&&receipt.expiresAt.getTime()<=now+AGENT_QUOTE_ACCEPT_SAFETY_MS;
+}
+
 /** Quote tokens are persisted server-side and never exposed through the agent API. */
 export class AgentGenerationService {
   public constructor(private readonly quotes: AgentGenerationPort, private readonly artifacts: PostgresAgentArtifactRepository) {}
@@ -44,6 +52,36 @@ export class AgentGenerationService {
   public async begin(context: AgentGenerationContext, request: unknown, artifactId: string, agentInput?:AgentGenerationInputRequest): Promise<{
     quoteId: string; amountCredits: number; inputRevision: string; imageModel: string | null;
   }> {
+    const issued=await this.issue(context,request,artifactId,agentInput);
+    await this.artifacts.saveQuoteReceipt(context,{...issued,artifactId});
+    return quoteSummary(issued);
+  }
+
+  public async refreshExpired(
+    context:AgentGenerationContext,
+    request:unknown,
+    artifactId:string,
+    agentInput:AgentGenerationInputRequest|undefined,
+    expected:AgentGenerationQuoteReceipt,
+  ):Promise<
+    {kind:'ready';quote:{quoteId:string;amountCredits:number;inputRevision:string;imageModel:string|null}}
+    |{kind:'changed'}
+  >{
+    const current=await this.artifacts.findQuoteReceiptForArtifact(context,artifactId);
+    if(current===null)throw new ConflictError('Approved generation quote is unavailable');
+    if(current.quoteId!==expected.quoteId){
+      return sameQuoteTerms(current,expected)?{kind:'ready',quote:quoteSummary(current)}:{kind:'changed'};
+    }
+    if(!requiresAgentQuoteRefresh(current))return{kind:'ready',quote:quoteSummary(current)};
+    const issued=await this.issue(context,request,artifactId,agentInput);
+    if(!sameQuoteTerms(issued,expected))return{kind:'changed'};
+    await this.artifacts.saveQuoteReceipt(context,{...issued,artifactId});
+    return{kind:'ready',quote:quoteSummary(issued)};
+  }
+
+  private async issue(context:AgentGenerationContext,request:unknown,artifactId:string,agentInput?:AgentGenerationInputRequest):Promise<{
+    quoteId:string;quoteToken:string;amountCredits:number;inputRevision:string;imageModel:string|null;
+  }>{
     const artifact = await this.artifacts.findScoped(context,artifactId);
     if (artifact.runId !== context.runId || artifact.stepId !== context.stepId || artifact.targetRevision === null) {
       throw new ConflictError('Image candidate does not match the generation step');
@@ -52,12 +90,8 @@ export class AgentGenerationService {
     const issued = agentInput===undefined
       ? await this.quotes.issue(context.actorUserId,request,context.organizationId)
       : await this.quotes.issueAgent!(context.actorUserId,request,context.organizationId,agentInput);
-    await this.artifacts.saveQuoteReceipt(context,{
-      quoteId:issued.quote.id,quoteToken:issued.quoteToken,artifactId,
-      amountCredits:issued.quote.plan.amountCredits,inputRevision:issued.quote.plan.inputRevision,imageModel:issued.quote.plan.imageModel,
-    });
-    return { quoteId:issued.quote.id,amountCredits:issued.quote.plan.amountCredits,
-      inputRevision:issued.quote.plan.inputRevision,imageModel:issued.quote.plan.imageModel };
+    return{quoteId:issued.quote.id,quoteToken:issued.quoteToken,amountCredits:issued.quote.plan.amountCredits,
+      inputRevision:issued.quote.plan.inputRevision,imageModel:issued.quote.plan.imageModel};
   }
 
   public async accept(context: AgentGenerationContext, input: {
@@ -76,6 +110,7 @@ export class AgentGenerationService {
       if (receipt.requestKey !== input.requestKey) throw new ConflictError('Generation quote was accepted by another request');
       return { jobId:receipt.acceptedJobId };
     }
+    if(requiresAgentQuoteRefresh(receipt))throw new ConflictError('Approved generation quote expired before acceptance');
     const accepted = await this.quotes.accept({
       userId:context.actorUserId,quoteId:input.quoteId,quoteToken:receipt.quoteToken,requestKey:input.requestKey,
       organizationId:context.organizationId,leaseToken:context.leaseToken,
@@ -95,4 +130,17 @@ export class AgentGenerationService {
   public async poll(context: AgentArtifactScope, artifactId: string) {
     return this.artifacts.findScoped(context,artifactId);
   }
+}
+
+function quoteSummary(input:Pick<AgentGenerationQuoteReceipt,'quoteId'|'amountCredits'|'inputRevision'|'imageModel'>):{
+  quoteId:string;amountCredits:number;inputRevision:string;imageModel:string|null;
+}{
+  return{quoteId:input.quoteId,amountCredits:input.amountCredits,inputRevision:input.inputRevision,imageModel:input.imageModel};
+}
+
+function sameQuoteTerms(
+  left:Pick<AgentGenerationQuoteReceipt,'amountCredits'|'inputRevision'|'imageModel'>,
+  right:Pick<AgentGenerationQuoteReceipt,'amountCredits'|'inputRevision'|'imageModel'>,
+):boolean{
+  return left.amountCredits===right.amountCredits&&left.inputRevision===right.inputRevision&&left.imageModel===right.imageModel;
 }

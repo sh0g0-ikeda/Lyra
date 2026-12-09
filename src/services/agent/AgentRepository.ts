@@ -278,7 +278,7 @@ export function toAgentProposalDigestPayload(input: {
 
 export interface AgentRepositoryPort {
   transaction<T>(work: (repository: AgentRepositoryTransactionPort, client: DatabaseClient) => Promise<T>): Promise<T>;
-  resolveChat(input: AgentActorScope & { scope: AgentScope }): Promise<AgentChatRecord>;
+  resolveChat(input: AgentActorScope & { scope: AgentScope; createIfMissing?: boolean }): Promise<AgentChatRecord>;
   findChat(input: AgentActorScope & { chatId: string }): Promise<AgentChatRecord | null>;
   findRun(input: AgentActorScope & { runId: string }): Promise<AgentRunRecord | null>;
   findRequestContext(input: AgentActorScope & { runId: string }): Promise<{

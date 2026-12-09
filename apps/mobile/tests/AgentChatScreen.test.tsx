@@ -4,20 +4,20 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AgentChatScreen } from '@/screens/AgentChatScreen';
 
-const mocks = vi.hoisted(() => ({ request: vi.fn(), queries: vi.fn() }));
+const mocks = vi.hoisted(() => ({ request: vi.fn(), queries: vi.fn(), routeParams: undefined as { agentChatId?: string; agentRunId?: string } | undefined, setParams: vi.fn(), workspaceChapterId: null as string | null, workspaceWorkId: '' }));
 const id = '11111111-1111-4111-8111-111111111111';
 const candidateId = '22222222-2222-4222-8222-222222222222';
 vi.mock('expo-crypto', () => ({ randomUUID: () => id }));
 vi.mock('expo-image-picker', () => ({ launchImageLibraryAsync: vi.fn() }));
 vi.mock('@tanstack/react-query', () => ({ useQuery: mocks.queries }));
-vi.mock('@react-navigation/native', () => ({ useRoute: () => ({ params: undefined }) }));
+vi.mock('@react-navigation/native', () => ({ useNavigation: () => ({ setParams: mocks.setParams }), useRoute: () => ({ params: mocks.routeParams }) }));
 vi.mock('react-native', () => ({ AppState: { addEventListener: () => ({ remove: vi.fn() }) }, FlatList: ({ data, renderItem, ListFooterComponent }: { data: unknown[]; renderItem: (input: { item: unknown }) => React.ReactNode; ListFooterComponent: React.ReactNode }) => <>{data.map((item) => renderItem({ item }))}{ListFooterComponent}</>, Image: 'image', Pressable: 'button', StyleSheet: { create: <T,>(value: T): T => value }, Text: 'text', TextInput: 'input', View: 'view' }));
 vi.mock('@/components/Screen', () => ({ Screen: ({ children }: { children: React.ReactNode }) => <>{children}</> }));
 vi.mock('@/components/PrimaryButton', () => ({ PrimaryButton: ({ label, onPress, disabled }: { label: string; onPress: () => void; disabled?: boolean }) => <button disabled={disabled} onClick={onPress}>{label}</button> }));
-vi.mock('@/components/WorkspaceContextPicker', () => ({ WorkspaceContextPicker: () => null, useWorkspaceContextSelection: () => ({ selectedWorkId: id, selectedChapterId: null, selectedEpisodeId: null }) }));
+vi.mock('@/components/WorkspaceContextPicker', () => ({ WorkspaceContextPicker: () => null, useWorkspaceContextSelection: () => ({ selectedWorkId: mocks.workspaceWorkId || id, selectedChapterId: mocks.workspaceChapterId, selectedEpisodeId: null }) }));
 vi.mock('@/components/RecordPicker', () => ({ RecordPicker: () => null }));
 vi.mock('@/components/ImagePreviewModal', () => ({ ImagePreviewModal: () => null }));
-vi.mock('@/state/appState', () => ({ useAppState: () => ({ api: { agentRequest: mocks.request, getEntities: vi.fn(), getPages: vi.fn(), getPanels: vi.fn() }, selection: { organizationId: null }, language: 'ja' }) }));
+vi.mock('@/state/appState', () => ({ useAppState: () => ({ api: { agentRequest: mocks.request, getEntities: vi.fn(), getPages: vi.fn(), getPanels: vi.fn() }, selection: { organizationId: null, workId: mocks.workspaceWorkId || id, chapterId: mocks.workspaceChapterId, episodeId: null }, language: 'ja' }) }));
 
 const at = '2026-12-09T00:00:00.000Z';
 const chat = { id, work_id: id, scope: { type: 'work', id }, created_at: at, updated_at: at, max_self_regenerations: 2 };
@@ -30,7 +30,7 @@ function button(renderer: ReactTestRenderer, label: string): { props: { onClick:
 
 describe('AgentChatScreen 操作受入', () => {
   beforeEach(() => {
-    mocks.request.mockReset(); mocks.queries.mockReset();
+    mocks.request.mockReset(); mocks.queries.mockReset(); mocks.setParams.mockReset(); mocks.routeParams = undefined; mocks.workspaceWorkId = id; mocks.workspaceChapterId = null;
     mocks.queries.mockImplementation(({ queryKey }: { queryKey: unknown[] }) => {
       const key = String(queryKey[0]);
       if (key === 'agent-capabilities') return { data: { enabled: true, contract_version: 1, max_self_regenerations: 5, max_upload_bytes: 5 * 1024 * 1024 }, refetch: vi.fn() };
@@ -165,5 +165,42 @@ describe('AgentChatScreen 操作受入', () => {
     const renderer = await render();
     expect(renderer.root.findAllByType('text').some((node) => node.children.join('').includes('既存の機能はそのまま使えます'))).toBe(true);
     expect(button(renderer, '送信').props).toMatchObject({ disabled: true });
+  });
+
+  it('保存済み自己再生成回数を再表示する', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat: { ...chat, max_self_regenerations: 0 }, messages: [], runs: [], artifacts: [], next_cursor: null }, refetch: vi.fn() }
+      : prior(input));
+    const renderer = await render();
+    expect(renderer.root.findAllByType('text').map((node) => node.children.join(''))).toContain('画像の自己再生成: 0 回（初回を含め最大 1 回）');
+  });
+
+  it('pushで開いた会話は後から作品を切り替えた時だけrouteを解除する', async () => {
+    mocks.routeParams = { agentChatId: candidateId, agentRunId: id };
+    const renderer = await render();
+    expect(mocks.setParams).not.toHaveBeenCalled();
+    mocks.workspaceWorkId = candidateId;
+    await act(async () => { renderer.update(<AgentChatScreen />); });
+    expect(mocks.setParams).toHaveBeenCalledWith({ agentChatId: undefined, agentRunId: undefined });
+  });
+
+  it('pushで開いた会話は同一作品内の章変更でも送信を即時無効化する', async () => {
+    mocks.routeParams = { agentChatId: candidateId, agentRunId: id };
+    const renderer = await render();
+    mocks.workspaceChapterId = candidateId;
+    await act(async () => { renderer.update(<AgentChatScreen />); });
+    expect(renderer.root.findByType('input').props.editable).toBe(false);
+    expect(mocks.setParams).toHaveBeenCalledWith({ agentChatId: undefined, agentRunId: undefined });
+  });
+
+  it('drain中は既存会話の操作を残し新規入力だけ無効化する', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-capabilities'
+      ? { data: { enabled: false, drain_enabled: true, contract_version: 1, max_self_regenerations: 5, max_upload_bytes: 5 * 1024 * 1024 }, refetch: vi.fn() }
+      : prior(input));
+    const renderer = await render();
+    expect(renderer.root.findByType('input').props.editable).toBe(false);
+    expect((button(renderer, '停止') as unknown as { props: { disabled: boolean } }).props.disabled).toBe(false);
   });
 });
