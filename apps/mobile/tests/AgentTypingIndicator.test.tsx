@@ -1,6 +1,7 @@
 import React from "react";
 import { act, create } from "react-test-renderer";
 import { describe, expect, it, vi } from "vitest";
+import { AgentTypingIndicator } from "@/components/agent/AgentTypingIndicator";
 
 vi.mock("react-native", () => ({
   AccessibilityInfo: { isReduceMotionEnabled: vi.fn().mockResolvedValue(true) },
@@ -18,8 +19,6 @@ vi.mock("react-native", () => ({
   Text: "text",
   View: "view",
 }));
-
-import { AgentTypingIndicator } from "@/components/agent/AgentTypingIndicator";
 
 describe("AgentTypingIndicator", () => {
   it("入力中の状態を支援技術へ伝える", () => {

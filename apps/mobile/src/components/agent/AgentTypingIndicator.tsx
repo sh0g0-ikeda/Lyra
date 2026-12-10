@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AccessibilityInfo,
   Animated,
@@ -11,11 +11,11 @@ import { colors, spacing } from "@/constants/theme";
 /** A non-verbal, screen-reader-labelled execution state for active agent runs. */
 export function AgentTypingIndicator(): React.JSX.Element {
   const [reducedMotion, setReducedMotion] = useState(false);
-  const dots = useRef([
+  const [dots] = useState(() => [
     new Animated.Value(0.35),
     new Animated.Value(0.35),
     new Animated.Value(0.35),
-  ]).current;
+  ]);
 
   useEffect(() => {
     let active = true;
