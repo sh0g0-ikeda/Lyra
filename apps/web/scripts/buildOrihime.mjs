@@ -6,7 +6,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 const publicOrigin = process.env.ORIHIME_PUBLIC_ORIGIN ?? 'https://orihime.lyra-editor.com';
 const url = new URL(publicOrigin);
 if (url.protocol !== 'https:' || url.pathname !== '/' || url.search || url.hash || url.username || url.password) throw new Error('ORIHIME_PUBLIC_ORIGIN must be an HTTPS origin');
-// These are the existing application's public OAuth identifiers, never credentials.
+// These are public OAuth identifiers, never credentials. Orihime uses its own
+// browser client so the released Mobile client's policy remains unchanged.
 const env = {
   ...process.env,
   VITE_ORIHIME: 'true',
@@ -14,7 +15,7 @@ const env = {
   VITE_ORIHIME_QR_ENABLED: process.env.ORIHIME_QR_ENABLED ?? 'true',
   VITE_API_BASE_URL: process.env.ORIHIME_API_BASE_URL ?? '',
   VITE_COGNITO_DOMAIN: 'https://ap-northeast-1wizlzlgmm.auth.ap-northeast-1.amazoncognito.com',
-  VITE_COGNITO_CLIENT_ID: '6b2h941o888u2l7ejhv5jog94',
+  VITE_COGNITO_CLIENT_ID: '3m70i21ohh9nfg00oo36g2albl',
   VITE_COGNITO_REDIRECT_URI: `${url.origin}/auth/callback`,
   VITE_COGNITO_LOGOUT_URI: url.origin,
   VITE_COGNITO_SCOPES: 'openid email',

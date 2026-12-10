@@ -27,11 +27,11 @@ lyra-editor.com の権威DNSはCloudflare。AWS内のRoute 53ゾーンは公開D
 
 ## 2. Cognitoの戻り先
 
-既存のWeb用Cognito clientに、公開URLの /auth/callback をCallbackURLs、公開URL自体をLogoutURLsとして追加する。既存のURLを削除しない。describe-user-pool-clientの現在値から、update-user-pool-clientが受け付ける全設定を保持して更新する。認証方式・有効期限・Google設定を初期化しない。ClientSecretは公開しない。
+Orihime専用の公開Web Cognito client（`3m70i21ohh9nfg00oo36g2albl`）を使う。公開URLの /auth/callback をCallbackURLs、公開URL自体をLogoutURLsとして登録する。既存のURLを削除しない。describe-user-pool-clientの現在値から、update-user-pool-clientが受け付ける全設定を保持して更新する。認証方式・有効期限・Google設定を初期化しない。ClientSecretは設定・公開しない。既存Mobile clientは変更しない。
 
 ## 3. ビルドとアップロード
 
-apps/web で ORIHIME_PUBLIC_ORIGIN を実際の公開URLに設定し、npm run build:orihime を実行する。成果物は apps/web/dist-orihime。
+apps/web で ORIHIME_PUBLIC_ORIGIN を実際の公開URLに設定し、npm run build:orihime を実行する。成果物は apps/web/dist-orihime。専用client IDはbuild scriptに固定し、任意の環境変数で差し替えない。
 
 API接続先は標準で空文字。別の接続先を ORIHIME_API_BASE_URL に指定する場合だけ、そのAPIでのCORS許可が必要になる。開発用の認証迂回は本番ビルドで無効にする。
 
