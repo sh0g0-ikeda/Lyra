@@ -169,6 +169,41 @@ Evidence is retained under `.tmp/orihime-live-smoke/` without credentials.
    then update the recovery-owning agent worker last; attest all roles before new
    admission. Expired prices block new calls but retain incurred-cost settlement.
 
+   The agent pricing controller is implemented under `ops/release/orihime-pricing.mjs`
+   and `ops/production/orihime-pricing-refresh.mjs`. It checks the exact reviewed
+   OpenAI pricing document and ECB reference rates every six hours. Only unchanged
+   reviewed provider/catalog hashes permit a new 48-hour snapshot; renewal starts
+   within 24 hours of expiry. FX uses integer rounding, a 10% reserve rounded upward
+   to the next JPY 10, and a JPY 180/USD minimum. The 10% Japanese API-tax reserve is
+   conservative policy, not a claim that an account invoice was inspected. These
+   reserves and finite polling intervals are not guarantees against arbitrary future
+   provider/FX changes. Paid capacity is independently capped by actual credit-lot
+   revenue with a 30% minimum margin on metered token cost.
+
+   A confirmed price change or breached FX reserve drains and expires all four
+   provider-capable roles, keeping incurred-cost settlement. Fetch failures never
+   extend the last verified expiry. Ordinary editor/Mobile calls remain available.
+   The controller may roll only the pinned, source-attested application image and
+   preserves non-pricing task settings/tags. Concurrent deployments and manual
+   admission holds are never overwritten. Primary execution is bounded to 40 minutes,
+   failure cleanup has a separate 10-minute budget, and the process exits by 55 minutes.
+
+   The initial CloudFormation schedule is unconditionally DISABLED. Enable it only
+   after seed/hash and active manifest verification, a successful isolated controller
+   check, and four-role runtime attestation. History is content-addressed; the bucket
+   policy requires create-only writes and denies history/version deletion. There is
+   no automatic history expiry. The controller has no direct secret, database or
+   payment permissions; its deliberate ECS/PassRole privileges are limited to four
+   production services and five existing task/execution roles. No staging resources
+   or external notification recipients are configured.
+
+   Failure recovery is deliberate: if the active pointer is written but the final
+   API enable fails, the controller keeps admission off. An operator must reconcile
+   all four roles against that exact manifest, retire old tasks and explicitly enable
+   admission before restoring the schedule. It never guesses whether an operator's
+   hold should be removed. Provider/catalog changes need fresh source review/build;
+   new application images require a matching controller/seed update.
+
 Only after these gates and final CI are clear may deployment proceed: deploy the
 dual-061/062/063 binary with Orihime admission/drain OFF to every attester, retire older
 tasks, apply forward migrations 062 and 063, verify exact schema/history/invariants, restart and
