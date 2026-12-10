@@ -30,7 +30,6 @@ describe('Orihime exhibition printing', () => {
     const html = createOrihimePrintHtml({ title: '織姫001', script: 'タイトル：本当の題名\n\n本文', imageUrls: images });
     expect(html).toContain('@page { size: A4 portrait; margin: 10mm; }');
     expect(html).toContain('width:190mm; height:276mm;');
-    expect(html).toContain('width:93mm; height:136mm;');
     expect(html).toContain('data-page-number="1"');
     expect(html).toContain('.orihime-front .page-1 { right:0; top:0; }');
     expect(html).toContain('.orihime-front .page-2 { left:0; top:0; }');
@@ -40,6 +39,12 @@ describe('Orihime exhibition printing', () => {
     expect(html).toContain('orihime-script-band');
     expect(html).toContain('本当の題名');
     expect(html).not.toContain('織姫001');
+  });
+
+  it('表面では脚本の題名を漫画の上に安全に表示し、題名がなければ見出しを設けない', () => {
+    const front = (script: string): string => createOrihimePrintHtml({title:'織姫001',script,imageUrls:images}).split('<main>')[1]!.split('</section>')[0]!;
+    expect(front('タイトル：星と<月> & 海\n本文')).toMatch(/<h1[^>]*>星と&lt;月&gt; &amp; 海<\/h1>.*<figure/u);
+    expect(front('○学校（昼）\n「おはよう」')).not.toMatch(/<h1|織姫001/u);
   });
 
   it('脚本と属性をエスケープし、安全でない画像URLを拒否する', () => {

@@ -321,7 +321,29 @@
   padding: 13px 22px 14px;
 }
 
+.orihime .ori-character-state-card .ori-state-select {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  border: 0;
+  border-radius: inherit;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+
+.orihime .ori-state-select > span {
+  width: 100%;
+}
+
+.orihime .ori-character-state-card > .ori-zoom {
+  top: 52px;
+  bottom: auto;
+}
+
 .orihime .ori-character-card .ori-card-select:focus-visible,
+.orihime .ori-character-state-card .ori-state-select:focus-visible,
 .orihime .ori-character-card .ori-zoom:focus-visible {
   outline: 3px solid #fffdf8;
   outline-offset: -6px;
