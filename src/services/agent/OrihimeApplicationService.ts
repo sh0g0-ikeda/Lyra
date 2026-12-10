@@ -8,17 +8,19 @@ import {
 } from '../../../packages/api-contract/src/workAgent.js';
 import {
   orihimeChargeRequestSchema,
+  orihimeChargeV2RequestSchema,
   orihimeChoiceDecisionSchema,
+  orihimeChoiceReplySchema,
   orihimeMessagesResponseSchema,
   orihimeSettingsRequestSchema,
   type OrihimeBalance,
   type OrihimeChargeRequest,
   type OrihimeChoiceDecision,
+  type OrihimeChoiceReply,
   type OrihimeMessagesResponse,
   type OrihimeSettingsRequest,
 } from '../../../packages/api-contract/src/orihime.js';
-import { ORIHIME_FULL_BALANCE_CREDITS, ORIHIME_PERCENT_PER_LYRA_CREDIT } from '../../domain/agent/OrihimeBudget.js';
-import { NotFoundError, ValidationError } from '../../domain/errors/index.js';
+import { AppError, NotFoundError, ValidationError } from '../../domain/errors/index.js';
 import type { OrihimeBudgetSnapshot } from '../../repositories/OrihimeBudgetRepository.js';
 import type { AgentChoiceControlPort } from './AgentChoiceService.js';
 import type { AgentActorScope } from './AgentRepository.js';
@@ -32,7 +34,7 @@ export interface OrihimeLegacyAgentPort {
     chatId: string,
     query: { limit: number; cursor: string | null },
   ): Promise<OrihimeMessagesResponse>;
-  sendOrihime(scope: AgentActorScope, chatId: string, input: AgentSendMessage): Promise<AgentMessageReceipt>;
+  sendOrihime(scope: AgentActorScope, chatId: string, input: AgentSendMessage, budgetPolicyVersion?: 1 | 2): Promise<AgentMessageReceipt>;
   getRun(scope: AgentActorScope, runId: string): Promise<AgentRun>;
 }
 
@@ -55,6 +57,7 @@ export interface OrihimeApplicationConfig {
   costCapPerCreditMicroJpy: bigint;
   enabled: boolean;
   drainEnabled: boolean;
+  budgetPolicyV2Available?: boolean;
 }
 
 /** v2 presentation and wallet boundary. Persistence, authorization and billing
@@ -93,13 +96,14 @@ export class OrihimeApplicationService implements OrihimeApplicationPort {
     return orihimeMessagesResponseSchema.parse(response);
   }
 
-  public async send(scope: AgentActorScope, chatId: string, input: AgentSendMessage): Promise<AgentMessageReceipt> {
+  public async send(scope: AgentActorScope, chatId: string, input: AgentSendMessage, budgetPolicyVersion: 1 | 2 = 1): Promise<AgentMessageReceipt> {
     this.requireAdmission();
+    this.requireBudgetPolicy(budgetPolicyVersion);
     const request = agentSendMessageSchema.parse(input);
     // Initialize the one-time promotional lot before a durable run can reach a
     // provider reservation. Repository ensure is idempotent per billing scope.
-    await this.dependencies.budget.ensure(scope);
-    return this.dependencies.legacy.sendOrihime(scope, chatId, request);
+    await this.dependencies.budget.ensure(scope, budgetPolicyVersion);
+    return this.dependencies.legacy.sendOrihime(scope, chatId, request, budgetPolicyVersion);
   }
 
   public async decideChoice(
@@ -119,41 +123,55 @@ export class OrihimeApplicationService implements OrihimeApplicationPort {
     return this.dependencies.legacy.getRun(scope, result.run.id);
   }
 
-  public async readBalance(scope: AgentActorScope): Promise<OrihimeBalance> {
+  public async replyToChoice(scope: AgentActorScope, choiceId: string, input: OrihimeChoiceReply): Promise<AgentRun> {
     this.requireAvailable();
+    const reply = orihimeChoiceReplySchema.parse(input);
+    const result = await this.dependencies.choices.decide(scope, {
+      choiceId, replyText: reply.text, expectedVersion: reply.expected_version,
+      digest: reply.choice_digest, idempotencyKey: reply.idempotency_key,
+    });
+    return this.dependencies.legacy.getRun(scope, result.run.id);
+  }
+
+  public async readBalance(scope: AgentActorScope, budgetPolicyVersion: 1 | 2 = 1): Promise<OrihimeBalance> {
+    this.requireAvailable();
+    this.requireBudgetPolicy(budgetPolicyVersion);
     let snapshot: OrihimeBudgetSnapshot;
     try {
       snapshot = await this.dependencies.budget.readBalance(scope);
     } catch (error) {
       if (!(error instanceof NotFoundError)) throw error;
-      snapshot = await this.dependencies.budget.ensure(scope);
+      snapshot = await this.dependencies.budget.ensure(scope, budgetPolicyVersion);
     }
-    return this.publicBalance(scope, snapshot);
+    return this.publicBalance(scope, snapshot, budgetPolicyVersion);
   }
 
-  public async updateSettings(scope: AgentActorScope, input: OrihimeSettingsRequest): Promise<OrihimeBalance> {
+  public async updateSettings(scope: AgentActorScope, input: OrihimeSettingsRequest, budgetPolicyVersion: 1 | 2 = 1): Promise<OrihimeBalance> {
     this.requireAvailable();
+    this.requireBudgetPolicy(budgetPolicyVersion);
     const request = orihimeSettingsRequestSchema.parse(input);
     const snapshot = await this.dependencies.budget.updateAutoCharge(
       scope,
       request.auto_charge_enabled,
       request.idempotency_key,
+      budgetPolicyVersion,
     );
     if (request.auto_charge_enabled && snapshot.autoCharge) await this.dependencies.resumeBudgetWaits?.(scope);
-    return this.publicBalance(scope, snapshot);
+    return this.publicBalance(scope, snapshot, budgetPolicyVersion);
   }
 
-  public async charge(scope: AgentActorScope, input: OrihimeChargeRequest): Promise<OrihimeBalance> {
+  public async charge(scope: AgentActorScope, input: OrihimeChargeRequest, budgetPolicyVersion: 1 | 2 = 1): Promise<OrihimeBalance> {
     this.requireAvailable();
-    const request = orihimeChargeRequestSchema.parse(input);
-    await this.dependencies.budget.ensure(scope);
+    this.requireBudgetPolicy(budgetPolicyVersion);
+    const request = (budgetPolicyVersion === 2 ? orihimeChargeV2RequestSchema : orihimeChargeRequestSchema).parse(input);
+    await this.dependencies.budget.ensure(scope, budgetPolicyVersion);
     const snapshot = await this.dependencies.budget.charge(scope, {
       credits: request.credits,
       idempotencyKey: request.idempotency_key,
       reason: 'manual',
-    });
+    }, budgetPolicyVersion);
     await this.dependencies.resumeBudgetWaits?.(scope, { includeBudgetLimit: true });
-    return this.publicBalance(scope, snapshot);
+    return this.publicBalance(scope, snapshot, budgetPolicyVersion);
   }
 
   private requireAvailable(): void {
@@ -162,11 +180,17 @@ export class OrihimeApplicationService implements OrihimeApplicationPort {
     }
   }
 
+  private requireBudgetPolicy(version: 1 | 2): void {
+    if (version === 2 && this.config.budgetPolicyV2Available !== true) {
+      throw new AppError('ORIHIME_POLICY_NOT_READY', 'OrihimeAIを更新しています。少し待ってからもう一度お試しください。', 409);
+    }
+  }
+
   private requireAdmission(): void {
     if (!this.config.enabled) throw new NotFoundError('New Orihime requests are unavailable');
   }
 
-  private async publicBalance(scope: AgentActorScope, snapshot: OrihimeBudgetSnapshot): Promise<OrihimeBalance> {
+  private async publicBalance(scope: AgentActorScope, snapshot: OrihimeBudgetSnapshot, budgetPolicyVersion: 1 | 2): Promise<OrihimeBalance> {
     requireMatchingScope(scope, snapshot);
     const [availableLyraCredits, permissions] = await Promise.all([
       this.dependencies.wallet.availableLyraCredits(scope),
@@ -175,7 +199,7 @@ export class OrihimeApplicationService implements OrihimeApplicationPort {
     if (!Number.isSafeInteger(availableLyraCredits) || availableLyraCredits < 0) {
       throw new ValidationError('Available Lyra credits are invalid');
     }
-    const fullBalanceCreditMicrounits = BigInt(ORIHIME_FULL_BALANCE_CREDITS) * 1_000_000n;
+    const fullBalanceCreditMicrounits = BigInt(budgetPolicyVersion === 2 ? 100 : 10) * 1_000_000n;
     const balanceCreditMicrounits = snapshot.availableCreditMicrounits < fullBalanceCreditMicrounits
       ? snapshot.availableCreditMicrounits : fullBalanceCreditMicrounits;
     const carryCreditMicrounits = snapshot.availableCreditMicrounits > fullBalanceCreditMicrounits
@@ -185,8 +209,9 @@ export class OrihimeApplicationService implements OrihimeApplicationPort {
       carry_percent: percentage(carryCreditMicrounits, fullBalanceCreditMicrounits),
       auto_charge_enabled: snapshot.autoCharge,
       available_lyra_credits: availableLyraCredits,
-      credits_per_full_charge: ORIHIME_FULL_BALANCE_CREDITS,
-      percent_per_credit: ORIHIME_PERCENT_PER_LYRA_CREDIT,
+      ...(budgetPolicyVersion === 2
+        ? { credits_per_full_charge: 100 as const, percent_per_credit: 1 as const }
+        : { credits_per_full_charge: 10 as const, percent_per_credit: 10 as const }),
       can_manage_settings: permissions.canManageSettings,
       can_charge: permissions.canCharge,
     };

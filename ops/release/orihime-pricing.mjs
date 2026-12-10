@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const FROZEN_SERVER_SOURCE_SHA256 = '46ac05fd5507b3425ac836b594562ba20df09000176083bb660dfadccf9832f6';
+export const FROZEN_SERVER_SOURCE_SHA256 = 'df0540b3d5fdda5eeed1810392f7d9267085274fbf27843deafec41726180785';
 export const FROZEN_OFFICIAL_PRICING_SHA256 = 'c78ae71a88b175dad7559ac2afe9a6eddf60f3ef320c51db43527d22303a6aca';
 export const FROZEN_MODEL_CATALOG_SHA256 = '66d6b7daf4ea01b23f463949c52a94a8ac68e1777400ffdc6e77098626c75847';
 export const DEFAULT_VALIDITY_MS = 48 * 60 * 60 * 1000;
@@ -17,7 +17,7 @@ const FX_RESERVE_BASIS_POINTS = 1_000;
 const FX_FLOOR_MICRO_JPY_PER_USD = 180_000_000n;
 const TAX_SURCHARGE_BASIS_POINTS = 1_000;
 const REVENUE_FLOOR_MICRO_JPY_PER_CREDIT = 10_000_000n;
-const MARGIN_BASIS_POINTS = 3_000;
+const MARGIN_BASIS_POINTS = 1_500;
 
 const PRICING_ENV = Object.freeze({
   ORIHIME_CREDIT_REVENUE_FLOOR_MICRO_JPY: (manifest) => manifest.revenueFloor.microJpyPerCredit,

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { DatabaseClient, TransactionRunner } from '../../lib/db.js';
 import { ValidationError } from '../../domain/errors/index.js';
 import { canonicalJson } from '../../domain/agent/AgentPolicy.js';
+import { describeAgentToolInput } from '../../domain/agent/AgentCommand.js';
 import { assertImageDeliveryAllowed, readImageProvenance } from '../../domain/generation/ImageAccessPolicy.js';
 import { parseAgentCursor, PostgresAgentContextRepository } from '../../repositories/AgentContextRepository.js';
 import { PostgresAgentWorkRepository, snapshotRevision, type AgentWorkScope } from '../../repositories/AgentWorkRepository.js';
@@ -15,7 +16,7 @@ export interface AgentContextImagePort {
   artifact(scope: AgentContextScope, id: string): Promise<{ id: string; imageUrl: string; label: string }>;
 }
 const requestSchema = z.object({
-  tool: z.enum(['search_work', 'get_entity', 'get_page', 'get_story', 'list_pages', 'search_chats', 'view_image', 'list_jobs', 'get_job', 'list_generation_batches', 'get_generation_readiness']),
+  tool: z.enum(['search_work', 'get_entity', 'get_page', 'get_story', 'list_pages', 'search_chats', 'view_image', 'list_jobs', 'get_job', 'list_generation_batches', 'get_generation_readiness', 'get_tool_schema']),
   target_id: z.string().uuid().nullable(), query: z.string().max(500), cursor: z.string().max(256).nullable(),
 }).strict();
 const CONTENT_CHUNK_CHARS = 24000;
@@ -37,6 +38,12 @@ export class AgentContextService {
     if (!parsed.success) throw new ValidationError('Invalid agent read tool arguments');
     const request = parsed.data;
     await this.context.authorize(scope);
+    if (request.tool === 'get_tool_schema') {
+      if (!this.creativeDetails() || request.target_id !== null || request.cursor !== null) {
+        throw new ValidationError('Tool schema lookup requires OrihimeAI and a tool name only');
+      }
+      return { data: { source: 'tool_schema', ...describeAgentToolInput(request.query) }, images: [] };
+    }
     if (request.tool === 'get_generation_readiness') {
       if (!this.creativeDetails() || this.readiness === undefined || request.target_id === null) throw new ValidationError('Page generation diagnosis is unavailable');
       await this.works.snapshot(scope, 'page', request.target_id);

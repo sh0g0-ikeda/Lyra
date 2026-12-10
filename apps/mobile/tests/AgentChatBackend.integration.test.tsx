@@ -39,11 +39,14 @@ vi.mock('@/lib/prepareEntityReferenceImage', () => ({ prepareEntityReferenceImag
   throw new Error('This backend workflow does not pick a device image');
 } }));
 vi.mock('@react-navigation/native', () => ({ useNavigation: () => ({ setParams: vi.fn() }), useRoute: () => ({ params: undefined }) }));
+vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
+vi.mock('@/components/agent/OrihimeAvatar', () => ({ orihimeAvatar: 1 }));
+vi.mock('@/components/agent/AgentTypingIndicator', () => ({ AgentTypingIndicator: () => <text>● ● ●</text> }));
 vi.mock('react-native', () => ({
   AppState: { addEventListener: () => ({ remove: vi.fn() }) },
   FlatList: ({ data, renderItem, ListHeaderComponent, ListFooterComponent }: { data: { id: string }[]; renderItem: (input: { item: { id: string } }) => React.ReactNode; ListHeaderComponent: React.ReactNode; ListFooterComponent: React.ReactNode }) => <>{ListHeaderComponent}{data.map((item) => <React.Fragment key={item.id}>{renderItem({ item })}</React.Fragment>)}{ListFooterComponent}</>,
   Modal: ({ visible, children }: { visible: boolean; children: React.ReactNode }) => visible ? <>{children}</> : null,
-  Switch: 'switch', Image: 'image', Pressable: ({ children, onPress, ...props }: { children: React.ReactNode; onPress?: () => void }) => <button {...props} onClick={onPress}>{children}</button>, StyleSheet: { create: <T,>(value: T): T => value }, Text: 'text', TextInput: 'input', View: 'view',
+  Switch: 'switch', ScrollView: 'scroll-view', Image: 'image', Pressable: ({ children, onPress, ...props }: { children: React.ReactNode; onPress?: () => void }) => <button {...props} onClick={onPress}>{children}</button>, StyleSheet: { create: <T,>(value: T): T => value }, Text: 'text', TextInput: 'input', View: 'view',
 }));
 vi.mock('@/components/Screen', () => ({ Screen: ({ children, footer }: { children: React.ReactNode; footer?: React.ReactNode }) => <>{children}{footer}</> }));
 vi.mock('@/components/PrimaryButton', () => ({ PrimaryButton: ({ label, onPress, disabled }: { label: string; onPress: () => void; disabled?: boolean }) => <button disabled={disabled} onClick={onPress}>{label}</button> }));
@@ -223,7 +226,7 @@ interface Harness {
 async function createHarness(plannerFactory: (fixture: Fixture) => AgentPlannerPort): Promise<Harness> {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const address = new URL(process.env.DATABASE_URL ?? '');
-  if (!['127.0.0.1', 'localhost'].includes(address.hostname) || address.port !== '15436' || address.pathname !== '/lyra_test') throw new Error('UI integration requires the isolated local agent database');
+  if (!['127.0.0.1', 'localhost'].includes(address.hostname) || !['15436', '55468'].includes(address.port) || address.pathname !== '/lyra_test') throw new Error('UI integration requires the isolated local agent database');
   const schema = `agent_mobile_ui_${process.pid}_${Date.now()}_${randomUUID().replaceAll('-', '')}`;
   const admin = new Pool({ connectionString: address.toString() });
   await admin.query(`CREATE SCHEMA ${schema}`);

@@ -177,6 +177,48 @@ export type AgentMutationCommand = Extract<AgentCommand, { operation:
   | 'update_layout' | 'page_structure' | 'panel_structure' }>;
 export type AgentPresentationOperation = z.infer<typeof agentOperationSchema>;
 
+export function agentWorkActionTargetKind(action: AgentWorkActionCommand['payload']['action']): 'work' | 'chapter' | 'episode' | 'entity' | 'page' {
+  if (action === 'create_chapter' || action === 'quote_generation_batch' || action === 'accept_generation_batch'
+    || action === 'resume_generation_batch' || action === 'cancel_generation_batch' || action === 'get_generation_batch_status'
+    || action === 'delete_work' || action === 'list_work_deletions' || action === 'get_work_deletion_status'
+    || action === 'cancel_job' || action === 'retry_job' || action === 'hide_job') return 'work';
+  if (action === 'delete_chapter' || action === 'move_chapter' || action === 'create_episode') return 'chapter';
+  if (action === 'delete_episode' || action === 'move_episode' || action === 'create_scene'
+    || action === 'update_scene' || action === 'delete_scene' || action === 'export_episode'
+    || action === 'suggest_episode_characters' || action === 'estimate_episode_pages' || action === 'improve_episode_draft') return 'episode';
+  if (action === 'delete_entity' || action === 'create_entity_state' || action === 'update_entity_state' || action === 'show_entity_images'
+    || action === 'delete_entity_reference' || action === 'generate_entity_state_reference' || action === 'confirm_entity_state_reference'
+    || action === 'analyze_reference_attachment' || action === 'confirm_reference_attachment'
+    || action === 'select_primary_entity_reference' || action === 'apply_entity_appearance_review') return 'entity';
+  if (action === 'consult_story') return 'work';
+  return 'page';
+}
+
+/** Retrieve one real input contract on demand instead of guessing a UI action's
+ * payload or sending every editor schema with every model request. Execution
+ * still applies the full validator, including cross-field refinements. */
+export function describeAgentToolInput(name: string): Record<string, unknown> {
+  if (name === '' || name === 'execute_work_action') {
+    return {
+      operations: agentCommandSchema.options.map((option) => option.shape.operation.value),
+      actions: workAction.options.map((option) => option.shape.action.value),
+      instruction: 'Query one operation or action name for its complete command schema. Actions use operation=execute_work_action and payload={action,...the specified fields}. Read saved target IDs; never invent IDs.',
+    };
+  }
+  const action = workAction.options.find((option) => option.shape.action.value === name);
+  const operation = agentCommandSchema.options.find((option) => option.shape.operation.value === name);
+  const schema: z.ZodType | undefined = action === undefined ? operation
+    : z.object({ operation: z.literal('execute_work_action'), target_id: id, payload: action }).strict();
+  if (schema === undefined) throw new ValidationError('Unknown agent tool');
+  return {
+    operation: action === undefined ? name : 'execute_work_action',
+    ...(action === undefined ? {} : { action: name,
+      target_kind: name === 'consult_story' ? 'the layer in payload' : agentWorkActionTargetKind(action.shape.action.value) }),
+    command_schema: z.toJSONSchema(schema, { io: 'input' }),
+    guidance: AGENT_EDIT_TOOL_GUIDE.split('\n').filter((line) => line.includes(name)).join('\n'),
+  };
+}
+
 export function parseAgentCommand(input: unknown): AgentCommand {
   canonicalJson(input);
   const parsed = agentCommandSchema.safeParse(input);
@@ -227,7 +269,7 @@ export const AGENT_EDIT_TOOL_GUIDE = [
   'cancel/get_generation_batch_status(target_id=work): payload contains only the exact batch_id; request/payment keys are server-owned.',
   'hide_job(target_id=work): removes the exact authorized job_id from visible history without deleting the job itself.',
   'delete_work(target_id=work), list_work_deletions(target_id=work), get_work_deletion_status(target_id=work,deletion_id): use the durable permanent-deletion journal.',
-  'execute_work_action: exact existing editor/workflow action. target_id is the authoritative aggregate. show_page_image targets a page; show_entity_images targets an entity; show_saved_image targets an existing agent artifact. Management actions always target the work. IDs for an existing batch/deletion/job belong in the typed payload. Other supported actions: create/delete/move chapter or episode, delete_entity, create/update entity_state, create/update/delete scene, replace_panel_entities, apply_page_layout_template, create/update/delete/auto balloons, confirm/reopen page, cancel/hide/retry job, export episode/page.',
+  'execute_work_action: query get_tool_schema with the exact action name for its authoritative target_kind and command_schema. payload={action,...the specified fields}; never use the action name as operation. create_episode targets its parent chapter; chapter/episode movement and deletion target the existing chapter/episode. IDs for an existing state/scene/balloon/batch/deletion/job belong in the typed payload. Supported actions include create/delete/move chapter or episode, delete_entity, create/update entity_state, create/update/delete scene, replace_panel_entities, apply_page_layout_template, create/update/delete/auto balloons, confirm/reopen page, cancel/hide/retry job, export episode/page.',
 ].join('\n');
 
 function presentationForWorkAction(action: AgentWorkActionCommand['payload']['action']): AgentPresentationOperation {

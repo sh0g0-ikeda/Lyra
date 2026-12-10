@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { effectiveAgentChat, resolveAgentExecutionProtocol } from '../../../../src/services/agent/AgentRunProcessor.js';
+import { buildAgentPlannerRequest, effectiveAgentChat, resolveAgentExecutionProtocol } from '../../../../src/services/agent/AgentRunProcessor.js';
 
 describe('AgentRunProcessor の実行プロトコル境界', () => {
   it('永続化された v2 origin の場合だけ課金対象になる', () => {
@@ -33,4 +33,23 @@ describe('AgentRunProcessor の実行プロトコル境界', () => {
     expect(v1.maxSelfRegenerations).toBe(5);
     expect(chat.maxSelfRegenerations).toBe(5);
   });
+
+  it('元の目的とbutton/freeformの連続follow-upを現在指示として分離する', () => {
+    const request = message(1, '物語の方向を決めたい', { origin: 'orihime_v2' });
+    const button = message(3, '王道', { origin: 'orihime_choice', choice_id: randomUUID(), option_id: randomUUID(), value: '冒険を広げたい' });
+    const freeform = message(5, '二人の対立から考えたい', { origin: 'orihime_choice', choice_id: randomUUID(), reply_text: '二人の対立から考えたい', value: '二人の対立から考えたい' });
+    const built = buildAgentPlannerRequest(request, [button, freeform]);
+    expect(built.instruction).toContain(request.text);
+    expect(built.instruction).toContain('冒険を広げたい');
+    expect(built.instruction).toContain('二人の対立から考えたい');
+    expect(built.followUps).toEqual([
+      expect.objectContaining({ sequence: 3, display_text: '王道', value: '冒険を広げたい', authority: 'current_user_followup' }),
+      expect.objectContaining({ sequence: 5, display_text: '二人の対立から考えたい', value: '二人の対立から考えたい', authority: 'current_user_followup' }),
+    ]);
+  });
 });
+
+function message(sequence: number, text: string, context: Record<string, string>) {
+  return { id: randomUUID(), chatId: randomUUID(), sequence, role: 'user' as const, actorUserId: randomUUID(), runId: randomUUID(),
+    text, attachmentIds: [], context, createdAt: new Date() };
+}

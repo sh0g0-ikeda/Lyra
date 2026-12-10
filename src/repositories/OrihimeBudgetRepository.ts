@@ -3,7 +3,6 @@ import type { QueryResultRow } from 'pg';
 import {
   creditsRequiredForFullRefill, calculateOrihimeReservationCost, selectAffordableOrihimeOutput,
   OrihimeBudgetLimitError, type OrihimeOutputBudget,
-  mintPaidCostCapMicroJpy,
   OrihimeBudgetInsufficientError,
   OrihimePricingUnavailableError,
 } from '../domain/agent/OrihimeBudget.js';
@@ -21,7 +20,11 @@ import {
   NotFoundError,
 } from '../domain/errors/index.js';
 import type { DatabaseClient, TransactionRunner } from '../lib/db.js';
-import type { OrihimeBudgetPolicySnapshot } from '../services/agent/OrihimeBudgetService.js';
+import type {
+  OrihimeBudgetPolicies,
+  OrihimeBudgetPolicySnapshot,
+  OrihimeBudgetPolicyVersion,
+} from '../services/agent/OrihimeBudgetService.js';
 import { OrganizationService } from '../services/organization/OrganizationService.js';
 import { PostgresCreditRepository } from './CreditRepository.js';
 import { PostgresOrganizationRepository } from './OrganizationRepository.js';
@@ -88,7 +91,7 @@ export interface OrihimeBudgetRepositoryPort {
     outputBudget?: OrihimeOutputBudget;
     model: string;
     rateMetadata: Readonly<Record<string, unknown>>;
-  }, policy: OrihimeBudgetPolicySnapshot): Promise<OrihimeReservation>;
+  }, policies: OrihimeBudgetPolicies): Promise<OrihimeReservation>;
   settle(scope: OrihimeBudgetScope, reservationId: string, input: {
     actualCostMicroJpy: bigint;
     usage: Readonly<Record<string, unknown>>;
@@ -272,6 +275,9 @@ export class PostgresOrihimeBudgetRepository implements OrihimeBudgetRepositoryP
         }
         return this.snapshot(scope, account, client);
       }
+      if (!policy.paidMintAllowed) {
+        throw new OrihimePricingUnavailableError('Orihime pricing verification has expired');
+      }
       await this.fundInTransaction(scope, account, input.credits, input.reason, policy, client, input.idempotencyKey);
       return this.snapshot(scope, account, client);
     });
@@ -283,11 +289,17 @@ export class PostgresOrihimeBudgetRepository implements OrihimeBudgetRepositoryP
       runId: string; executionJobId?: string; executionStepId?: string; executionLeaseToken?: string; callId: string; attempt: number; maximumCostMicroJpy: bigint; outputBudget?: OrihimeOutputBudget;
       model: string; rateMetadata: Readonly<Record<string, unknown>>;
     },
-    policy: OrihimeBudgetPolicySnapshot,
+    policies: OrihimeBudgetPolicies,
   ): Promise<OrihimeReservation> {
     return this.database.transaction(async (client) => {
       await this.authorize(scope, 'generate', client);
-      await this.lockReservableRun(scope, input.runId, input.executionJobId, client, input.executionStepId, input.executionLeaseToken);
+      const policyVersion = await this.lockReservableRun(
+        scope, input.runId, input.executionJobId, client, input.executionStepId, input.executionLeaseToken,
+      );
+      const policy = policies[policyVersion];
+      if (input.outputBudget === undefined && input.maximumCostMicroJpy > policy.fullBalanceMicroJpy) {
+        throw new OrihimeBudgetLimitError();
+      }
       const account = await this.ensureAccount(scope, policy, client);
       const replay = await client.query<ReservationRow>(`
         SELECT * FROM orihime_budget_reservations
@@ -311,10 +323,16 @@ export class PostgresOrihimeBudgetRepository implements OrihimeBudgetRepositoryP
       const minimumCost = outputBudget === undefined ? input.maximumCostMicroJpy
         : calculateOrihimeReservationCost(outputBudget,outputBudget.minimumOutputTokens);
       if (available < minimumCost) {
-        const refill = creditsRequiredForFullRefill({availableCreditMicrounits:await this.availableCreditMicrounits(account.id,client)});
+        const refill = creditsRequiredForFullRefill({
+          availableCreditMicrounits: await this.availableCreditMicrounits(account.id, client),
+          fullBalanceCredits: policy.fullBalanceCredits,
+        });
         if (outputBudget !== undefined && refill.credits === 0) throw new OrihimeBudgetLimitError();
         if (!account.auto_charge) throw new OrihimeBudgetInsufficientError('Orihime balance is insufficient and auto-charge is disabled');
         if (refill.credits === 0) throw new OrihimeBudgetInsufficientError('Orihime reservation cannot fit the available balance');
+        if (!policy.paidMintAllowed) {
+          throw new OrihimePricingUnavailableError('Orihime pricing verification has expired');
+        }
         await this.fundInTransaction(scope, account, refill.credits, 'auto', policy, client, null);
         available = await this.availableCostCap(account.id, client);
       }
@@ -343,7 +361,8 @@ export class PostgresOrihimeBudgetRepository implements OrihimeBudgetRepositoryP
       const reservation = requiredRow(inserted.rows[0], 'Orihime reservation insert failed');
       await this.allocate(account.id, reservation.id, maximumCost, client);
       await this.insertEvent(client, account.id, scope.actorUserId, 'reserved', maximumCost,
-        { reservation_id: reservation.id, run_id: input.runId, call_id: input.callId, attempt: input.attempt }, null, null);
+        { reservation_id: reservation.id, run_id: input.runId, call_id: input.callId, attempt: input.attempt,
+          budget_policy_version: policyVersion }, null, null);
       return mapReservation(reservation);
     });
   }
@@ -470,6 +489,9 @@ export class PostgresOrihimeBudgetRepository implements OrihimeBudgetRepositoryP
       policy.initialPromoCostCapMicroJpy.toString(), policy.pricingVersion,
       JSON.stringify({ pricing_verified_at: policy.verifiedAt.toISOString(), pricing_valid_until: policy.validUntil.toISOString() })]);
     if (inserted.rows[0] !== undefined) {
+      if (!policy.paidMintAllowed) {
+        throw new OrihimePricingUnavailableError('Orihime pricing verification has expired');
+      }
       await this.insertEvent(client, account.id, scope.actorUserId, 'initial_grant', policy.initialPromoCostCapMicroJpy,
         { promotional: true, credit_equivalent: policy.initialPromoCredits, pricing_version: policy.pricingVersion }, null, null);
     }
@@ -483,13 +505,15 @@ export class PostgresOrihimeBudgetRepository implements OrihimeBudgetRepositoryP
     client: DatabaseClient,
     executionStepId?: string,
     executionLeaseToken?: string,
-  ): Promise<void> {
+  ): Promise<OrihimeBudgetPolicyVersion> {
     const result = await client.query<{
       actor_user_id: string;
       organization_id: string | null;
       status: string;
       cancel_requested_at: Date | null;
-    }>(`SELECT actor_user_id,organization_id,status,cancel_requested_at
+      orihime_budget_policy_version: number;
+    }>(`SELECT actor_user_id,organization_id,status,cancel_requested_at,
+        COALESCE((to_jsonb(agent_runs)->>'orihime_budget_policy_version')::integer,1) AS orihime_budget_policy_version
       FROM agent_runs WHERE id=$1::uuid FOR UPDATE`, [runId]);
     const run = result.rows[0];
     if (run === undefined || run.actor_user_id !== scope.actorUserId
@@ -500,6 +524,10 @@ export class PostgresOrihimeBudgetRepository implements OrihimeBudgetRepositoryP
     if (!allowedStatuses.includes(run.status) || run.cancel_requested_at !== null) {
       throw new ConflictError('Orihime run is not accepting provider reservations');
     }
+    const policyVersion = Number(run.orihime_budget_policy_version);
+    if (policyVersion !== 1 && policyVersion !== 2) {
+      throw new ConflictError('Orihime run has an unsupported budget policy');
+    }
     if (executionStepId !== undefined) {
       const step = await client.query<{ id: string }>(`SELECT step.id FROM agent_run_steps step
         JOIN agent_runs run ON run.id=step.run_id
@@ -509,7 +537,7 @@ export class PostgresOrihimeBudgetRepository implements OrihimeBudgetRepositoryP
         FOR SHARE OF step`, [executionStepId, runId, executionLeaseToken]);
       if (step.rows.length !== 1) throw new ConflictError('Orihime synchronous preparation lease is stale');
     }
-    if (executionJobId === undefined) return;
+    if (executionJobId === undefined) return policyVersion;
     const linked = await client.query<{ id: string }>(`
       SELECT job.id FROM agent_run_steps step
       INNER JOIN agent_step_generation_jobs link ON link.step_id=step.id
@@ -520,6 +548,7 @@ export class PostgresOrihimeBudgetRepository implements OrihimeBudgetRepositoryP
     if (linked.rows[0] === undefined) {
       throw new ForbiddenError('Orihime execution job does not belong to the run billing scope');
     }
+    return policyVersion;
   }
 
   private async findAccount(scope: OrihimeBudgetScope, client: DatabaseClient, lock: boolean): Promise<AccountRow | null> {
@@ -555,25 +584,17 @@ export class PostgresOrihimeBudgetRepository implements OrihimeBudgetRepositoryP
     idempotencyKey: string | null,
   ): Promise<void> {
     const creditMicrounitsBefore = await this.availableCreditMicrounits(account.id, client);
-    const debit = await this.debitLyraCredits(scope, credits, policy, client);
+    const debit = await this.debitLyraCredits(scope, credits, client);
     const eventType = reason === 'manual' ? 'manual_refill' : 'auto_refill';
     let minted = 0n;
     for (const bucket of debit.buckets) {
       for (const source of bucket.classification.lots) {
         if (source.credits === 0) continue;
-        if (source.kind === 'unknown_paid') {
-          throw new OrihimePricingUnavailableError('Lyra credit purchase provenance is unavailable for Orihime funding');
-        }
         const lotKind = source.kind === 'paid' ? 'paid_credit' as const : 'promo_unknown' as const;
         const revenue = source.kind === 'paid'
           ? paidRevenueMicroJpy(source) : 0n;
         const standardCap = policy.costCapPerCreditMicroJpy * BigInt(source.credits);
-        const amount = source.kind === 'paid'
-          ? minBigInt(standardCap, mintPaidCostCapMicroJpy(revenue, policy.marginBasisPoints))
-          : standardCap;
-        if (amount <= 0n) {
-          throw new OrihimePricingUnavailableError('Paid Lyra credit revenue cannot fund Orihime usage');
-        }
+        const amount = standardCap;
         await client.query(`INSERT INTO orihime_budget_funding_lots (
           account_id,funding_kind,source_credit_ledger_id,source_bucket,source_credits,
           verified_revenue_micro_jpy,minted_cost_cap_micro_jpy,available_cost_cap_micro_jpy,
@@ -583,14 +604,15 @@ export class PostgresOrihimeBudgetRepository implements OrihimeBudgetRepositoryP
           policy.pricingVersion, JSON.stringify({
             source_credit_ledger_id: debit.ledgerId,
             source_bucket: bucket.name,
-             source_provenance_ledger_ids: source.sourceLedgerIds,
-             paid_evidence_ids: source.paymentEvidenceSource === 'stripe_payment' && source.paymentEvidenceId !== null
-               ? [source.paymentEvidenceId] : [],
-             paid_evidence_kind: source.paymentEvidenceSource,
-             store_ledger_event_key: source.paymentEvidenceSource === 'store_price' ? source.paymentEvidenceId : null,
-             classification: source.kind === 'free' ? 'known_free' : 'paid_credit',
-             payment_amount_micro_jpy: source.paymentAmountMicroJpy?.toString() ?? null,
-             payment_granted_credits: source.paymentGrantedCredits,
+            source_provenance_ledger_ids: source.sourceLedgerIds,
+            paid_evidence_ids: source.paymentEvidenceSource === 'stripe_payment' && source.paymentEvidenceId !== null
+              ? [source.paymentEvidenceId] : [],
+            paid_evidence_kind: source.paymentEvidenceSource,
+            store_ledger_event_key: source.paymentEvidenceSource === 'store_price' ? source.paymentEvidenceId : null,
+            classification: source.kind === 'free' ? 'known_free'
+              : source.kind === 'unknown_paid' ? 'unknown_paid' : 'paid_credit',
+            payment_amount_micro_jpy: source.paymentAmountMicroJpy?.toString() ?? null,
+            payment_granted_credits: source.paymentGrantedCredits,
             verified_floor_micro_jpy_per_credit: policy.verifiedRevenueFloorMicroJpyPerCredit.toString(),
           })]);
         minted += amount;
@@ -607,7 +629,6 @@ export class PostgresOrihimeBudgetRepository implements OrihimeBudgetRepositoryP
   private async debitLyraCredits(
     scope: OrihimeBudgetScope,
     credits: number,
-    policy: OrihimeBudgetPolicySnapshot,
     client: DatabaseClient,
   ): Promise<{
     ledgerId: string;
@@ -642,9 +663,9 @@ export class PostgresOrihimeBudgetRepository implements OrihimeBudgetRepositoryP
     if (balance.monthlyCredits + balance.purchasedCredits < credits) {
       throw new OrihimeBudgetInsufficientError('Lyra credit balance is insufficient for Orihime refill');
     }
+    const replay = await this.replayFunding(scope, balance, client);
     const monthlyDebit = Math.min(balance.monthlyCredits, credits);
     const purchasedDebit = credits - monthlyDebit;
-    const replay = await this.replayFunding(scope, balance, client);
     const classifications = new Map<'monthly' | 'purchased', FundingClassification>();
     if (monthlyDebit > 0) classifications.set('monthly', {
       lots: takeOrihimeCreditProvenance(replay.monthly, monthlyDebit),
@@ -652,13 +673,6 @@ export class PostgresOrihimeBudgetRepository implements OrihimeBudgetRepositoryP
     if (purchasedDebit > 0) classifications.set('purchased', {
       lots: takeOrihimeCreditProvenance(replay.purchased, purchasedDebit),
     });
-    if ([...classifications.values()].some((entry) => entry.lots.some((lot) => lot.kind === 'unknown_paid'))) {
-      throw new OrihimePricingUnavailableError('Lyra credit purchase provenance is unavailable for Orihime funding');
-    }
-    if (!policy.paidMintAllowed
-      && [...classifications.values()].some((entry) => entry.lots.some((lot) => lot.kind === 'paid'))) {
-      throw new OrihimePricingUnavailableError('Orihime pricing verification has expired');
-    }
     const nextMonthly = balance.monthlyCredits - monthlyDebit;
     const nextPurchased = balance.purchasedCredits - purchasedDebit;
     if (scope.organizationId === null) {
@@ -672,7 +686,7 @@ export class PostgresOrihimeBudgetRepository implements OrihimeBudgetRepositoryP
     }
     const ledger = await client.query<{ id: string }>(`INSERT INTO credit_ledger (
       user_id,organization_id,type,amount,monthly_delta,purchased_delta,monthly_after,purchased_after,description
-    ) VALUES ($1::uuid,$2::uuid,'consume',$3,$4,$5,$6,$7,'Orihime AI budget refill') RETURNING id`,
+    ) VALUES ($1::uuid,$2::uuid,'consume',$3,$4,$5,$6,$7,'OrihimeAI budget refill') RETURNING id`,
     [scope.actorUserId, scope.organizationId, -credits, -monthlyDebit, -purchasedDebit, nextMonthly, nextPurchased]);
     const ledgerId = requiredRow(ledger.rows[0], 'Orihime credit ledger insert failed').id;
     if (scope.organizationId !== null) {
@@ -1080,12 +1094,12 @@ function paidRevenueMicroJpy(lot: OrihimeCreditProvenanceLot): bigint {
     / BigInt(lot.paymentGrantedCredits);
 }
 
-function minBigInt(left: bigint, right: bigint): bigint {
-  return left < right ? left : right;
-}
-
 function maxBigInt(left: bigint, right: bigint): bigint {
   return left > right ? left : right;
+}
+
+function minBigInt(left: bigint, right: bigint): bigint {
+  return left < right ? left : right;
 }
 
 function paidEvidenceIds(snapshot: Record<string, unknown>): string[] {

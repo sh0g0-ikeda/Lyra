@@ -70,6 +70,8 @@ export interface PreparedEntityReferences {
   entityUpdatedAt: string | null;
   referenceUpdatedAt: string | null;
   promptSupplement?: string | null;
+  /** Internal persistence contract. Public/legacy confirmation keeps merge semantics. */
+  persistenceMode?: 'merge' | 'replace';
 }
 
 /** Internal adoption port: storage finalization happens before the caller TX. */
@@ -434,7 +436,8 @@ export class EntityReferenceService implements EntityReferenceServicePort {
     if(input.selectedS3Keys.length!==1||input.selectedS3Keys[0]!==source.s3Key){
       throw new ValidationError('Agent reference adoption must use its authorized artifact source');
     }
-    return this.prepareReferencesInternal(userId,entityId,input,organizationId,audience,source);
+    const prepared = await this.prepareReferencesInternal(userId,entityId,input,organizationId,audience,source);
+    return { ...prepared, persistenceMode:'replace' };
   }
 
   public async prepareAgentArtifactSelection(
@@ -602,6 +605,7 @@ export class EntityReferenceService implements EntityReferenceServicePort {
     const saved = await this.entityRepository.saveConfirmedReferences({
       entityId:prepared.entityId,userId:prepared.userId,organizationId:prepared.organizationId,
       images:prepared.images,primaryRefId:prepared.primaryRefId,
+      ...(prepared.persistenceMode === undefined ? {} : { persistenceMode:prepared.persistenceMode }),
       ...(prepared.promptSupplement === undefined ? {} : { promptSupplement:prepared.promptSupplement }),
       ...(fences?.expectedUpdatedAt === undefined ? {} : {expectedUpdatedAt:fences.expectedUpdatedAt}),
       ...(fences?.expectedEntityUpdatedAt === undefined ? {} : {expectedEntityUpdatedAt:fences.expectedEntityUpdatedAt}),

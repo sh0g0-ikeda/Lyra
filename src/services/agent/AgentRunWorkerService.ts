@@ -103,6 +103,10 @@ export class AgentRunWorkerService {
           nextAttemptAt: new Date(this.now().getTime() + BASE_RETRY_MS) });
         return result(woken, true, false, deferred ? 'cancel_deferred' : 'stale');
       }
+      const structuredFailure = structuredResponseFailure(error);
+      if (structuredFailure !== null) console.warn('agent_structured_response_failure', {
+        runId: claim.run.id, reason: structuredFailure.reason, retryable: structuredFailure.retryable,
+      });
       const settled = await this.repository.settleWorkerFailure({ runId: claim.run.id, leaseToken: claim.leaseToken,
         errorCode: workerErrorCode(error), retryable: retryable(error), maxAttempts: this.maxAttempts,
         nextAttemptAt: new Date(this.now().getTime() + retryDelayMs(claim)) });
@@ -135,8 +139,22 @@ export class AgentRunWorkerService {
 }
 
 function retryable(error: unknown): boolean {
+  const structuredFailure = structuredResponseFailure(error);
+  if (structuredFailure !== null) return structuredFailure.retryable;
   if (!(error instanceof AppError)) return true;
   return error instanceof ConflictError || error.code === 'RATE_LIMITED';
+}
+
+const STRUCTURED_RESPONSE_FAILURE_REASONS = new Set([
+  'incomplete_max_output_tokens', 'incomplete_other', 'refusal', 'unsuccessful_status',
+  'no_output', 'invalid_json', 'invalid_payload',
+]);
+
+function structuredResponseFailure(error: unknown): { reason: string; retryable: boolean } | null {
+  if (!(error instanceof AppError) || error.code !== 'CONFIGURATION_ERROR'
+    || !('reason' in error) || typeof error.reason !== 'string' || !STRUCTURED_RESPONSE_FAILURE_REASONS.has(error.reason)
+    || !('retryable' in error) || typeof error.retryable !== 'boolean') return null;
+  return { reason: error.reason, retryable: error.retryable };
 }
 
 function workerErrorCode(error: unknown): string {

@@ -158,7 +158,7 @@ test('manifestは完全一致した公式文書とcompiled catalogから48時間
   assert.equal(manifest.providerPricing.modelCatalogSha256, sha256Hex(CATALOG_BYTES));
   assert.equal(manifest.fx.adoptedMicroJpyPerUsd, '180000000');
   assert.equal(manifest.fx.reserveBasisPoints, 1_000);
-  assert.equal(manifest.policy.marginBasisPoints, 3_000);
+  assert.equal(manifest.policy.marginBasisPoints, 1_500);
   assert.equal(validatePricingManifest(manifest, new Date(NOW)), manifest.identitySha256);
 });
 

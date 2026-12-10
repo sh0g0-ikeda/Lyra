@@ -42,6 +42,42 @@ const publicChoice = {
 };
 
 describe('OrihimeApplicationService', () => {
+  it('新料金DBへの移行前は旧APIを継続しpolicy2だけ副作用なしで明示的に拒否する', async () => {
+    const dependencies = fakeDependencies();
+    const service = new OrihimeApplicationService(dependencies, {
+      enabled: true, drainEnabled: false, costCapPerCreditMicroJpy: 8_500_000n,
+    });
+    const failure = { code: 'ORIHIME_POLICY_NOT_READY', statusCode: 409 };
+    await expect(service.readBalance(personalScope, 2)).rejects.toMatchObject(failure);
+    await expect(service.charge(personalScope, { credits: 1, idempotency_key: idempotencyKey }, 2)).rejects.toMatchObject(failure);
+    await expect(service.updateSettings(personalScope, { auto_charge_enabled: false, idempotency_key: idempotencyKey }, 2)).rejects.toMatchObject(failure);
+    await expect(service.send(personalScope, chatId, { client_request_id: idempotencyKey, text: '相談', attachment_ids: [] }, 2)).rejects.toMatchObject(failure);
+    expect(dependencies.budget.ensure).not.toHaveBeenCalled();
+    expect(dependencies.budget.charge).not.toHaveBeenCalled();
+    expect(dependencies.budget.updateAutoCharge).not.toHaveBeenCalled();
+    expect(dependencies.legacy.sendOrihime).not.toHaveBeenCalled();
+    await expect(service.readBalance(personalScope)).resolves.toMatchObject({ credits_per_full_charge: 10, percent_per_credit: 10 });
+  });
+  it('新料金表示を選んだ場合だけ1クレジット1%とし同じ残高を旧表示でも読める', async () => {
+    const dependencies = fakeDependencies();
+    const service = createService(dependencies);
+    const oldBalance = await service.readBalance(personalScope);
+    const newBalance = await service.readBalance(personalScope, 2);
+    expect(oldBalance).toMatchObject({ credits_per_full_charge: 10, percent_per_credit: 10 });
+    expect(newBalance).toMatchObject({ credits_per_full_charge: 100, percent_per_credit: 1 });
+    expect(newBalance.balance_percent).toBe(oldBalance.balance_percent / 10);
+    expect(dependencies.budget.charge).not.toHaveBeenCalled();
+  });
+
+  it('新料金の依頼の場合に初期付与と永続化へ同じ料金バージョンを渡す', async () => {
+    const dependencies = fakeDependencies();
+    const service = createService(dependencies);
+    const request = { client_request_id: idempotencyKey, text: 'ストーリーを相談したい', attachment_ids: [] };
+    await service.send(personalScope, chatId, request, 2);
+    expect(dependencies.budget.ensure).toHaveBeenCalledWith(personalScope, 2);
+    expect(dependencies.legacy.sendOrihime).toHaveBeenCalledWith(personalScope, chatId, request, 2);
+  });
+
   it('v2 capabilityを返し、episodeだけをlegacy resolveへ渡す', async () => {
     const dependencies = fakeDependencies();
     const service = createService(dependencies);
@@ -109,7 +145,7 @@ describe('OrihimeApplicationService', () => {
     const input = { client_request_id: idempotencyKey, text: '続きを直して', attachment_ids: [] };
     await expect(createService(dependencies).send(personalScope, chatId, input))
       .resolves.toEqual({ message: publicMessage, run: publicRun });
-    expect(dependencies.legacy.sendOrihime).toHaveBeenCalledWith(personalScope, chatId, input);
+    expect(dependencies.legacy.sendOrihime).toHaveBeenCalledWith(personalScope, chatId, input, 1);
     expect(order).toEqual(['ensure', 'send']);
   });
 
@@ -122,6 +158,20 @@ describe('OrihimeApplicationService', () => {
       choiceId, optionId, expectedVersion: 2, digest: 'b'.repeat(64), idempotencyKey,
     });
     expect(dependencies.legacy.getRun).toHaveBeenCalledWith(organizationScope, runId);
+  });
+
+  it('候補以外の自由回答の場合に新しい依頼を作らず同じ選択待ちrunへ返す', async () => {
+    const dependencies = fakeDependencies();
+    await expect(createService(dependencies).replyToChoice(personalScope, choiceId, {
+      text: '両方の案を合わせて静かな結末にしたい', expected_version: 2,
+      choice_digest: 'b'.repeat(64), idempotency_key: idempotencyKey,
+    })).resolves.toEqual(publicRun);
+    expect(dependencies.choices.decide).toHaveBeenCalledWith(personalScope, {
+      choiceId, replyText: '両方の案を合わせて静かな結末にしたい', expectedVersion: 2,
+      digest: 'b'.repeat(64), idempotencyKey,
+    });
+    expect(dependencies.legacy.getRun).toHaveBeenCalledWith(personalScope, runId);
+    expect(dependencies.legacy.sendOrihime).not.toHaveBeenCalled();
   });
 
   it('既存残高をreadし、100%上限とcarryを分けてbigintを公開しない', async () => {
@@ -146,7 +196,7 @@ describe('OrihimeApplicationService', () => {
       balance_percent: 50, carry_percent: 0, auto_charge_enabled: true,
     });
     expect(dependencies.budget.readBalance).toHaveBeenCalledWith(personalScope);
-    expect(dependencies.budget.ensure).toHaveBeenCalledWith(personalScope);
+    expect(dependencies.budget.ensure).toHaveBeenCalledWith(personalScope, 1);
   });
 
   it('設定更新はgenerate認可のensureを混ぜずcanonical冪等keyをそのまま渡す', async () => {
@@ -155,7 +205,7 @@ describe('OrihimeApplicationService', () => {
       auto_charge_enabled: false, idempotency_key: idempotencyKey,
     });
     expect(dependencies.budget.ensure).not.toHaveBeenCalled();
-    expect(dependencies.budget.updateAutoCharge).toHaveBeenCalledWith(personalScope, false, idempotencyKey);
+    expect(dependencies.budget.updateAutoCharge).toHaveBeenCalledWith(personalScope, false, idempotencyKey, 1);
     expect(result.auto_charge_enabled).toBe(true);
   });
 
@@ -177,7 +227,7 @@ describe('OrihimeApplicationService', () => {
     dependencies.resumeBudgetWaits = vi.fn(async () => { order.push('resume'); });
     await createService(dependencies).charge(organizationScope, { credits: 1, idempotency_key: idempotencyKey });
     expect(dependencies.budget.charge).toHaveBeenCalledWith(organizationScope,
-      { credits: 1, idempotencyKey, reason: 'manual' });
+      { credits: 1, idempotencyKey, reason: 'manual' }, 1);
     expect(dependencies.resumeBudgetWaits).toHaveBeenCalledWith(organizationScope, { includeBudgetLimit: true });
     expect(order).toEqual(['charge', 'resume']);
   });
@@ -202,9 +252,9 @@ describe('OrihimeApplicationService', () => {
     await expect(service.charge(personalScope, request)).rejects.toThrow('resume failed');
     await expect(service.charge(personalScope, request)).resolves.toMatchObject({ balance_percent: 60 });
     expect(dependencies.budget.charge).toHaveBeenNthCalledWith(1, personalScope,
-      { credits: 1, idempotencyKey, reason: 'manual' });
+      { credits: 1, idempotencyKey, reason: 'manual' }, 1);
     expect(dependencies.budget.charge).toHaveBeenNthCalledWith(2, personalScope,
-      { credits: 1, idempotencyKey, reason: 'manual' });
+      { credits: 1, idempotencyKey, reason: 'manual' }, 1);
   });
 
   it('budget snapshotが別billing scopeなら残高を公開しない', async () => {
@@ -217,7 +267,7 @@ describe('OrihimeApplicationService', () => {
 
 function createService(dependencies: OrihimeApplicationDependencies): OrihimeApplicationService {
   return new OrihimeApplicationService(dependencies, {
-    costCapPerCreditMicroJpy: 7_000_000n, enabled: true, drainEnabled: false,
+    costCapPerCreditMicroJpy: 7_000_000n, enabled: true, drainEnabled: false, budgetPolicyV2Available: true,
   });
 }
 

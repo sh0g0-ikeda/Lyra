@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AgentRunClaim, AgentWorkerFailureResult } from '../../../../src/services/agent/AgentRepository.js';
 import { AgentRunWorkerService } from '../../../../src/services/agent/AgentRunWorkerService.js';
 import { AgentCancellationSettlementPendingError } from '../../../../src/services/agent/AgentRunSignals.js';
+import { StructuredOpenAIResponseError } from '../../../../src/infrastructure/openai/StructuredOpenAIResponse.js';
 
 describe('AgentRunWorkerService',()=>{
   it('失効権限を精算後に価格回復し既存通知outboxとclaimへ進む',async()=>{
@@ -29,6 +30,12 @@ describe('AgentRunWorkerService',()=>{
     await expect(fixture.service.runOnce()).resolves.toMatchObject({outcome:'retry_scheduled',processed:false});
     expect(fixture.repository.settleWorkerFailure).toHaveBeenCalledWith(expect.objectContaining({runId:fixture.claim.run.id,
       leaseToken:fixture.claim.leaseToken,retryable:true,maxAttempts:4}));expect(fixture.notifications.captureRun).not.toHaveBeenCalled();});
+  it('retryableなstructured output失敗は既存retry budgetへ送る',async()=>{const fixture=worker();
+    fixture.processor.process.mockRejectedValueOnce(new StructuredOpenAIResponseError('invalid payload','invalid_payload',true,null));
+    await fixture.service.runOnce();expect(fixture.repository.settleWorkerFailure).toHaveBeenCalledWith(expect.objectContaining({retryable:true}));});
+  it('refusalのstrucured output失敗は再試行しない',async()=>{const fixture=worker();
+    fixture.processor.process.mockRejectedValueOnce(new StructuredOpenAIResponseError('refused','refusal',false,null));
+    await fixture.service.runOnce();expect(fixture.repository.settleWorkerFailure).toHaveBeenCalledWith(expect.objectContaining({retryable:false}));});
   it('取消job精算待ちはterminal failureにせずcancel_requestedのまま延期する',async()=>{const fixture=worker();
     fixture.processor.process.mockRejectedValueOnce(new AgentCancellationSettlementPendingError());
     await expect(fixture.service.runOnce()).resolves.toMatchObject({outcome:'cancel_deferred'});

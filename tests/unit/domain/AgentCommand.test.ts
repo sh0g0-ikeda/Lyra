@@ -1,7 +1,28 @@
 import { describe, expect, it } from 'vitest';
-import { agentPresentationOperation, parseAgentCommand } from '../../../src/domain/agent/AgentCommand.js';
+import { agentPresentationOperation, describeAgentToolInput, parseAgentCommand } from '../../../src/domain/agent/AgentCommand.js';
 const id = '11111111-1111-4111-8111-111111111111';
 describe('作品専用のエージェント操作', () => {
+  it('編集ボタンの入力を問い合わせた場合に実際の検証スキーマとactionの包みを返す', () => {
+    const result = describeAgentToolInput('update_entity_state');
+    expect(result).toMatchObject({ operation: 'execute_work_action', action: 'update_entity_state',
+      command_schema: { properties: { target_id: { format: 'uuid' }, payload: {
+        properties: { action: { const: 'update_entity_state' }, state_id: { format: 'uuid' }, input: { type: 'object' } },
+        required: ['action', 'state_id', 'input'], additionalProperties: false,
+      } } } });
+    const catalog = describeAgentToolInput('');
+    expect(catalog.actions).toContain('update_entity_state');
+    for (const name of [...catalog.operations as string[], ...catalog.actions as string[]]) {
+      expect(() => describeAgentToolInput(name)).not.toThrow();
+    }
+    expect(() => describeAgentToolInput('sql')).toThrow();
+    expect(describeAgentToolInput('create_episode')).toMatchObject({ target_kind: 'chapter' });
+    expect(describeAgentToolInput('update_entity_state')).toMatchObject({ target_kind: 'entity' });
+    expect(describeAgentToolInput('autofill_episode_pages_from_story')).toMatchObject({
+      operation: 'autofill_episode_pages_from_story', command_schema: { properties: { payload: {
+        properties: { production_notes_version: { const: 'v1' }, state_autofill_enabled: { type: 'boolean' } },
+      } } },
+    });
+  });
   it('キャラ更新の場合に既存の入力検証を適用する', () => {
     expect(parseAgentCommand({ operation: 'update_entity', target_id: id, payload: { structured_fields: { hair_color: 'red' } } })).toMatchObject({ operation: 'update_entity' });
     expect(() => parseAgentCommand({ operation: 'update_entity', target_id: id, payload: { name: '' } })).toThrow();

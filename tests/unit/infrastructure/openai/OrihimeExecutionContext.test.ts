@@ -30,8 +30,8 @@ describe('Orihime実行コンテキスト', () => {
     const config = createOrihimeRuntimeConfig(parseEnv({ ORIHIME_ENABLED: 'true', WORK_CHAT_AGENT_ENABLED: 'true',
       ORIHIME_CREDIT_REVENUE_FLOOR_MICRO_JPY: '10000000', ORIHIME_PROVIDER_FX_MICRO_JPY_PER_USD: '150000000',
       ORIHIME_PRICING_VERSION: 'verified-test', ORIHIME_PRICING_VERIFIED_AT: '2026-01-01T00:00:00Z', ORIHIME_PRICING_VALID_UNTIL: '2026-01-02T00:00:00Z' }));
-    expect(config?.budget.marginBasisPoints).toBe(3000);
-    expect(config?.budget.initialPromoCredits).toBe(5);
+    expect(config?.budget.marginBasisPoints).toBe(1500);
+    expect(config?.budget.initialPromoCredits).toBe(50);
     expect(config?.provider.fxMicroJpyPerUsd).toBe(150000000n);
   });
 });

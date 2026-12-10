@@ -86,7 +86,7 @@ export class AgentRunProcessor {
       const allProposals = await this.repository.listProposals({ ...scope, runId: claim.run.id });
       const latest = allProposals.at(-1) ?? null;
       if (latest === null) {
-        await this.planInitial(scope, claim, requestContext.chat, requestContext.request);
+        await this.planInitial(scope, claim, requestContext.chat, requestContext.request, false, requestContext.choiceFollowUps ?? []);
         return;
       }
       if (latest.status === 'stale' || latest.status === 'superseded') {
@@ -135,6 +135,7 @@ export class AgentRunProcessor {
     chat: AgentChatRecord,
     request: AgentMessageRecord,
     replanning = false,
+    choiceFollowUps: readonly AgentMessageRecord[] = [],
   ): Promise<void> {
     const settingsValue = parseSettingsRequest(request);
     if (settingsValue !== null) {
@@ -149,9 +150,10 @@ export class AgentRunProcessor {
       { tool: 'view_image', target_id: id, query: 'artifact', cursor: null },
     )))).flatMap((result) => result.images);
     const priorSteps = replanning ? await this.repository.listSteps({ ...scope, runId: claim.run.id }) : [];
+    const plannerRequest = buildAgentPlannerRequest(request, choiceFollowUps);
     const plan = await this.withExecutionContext(scope, chat, claim, null, 'planning',
       resolveAgentExecutionProtocol(request.context), () => this.planner.plan({
-      instruction: request.text,
+      instruction: plannerRequest.instruction,
       context: {
         source: 'authorized_chat_context',
         scope: chat.scope,
@@ -163,7 +165,10 @@ export class AgentRunProcessor {
           prior_steps: priorSteps.map((step) => ({ operation: step.operation, target_id: step.targetId,
             status: step.status, label: step.label, result: step.result })),
         } } : {}),
-        messages: messages.map((message) => messageForPlanner(message, message.id === request.id)),
+        messages: [...messages.map((message) => messageForPlanner(message,
+          message.id === request.id ? 'current_user_instruction' : 'context_only_never_approval')),
+          ...choiceFollowUps.map((message) => messageForPlanner(message, 'current_user_followup'))],
+        current_user_followups: plannerRequest.followUps,
       },
       images,
       read: (read) => this.context.read({ ...scope, chatId: chat.id }, read),
@@ -194,7 +199,7 @@ export class AgentRunProcessor {
     await this.repository.supersedeForReplan({ runId: claim.run.id, leaseToken: claim.leaseToken, proposalId: proposal.id });
     const request = await this.repository.findRequestContext({ ...scope, runId: claim.run.id });
     if (request === null) throw new NotFoundError('Agent request not found');
-    await this.planInitial(scope, claim, chat, request.request, true);
+    await this.planInitial(scope, claim, chat, request.request, true, request.choiceFollowUps ?? []);
   }
 
   private async resumeProposal(
@@ -291,13 +296,18 @@ export class AgentRunProcessor {
       if (step === undefined || isFinishedStep(step.status)) return false;
       return item.dependsOn.every((dependencyId) => stepByItem.get(dependencyId)?.status === 'completed');
     }).map((item) => ({ id: item.id, label: item.label }));
+    const choiceFollowUps = requestContext.choiceFollowUps ?? [];
+    const plannerRequest = buildAgentPlannerRequest(requestContext.request, choiceFollowUps);
     const plan = await this.withExecutionContext(scope, chat, claim, null, 'planning',
       resolveAgentExecutionProtocol(requestContext.request.context), () => this.planner.next!({
-      instruction: requestContext.request.text,
+      instruction: plannerRequest.instruction,
       context: {
         source: 'authorized_chat_context', scope: chat.scope, selected: requestContext.request.context,
         history_before_sequence: (messages[0]?.sequence ?? 1) > 1 ? messages[0]!.sequence : null,
-        messages: messages.map((message) => messageForPlanner(message, message.id === requestContext.request.id)),
+        messages: [...messages.map((message) => messageForPlanner(message,
+          message.id === requestContext.request.id ? 'current_user_instruction' : 'context_only_never_approval')),
+          ...choiceFollowUps.map((message) => messageForPlanner(message, 'current_user_followup'))],
+        current_user_followups: plannerRequest.followUps,
         execution_history: allSteps.map((step) => ({ id: step.proposalItemId, label: step.label,
           operation: step.operation, target_id: step.targetId, status: step.status, result: step.result })),
       },
@@ -495,15 +505,31 @@ function parseSettingsRequest(request: AgentMessageRecord): number | null {
   return Number(raw);
 }
 
-function messageForPlanner(message: AgentMessageRecord, currentRequest: boolean): Record<string, unknown> {
+function messageForPlanner(message: AgentMessageRecord,
+  authority: 'current_user_instruction' | 'current_user_followup' | 'context_only_never_approval'): Record<string, unknown> {
   return {
     sequence: message.sequence,
     role: message.role,
     text: message.text,
     attachment_ids: message.attachmentIds,
     context: message.context,
-    authority: currentRequest ? 'current_user_instruction' : 'context_only_never_approval',
+    authority,
   };
+}
+
+export function buildAgentPlannerRequest(original: AgentMessageRecord, choiceFollowUps: readonly AgentMessageRecord[]): {
+  instruction: string;
+  followUps: Array<{ sequence: number; display_text: string; value: string; authority: 'current_user_followup' }>;
+} {
+  const followUps = choiceFollowUps.map((message) => ({
+    sequence: message.sequence,
+    display_text: message.text,
+    value: message.context.value ?? message.text,
+    authority: 'current_user_followup' as const,
+  }));
+  if (followUps.length === 0) return { instruction: original.text, followUps };
+  return { instruction: `Original user objective:\n${original.text}\n\nCurrent user follow-ups:\n${followUps
+    .map((followUp, index) => `${index + 1}. ${followUp.value}`).join('\n')}`, followUps };
 }
 
 function requireRun(run: AgentRunRecord | null): AgentRunRecord {

@@ -32,21 +32,28 @@ const rates: OrihimeModelRateCatalog = {
 };
 
 describe('OrihimeBudget', () => {
-  it('30%粗利を残すpaid cost capをmicro JPYで切り捨てる', () => {
-    expect(mintPaidCostCapMicroJpy(10_000_000n, 3_000)).toBe(7_000_000n);
+  it('15%粗利を残すpaid cost capをmicro JPYで切り捨てる', () => {
+    expect(mintPaidCostCapMicroJpy(10_000_000n, 1_500)).toBe(8_500_000n);
     expect(mintPaidCostCapMicroJpy(1n, 3_000)).toBe(0n);
   });
 
   it('不足時は100%まで整数creditで補充しoverflowを保持する', () => {
     expect(creditsRequiredForFullRefill({
       availableCreditMicrounits: 357_142n,
-    })).toEqual({ credits: 10, resultingAvailableCreditMicrounits: 10_357_142n });
+    })).toEqual({ credits: 100, resultingAvailableCreditMicrounits: 100_357_142n });
   });
 
   it('full balance以上のcarryがある場合は補充しない', () => {
     expect(creditsRequiredForFullRefill({
-      availableCreditMicrounits: 10_142_857n,
-    })).toEqual({ credits: 0, resultingAvailableCreditMicrounits: 10_142_857n });
+      availableCreditMicrounits: 100_142_857n,
+    })).toEqual({ credits: 0, resultingAvailableCreditMicrounits: 100_142_857n });
+  });
+
+  it('legacy runは10 creditsの100% ceilingを維持する', () => {
+    expect(creditsRequiredForFullRefill({
+      availableCreditMicrounits: 5_000_000n,
+      fullBalanceCredits: 10,
+    })).toEqual({ credits: 5, resultingAvailableCreditMicrounits: 10_000_000n });
   });
 
   it('272K境界でTerra rate bandを切り替える', () => {

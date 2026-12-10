@@ -25,7 +25,7 @@ import type {
   AgentUndoPreviewRecord,
 } from '../services/agent/AgentRepository.js';
 import { toAgentProposalDigestPayload } from '../services/agent/AgentRepository.js';
-import { parseStoredAgentChoiceCard } from '../services/agent/AgentChoiceService.js';
+import { parseStoredAgentChoiceCard, type AgentChoiceDecisionInput } from '../services/agent/AgentChoiceService.js';
 
 interface ChatRow extends QueryResultRow {
   id: string; work_id: string; chapter_id: string | null; episode_id: string | null;
@@ -131,7 +131,7 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
   }
 
   public async findRequestContext(input: AgentActorScope & { runId: string }): Promise<{
-    chat: AgentChatRecord; run: AgentRunRecord; request: AgentMessageRecord;
+    chat: AgentChatRecord; run: AgentRunRecord; request: AgentMessageRecord; choiceFollowUps: AgentMessageRecord[];
   } | null> {
     return this.database.transaction(async (client) => {
       const run = await findAuthorizedRun(client, input, false);
@@ -141,9 +141,15 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
         'SELECT * FROM agent_chat_messages WHERE id=$1::uuid AND chat_id=$2::uuid',
         [run.request_message_id, run.chat_id],
       );
+      const choiceFollowUps = await client.query<MessageRow>(`SELECT * FROM agent_chat_messages
+        WHERE chat_id=$1::uuid AND run_id=$2::uuid AND role='user'
+          AND id<>$3::uuid AND context->>'origin'='orihime_choice'
+          AND context ? 'choice_id' AND context ? 'value'
+        ORDER BY sequence ASC`, [run.chat_id, run.id, run.request_message_id]);
       return chat === null || message.rows[0] === undefined
         ? null
-        : { chat: mapChat(chat), run: mapRun(run), request: mapMessage(message.rows[0]) };
+        : { chat: mapChat(chat), run: mapRun(run), request: mapMessage(message.rows[0]),
+          choiceFollowUps: choiceFollowUps.rows.map(mapMessage) };
     });
   }
 
@@ -264,12 +270,17 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
 
   public async enqueueUserMessage(
     input: AgentActorScope & {
-      chatId: string; clientRequestId: string; text: string; attachmentIds: string[]; context?: Record<string, string>; rejectWhileBusy?: boolean;
+      chatId: string; clientRequestId: string; text: string; attachmentIds: string[]; context?: Record<string, string>; rejectWhileBusy?: boolean; budgetPolicyVersion?: 1 | 2;
     },
     authorizeAttachments?: (client: DatabaseClient, attachmentIds: readonly string[]) => Promise<void>,
   ): Promise<AgentMessageReceipt> {
     validateMessageInput(input);
-    const requestHash = canonicalHash({ text: input.text, attachment_ids: input.attachmentIds, context: input.context ?? {} });
+    if (input.budgetPolicyVersion === 2 && input.context?.origin !== 'orihime_v2') {
+      throw new ValidationError('OrihimeAI pricing requires an authenticated agent request');
+    }
+    const newBudgetPolicy = input.budgetPolicyVersion === 2;
+    const requestHash = canonicalHash({ text: input.text, attachment_ids: input.attachmentIds, context: input.context ?? {},
+      ...(newBudgetPolicy ? { budget_policy_version: 2 } : {}) });
     return this.database.transaction(async (client) => {
       const chat = await findAuthorizedChat(client, input, true);
       if (chat === null) throw new NotFoundError('Agent chat not found');
@@ -308,8 +319,8 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
           canonicalJson(input.context ?? {}), input.clientRequestId, requestHash],
       );
       const run = await client.query<RunRow>(
-        `INSERT INTO agent_runs(chat_id,request_message_id,actor_user_id,organization_id)
-         VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid) RETURNING *`,
+        `INSERT INTO agent_runs(chat_id,request_message_id,actor_user_id,organization_id${newBudgetPolicy ? ',orihime_budget_policy_version' : ''})
+         VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid${newBudgetPolicy ? ',2' : ''}) RETURNING *`,
         [input.chatId, messageId, input.actorUserId, input.organizationId],
       );
       await client.query('UPDATE agent_chat_messages SET run_id=$2::uuid WHERE id=$1::uuid', [messageId, run.rows[0]!.id]);
@@ -341,23 +352,38 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
     });
   }
 
-  public async decideChoice(input: AgentActorScope & {
-    choiceId: string; optionId: string; expectedVersion: number; digest: string; idempotencyKey: string;
-  }): Promise<{ run: AgentRunRecord; replayed: boolean }> {
+  public async decideChoice(input: AgentActorScope & AgentChoiceDecisionInput): Promise<{ run: AgentRunRecord; replayed: boolean }> {
+    assertUuid(input.choiceId, 'Choice ID');
+    assertUuid(input.idempotencyKey, 'Choice idempotency key');
+    assertDigest(input.digest);
+    if (input.replyText !== undefined && (input.replyText.trim().length === 0 || input.replyText.length > 2000)) {
+      throw new ValidationError('相談への回答は1文字以上2000文字以内で入力してください');
+    }
     return this.database.transaction(async (client) => {
-      const located = await client.query<MessageRow>(`SELECT messages.* FROM agent_chat_messages messages
+      const located = await client.query<{ message_id: string; run_id: string; chat_id: string }>(`SELECT messages.id AS message_id,runs.id AS run_id,runs.chat_id
+        FROM agent_chat_messages messages
         INNER JOIN agent_runs runs ON runs.id=messages.run_id
+        INNER JOIN agent_chats chats ON chats.id=runs.chat_id
+        ${authorizedWorkJoins('chats')}
         WHERE messages.role='assistant' AND messages.context ? 'choice_card'
           AND ((messages.context->>'choice_card')::jsonb->>'id')=$1
-        FOR UPDATE OF messages`, [input.choiceId]);
-      const message = located.rows[0];
-      if (message === undefined || message.run_id === null) throw new NotFoundError('Agent choice not found');
-      const runResult = await client.query<RunRow>('SELECT * FROM agent_runs WHERE id=$1::uuid FOR UPDATE', [message.run_id]);
+          AND runs.actor_user_id=$2::uuid AND runs.organization_id IS NOT DISTINCT FROM $3::uuid
+          AND ${authorizedWorkPredicate(2, 3)}`, [input.choiceId, input.actorUserId, input.organizationId]);
+      const locator = located.rows[0];
+      if (locator === undefined
+        || await findAuthorizedChat(client, { ...input, chatId: locator.chat_id }, true) === null) throw new NotFoundError('Agent choice not found');
+      const runResult = await client.query<RunRow>(
+        'SELECT * FROM agent_runs WHERE id=$1::uuid AND chat_id=$2::uuid FOR UPDATE', [locator.run_id, locator.chat_id]);
       const runRow = runResult.rows[0];
       if (runRow === undefined) throw new NotFoundError('Agent choice not found');
-      const chat = await findAuthorizedChat(client, { ...input, chatId: runRow.chat_id }, true);
-      if (chat === null || runRow.actor_user_id !== input.actorUserId
+      if (runRow.actor_user_id !== input.actorUserId
         || (runRow.organization_id ?? null) !== input.organizationId) throw new NotFoundError('Agent choice not found');
+      const messageResult = await client.query<MessageRow>(`SELECT * FROM agent_chat_messages
+        WHERE id=$1::uuid AND run_id=$2::uuid AND role='assistant' AND context ? 'choice_card'
+          AND ((context->>'choice_card')::jsonb->>'id')=$3
+        FOR UPDATE`, [locator.message_id, runRow.id, input.choiceId]);
+      const message = messageResult.rows[0];
+      if (message === undefined) throw new NotFoundError('Agent choice not found');
       const messageContext = toRecord(message.context);
       const serialized = messageContext.choice_card;
       if (typeof serialized !== 'string') throw new ConflictError('Agent choice card is invalid');
@@ -365,7 +391,7 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
       const priorRaw = messageContext.choice_decision;
       if (typeof priorRaw === 'string') {
         const prior = parseChoiceDecision(priorRaw);
-        if (prior.idempotency_key !== input.idempotencyKey || prior.option_id !== input.optionId
+        if (prior.idempotency_key !== input.idempotencyKey || prior.option_id !== input.optionId || prior.reply_text !== input.replyText
           || prior.digest !== input.digest || prior.version !== input.expectedVersion) {
           throw new ConflictError('Agent choice idempotency key was reused');
         }
@@ -374,26 +400,30 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
       if (card.version !== input.expectedVersion || card.digest !== input.digest) throw new ConflictError('Agent choice is stale');
       if (new Date(card.expires_at).getTime() <= Date.now()) throw new ConflictError('Agent choice expired');
       const option = card.options.find((candidate) => candidate.id === input.optionId);
-      if (option === undefined) throw new ValidationError('Agent choice option is invalid');
+      if (input.replyText === undefined && option === undefined) throw new ValidationError('Agent choice option is invalid');
       if (runRow.status !== 'waiting_user' || runRow.wait_reason !== 'clarification'
         || runRow.cancel_requested_at !== null) throw new ConflictError('Agent choice is no longer available');
-      const decision = canonicalJson({ option_id: option.id, value: option.value, version: card.version,
+      const selection = input.replyText === undefined
+        ? { option_id: option!.id, value: option!.value }
+        : { reply_text: input.replyText, value: input.replyText };
+      const label = input.replyText ?? option!.label;
+      const decision = canonicalJson({ ...selection, version: card.version,
         digest: card.digest, idempotency_key: input.idempotencyKey });
       await client.query(`UPDATE agent_chat_messages SET context=context||jsonb_build_object('choice_decision',$2::text)
         WHERE id=$1::uuid`, [message.id, decision]);
       const sequence = await client.query<{ latest_sequence: number }>(
         'UPDATE agent_chats SET latest_sequence=latest_sequence+1,updated_at=NOW() WHERE id=$1::uuid RETURNING latest_sequence',
         [runRow.chat_id]);
-      const controlContext = { origin: 'orihime_choice', choice_id: card.id, option_id: option.id, value: option.value };
+      const controlContext = { origin: 'orihime_choice', choice_id: card.id, ...selection };
       await client.query(`INSERT INTO agent_chat_messages(chat_id,sequence,role,actor_user_id,run_id,text,attachment_ids,context,client_request_id,request_hash)
         VALUES($1::uuid,$2,'user',$3::uuid,$4::uuid,$5,'{}'::uuid[],$6::jsonb,$7::uuid,$8)`,
-      [runRow.chat_id, sequence.rows[0]!.latest_sequence, input.actorUserId, runRow.id, option.label,
+      [runRow.chat_id, sequence.rows[0]!.latest_sequence, input.actorUserId, runRow.id, label,
         canonicalJson(controlContext), input.idempotencyKey,
-        canonicalHash({ text: option.label, attachment_ids: [], context: controlContext })]);
+        canonicalHash({ text: label, attachment_ids: [], context: controlContext })]);
       const updated = await client.query<RunRow>(`UPDATE agent_runs SET status='queued',wait_reason=NULL,
         state_version=state_version+1,partial_info=jsonb_build_object('choice_decision',$2::jsonb),
         processing_token=NULL,lease_expires_at=NULL,worker_id=NULL,updated_at=NOW()
-        WHERE id=$1::uuid RETURNING *`, [runRow.id, canonicalJson({ choice_id: card.id, option_id: option.id, value: option.value })]);
+        WHERE id=$1::uuid RETURNING *`, [runRow.id, canonicalJson({ choice_id: card.id, ...selection })]);
       return { run: mapRun(updated.rows[0]!), replayed: false };
     });
   }
@@ -1485,16 +1515,17 @@ function mapRun(row: RunRow): AgentRunRecord {
 }
 
 function parseChoiceDecision(value: string): {
-  option_id: string; version: number; digest: string; idempotency_key: string;
+  option_id?: string; reply_text?: string; version: number; digest: string; idempotency_key: string;
 } {
   let parsed: unknown;
   try { parsed = JSON.parse(value); } catch { throw new ConflictError('Agent choice decision is invalid'); }
   const record = toRecord(parsed);
-  if (typeof record.option_id !== 'string' || !Number.isSafeInteger(record.version)
+  if ((typeof record.option_id !== 'string' && typeof record.reply_text !== 'string') || !Number.isSafeInteger(record.version)
     || typeof record.digest !== 'string' || typeof record.idempotency_key !== 'string') {
     throw new ConflictError('Agent choice decision is invalid');
   }
-  return { option_id: record.option_id, version: record.version as number,
+  return { ...(typeof record.option_id === 'string' ? { option_id: record.option_id } : {}),
+    ...(typeof record.reply_text === 'string' ? { reply_text: record.reply_text } : {}), version: record.version as number,
     digest: record.digest, idempotency_key: record.idempotency_key };
 }
 function mapProposal(row: ProposalRow): Omit<AgentProposalRecord, 'items'> {

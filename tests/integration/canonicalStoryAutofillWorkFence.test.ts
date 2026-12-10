@@ -30,7 +30,7 @@ describePostgres('canonical story autofill migration 050 work fence', () => {
       max: 8,
     });
     const applied = await withPostgresTestMigrationLock(admin, () => runPendingMigrations(testDatabase(pool)));
-    expect(applied.slice(-10)).toEqual(['054_add_episode_production_note_list.sql', '055_add_generation_batches.sql', '056_add_work_creation_metadata.sql', '057_add_work_bootstrap_request_ledger.sql', '058_preserve_work_bootstrap_request_scope.sql', '059_add_work_chat_agent.sql', '060_add_agent_image_artifacts.sql', '061_add_agent_worker_notifications.sql', '062_add_orihime_budget.sql', '063_add_stripe_credit_grant_evidence.sql']);
+    expect(applied.slice(-11)).toEqual(['054_add_episode_production_note_list.sql', '055_add_generation_batches.sql', '056_add_work_creation_metadata.sql', '057_add_work_bootstrap_request_ledger.sql', '058_preserve_work_bootstrap_request_scope.sql', '059_add_work_chat_agent.sql', '060_add_agent_image_artifacts.sql', '061_add_agent_worker_notifications.sql', '062_add_orihime_budget.sql', '063_add_stripe_credit_grant_evidence.sql', '064_expand_orihime_budget_policy.sql']);
   }, 120_000);
 
   afterAll(async () => {

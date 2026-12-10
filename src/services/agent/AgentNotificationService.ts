@@ -40,9 +40,9 @@ export class AgentNotificationService {
   }
 }
 function notificationContent(delivery:AgentNotificationDelivery):{title:string;body:string}{const en=delivery.locale==='en';
-  if(delivery.event==='action_required')return en?{title:'Lyra needs your confirmation',body:'Open the work chat to review the next action.'}:
-    {title:'Lyraから確認があります',body:'作品チャットを開いて次の操作を確認してください。'};
-  if(delivery.runStatus==='failed')return en?{title:'Lyra could not finish the request',body:'Open the work chat to review the status.'}:
-    {title:'Lyraが依頼を完了できませんでした',body:'作品チャットで状況を確認してください。'};
-  return en?{title:'Lyra finished the request',body:'Open the work chat to review the result.'}:
-    {title:'Lyraが依頼を完了しました',body:'作品チャットで結果を確認できます。'};}
+  if(delivery.event==='action_required')return en?{title:'OrihimeAI needs your confirmation',body:'Open OrihimeAI to review the next action.'}:
+    {title:'OrihimeAIから確認があります',body:'OrihimeAIを開いて次の操作を確認してください。'};
+  if(delivery.runStatus==='failed')return en?{title:'OrihimeAI could not finish the request',body:'Open OrihimeAI to review the status.'}:
+    {title:'OrihimeAIが依頼を完了できませんでした',body:'OrihimeAIで状況を確認してください。'};
+  return en?{title:'OrihimeAI finished the request',body:'Open OrihimeAI to review the result.'}:
+    {title:'OrihimeAIが依頼を完了しました',body:'OrihimeAIで結果を確認できます。'};}

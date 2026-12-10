@@ -6,6 +6,7 @@ import type {
   AgentWaitReason,
 } from '../../../packages/api-contract/src/workAgent.js';
 import type { DatabaseClient } from '../../lib/db.js';
+import type { AgentChoiceDecisionInput } from './AgentChoiceService.js';
 
 export type AgentOperation = AgentProposalChange['operation'];
 
@@ -321,6 +322,7 @@ export interface AgentRepositoryPort {
     chat: AgentChatRecord;
     run: AgentRunRecord;
     request: AgentMessageRecord;
+    choiceFollowUps?: AgentMessageRecord[];
   } | null>;
   listMessages(input: AgentActorScope & {
     chatId: string;
@@ -344,6 +346,7 @@ export interface AgentRepositoryPort {
       attachmentIds: string[];
       context?: Record<string, string>;
       rejectWhileBusy?: boolean;
+      budgetPolicyVersion?: 1 | 2;
     },
     authorizeAttachments?: (client: DatabaseClient, attachmentIds: readonly string[]) => Promise<void>,
   ): Promise<AgentMessageReceipt>;
@@ -406,13 +409,7 @@ export interface AgentRepositoryPort {
     prompt: string;
     serializedCard: string;
   }): Promise<AgentMessageRecord>;
-  decideChoice(input: AgentActorScope & {
-    choiceId: string;
-    optionId: string;
-    expectedVersion: number;
-    digest: string;
-    idempotencyKey: string;
-  }): Promise<{ run: AgentRunRecord; replayed: boolean }>;
+  decideChoice(input: AgentActorScope & AgentChoiceDecisionInput): Promise<{ run: AgentRunRecord; replayed: boolean }>;
   createUndoPreviewMetadata(input: AgentActorScope & {
     id: string;
     runId: string;

@@ -19,7 +19,7 @@ function isSyntheticTarget(): boolean {
   return ['postgres:', 'postgresql:'].includes(address.protocol)
     && ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(address.hostname)
     && address.pathname === '/lyra_test' && address.search === '' && address.hash === ''
-    && (['15432', '15433', '15435', '15436'].includes(address.port)
+    && (['15432', '15433', '15435', '15436', '55468'].includes(address.port)
       || (process.env.CI === 'true' && process.env.GITHUB_ACTIONS === 'true' && ['5432', '5433'].includes(address.port)));
 }
 

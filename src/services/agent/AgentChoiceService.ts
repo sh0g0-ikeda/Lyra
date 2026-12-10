@@ -34,13 +34,12 @@ export const agentChoiceCardSchema = storedChoiceCardSchema.transform((card) => 
 }));
 export type AgentChoiceCard = z.output<typeof agentChoiceCardSchema>;
 
-export interface AgentChoiceDecisionInput {
+export type AgentChoiceDecisionInput = {
   choiceId: string;
-  optionId: string;
   expectedVersion: number;
   digest: string;
   idempotencyKey: string;
-}
+} & ({ optionId: string; replyText?: never } | { replyText: string; optionId?: never });
 
 export interface AgentChoiceControlPort {
   decide(scope: AgentActorScope, input: AgentChoiceDecisionInput): Promise<{ run: AgentRunRecord; replayed: boolean }>;

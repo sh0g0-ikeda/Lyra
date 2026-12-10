@@ -33,6 +33,8 @@ interface ScreenProps extends PropsWithChildren {
   footer?: ReactNode;
   /** Conversation lists own their scrolling; keep their composer outside it. */
   scroll?: boolean;
+  /** A bottom tab bar already owns the device's bottom safe-area inset. */
+  bottomSafeArea?: boolean;
 }
 
 export function Screen({
@@ -47,6 +49,7 @@ export function Screen({
   testID,
   footer,
   scroll = true,
+  bottomSafeArea = true,
   children
 }: ScreenProps): React.JSX.Element {
   const { language, online, setLanguage } = useNetworkStatus();
@@ -66,7 +69,7 @@ export function Screen({
     {children}
   </>;
   return (
-    <SafeAreaView edges={embedded ? [] : ['top', 'bottom', 'left', 'right']} style={[styles.safeArea, embedded ? styles.embeddedSafeArea : null]} testID={testID}>
+    <SafeAreaView edges={embedded ? [] : bottomSafeArea ? ['top', 'bottom', 'left', 'right'] : ['top', 'left', 'right']} style={[styles.safeArea, embedded ? styles.embeddedSafeArea : null]} testID={testID}>
       {embedded ? null : <SpaceBackground />}
       <StatusBar backgroundColor={colors.canvas} barStyle="light-content" />
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.keyboardAvoider}>

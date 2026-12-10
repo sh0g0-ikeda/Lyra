@@ -80,7 +80,7 @@ export interface WorkChatAgentRuntime {
  * exits before DB access or provider/client setup and supports the old schema. */
 export function createWorkChatAgentRuntime(
   environment: Env, database: DatabaseClient & TransactionRunner, profile: RepositorySchemaProfile,
-  overrides: {planner?:AgentPlannerPort;images?:AgentImageStoragePort;queue?:QuotedJobQueuePort} = {},
+  overrides: {planner?:AgentPlannerPort;images?:AgentImageStoragePort;queue?:QuotedJobQueuePort;budgetPolicyV2Available?:boolean} = {},
 ): WorkChatAgentRuntime | undefined {
   const orihimeConfig = createOrihimeRuntimeConfig(environment);
   if (!environment.WORK_CHAT_AGENT_ENABLED && !environment.WORK_CHAT_AGENT_DRAIN_ENABLED) return undefined;
@@ -184,6 +184,7 @@ export function createWorkChatAgentRuntime(
       if (runIds.length > 0) await repository.resumeOrihimeBudgetWaits({ ...scope, runIds, includeBudgetLimit });
     },
   }, { enabled: environment.ORIHIME_ENABLED, drainEnabled: environment.ORIHIME_DRAIN_ENABLED,
+    budgetPolicyV2Available: overrides.budgetPolicyV2Available === true,
     costCapPerCreditMicroJpy: mintPaidCostCapMicroJpy(orihimeConfig.budget.verifiedRevenueFloorMicroJpyPerCredit, orihimeConfig.budget.marginBasisPoints) });
   return {application,orihime,processor,repository,dispatcher,images,imageLoader,
     creativeDispatcher: creative?.creativeDispatcher,

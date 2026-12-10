@@ -152,6 +152,34 @@ describe('PostgresEntityRepository', () => {
     expect(client.queries[2]).toContain('organization_id IS NULL');
     expect(client.valuesList[1]?.[3]).toBe('ref-2');
     expect(client.valuesList[2]?.[3]).toBe('anime heroine');
+    expect(JSON.parse(String(client.valuesList[1]?.[2])).map((image: { ref_id: string }) => image.ref_id))
+      .toEqual(['ref-1', 'ref-2']);
+  });
+
+  it('内部replace指定では既存referenceを履歴集合へ残さず入力画像だけをactive setにする', async () => {
+    const client = new QueryCapturingClient();
+    const repository = new PostgresEntityRepository(client);
+    const input = {
+      entityId: 'entity-1',
+      userId: 'user-1',
+      primaryRefId: 'ref-2',
+      persistenceMode: 'replace' as const,
+      images: [{
+        refId: 'ref-2',
+        s3Key: 'saved/user-1/entities/entity-1/ref-2.png',
+        cdnUrl: 'https://cdn.lyra.test/saved/user-1/entities/entity-1/ref-2.png',
+        source: 'generated' as const,
+        createdAt: '2026-12-10T00:00:00.000Z',
+      }],
+    };
+
+    await repository.saveConfirmedReferences(input as Parameters<typeof repository.saveConfirmedReferences>[0] & {
+      persistenceMode: 'replace';
+    });
+
+    expect(JSON.parse(String(client.valuesList[1]?.[2])).map((image: { ref_id: string }) => image.ref_id))
+      .toEqual(['ref-2']);
+    expect(client.valuesList[1]?.[3]).toBe('ref-2');
   });
 
   it('deleteReferenceImage は個人スコープで法人Workspace内キャラを更新しない', async () => {

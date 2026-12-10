@@ -16,7 +16,7 @@ describe('OrihimeApi', () => {
     const api = new OrihimeApi(request, 'org id');
     await api.updateSettings({ auto_charge_enabled: false, idempotency_key: id });
     await api.charge({ credits: 1, idempotency_key: id });
-    expect(request.mock.calls[0]).toMatchObject({ 0: '/api/agent/orihime/settings?organization_id=org%20id', 2: { method: 'PUT', body: { auto_charge_enabled: false, idempotency_key: id } } });
-    expect(request.mock.calls[1]).toMatchObject({ 0: '/api/agent/orihime/charge?organization_id=org%20id', 2: { method: 'POST', body: { credits: 1, idempotency_key: id } } });
+    expect(request.mock.calls[0]).toMatchObject({ 0: '/api/agent/orihime/settings?budget_policy=2&organization_id=org+id', 2: { method: 'PUT', body: { auto_charge_enabled: false, idempotency_key: id } } });
+    expect(request.mock.calls[1]).toMatchObject({ 0: '/api/agent/orihime/charge?budget_policy=2&organization_id=org+id', 2: { method: 'POST', body: { credits: 1, idempotency_key: id } } });
   });
 });

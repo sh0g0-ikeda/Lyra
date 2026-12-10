@@ -17,7 +17,8 @@ async function main(): Promise<void> {
   if (!env.WORK_CHAT_AGENT_ENABLED && !env.WORK_CHAT_AGENT_DRAIN_ENABLED) throw new ConfigurationError('Work chat agent is disabled');
   await startAttestedRuntime({ attest: () => attestRuntimeSchema(db), start: async (attested) => {
     assertAttestedRuntimeCapabilities(attested, env);
-    const runtime = createWorkChatAgentRuntime(env, db, attested.repositoryProfile);
+    const runtime = createWorkChatAgentRuntime(env, db, attested.repositoryProfile,
+      { budgetPolicyV2Available: attested.capabilities.orihimeBudgetPolicyV2 === true });
     if (runtime === undefined) throw new ConfigurationError('Work chat agent is disabled');
     const notifications = createAgentNotificationRuntime(env, db);
     const workerId = randomUUID();

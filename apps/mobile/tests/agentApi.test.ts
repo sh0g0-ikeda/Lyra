@@ -49,6 +49,13 @@ describe('AgentApi', () => {
     expect(request).toHaveBeenCalledWith(`/api/agent/v2/choices/${cardId}/decision?organization_id=org`, expect.anything(), { method: 'POST', body: { option_id: optionId, expected_version: 3, choice_digest: 'b'.repeat(64), idempotency_key: id } });
   });
 
+  it('選択肢への自由文返信は同じrunを再開するv2 endpointへ送る', async () => {
+    const cardId = '22222222-2222-4222-8222-222222222222';
+    const request = vi.fn().mockResolvedValue({ run: {} });
+    await new AgentApi(request, null).replyToChoice(cardId, { text: '月明かりの雰囲気で', expected_version: 3, choice_digest: 'b'.repeat(64), idempotency_key: id });
+    expect(request).toHaveBeenCalledWith(`/api/agent/v2/choices/${cardId}/reply`, expect.anything(), { method: 'POST', body: { text: '月明かりの雰囲気で', expected_version: 3, choice_digest: 'b'.repeat(64), idempotency_key: id } });
+  });
+
   it('画像添付はdata URLと用途を検証して送る', async () => {
     const request = vi.fn().mockResolvedValue({ artifact: { id, chat_id: id, run_id: null, kind: 'reference', status: 'available', purpose: 'style', mime_type: 'image/png', size_bytes: 1, image_url: null, thumbnail_url: null, revision: 1, target_type: null, target_id: null, target_revision: null, source_artifact_ids: [], regeneration_count: 0, review: null, created_at: '2026-12-09T00:00:00.000Z', retained_until: null } });
     await new AgentApi(request, null).uploadImage(id, { client_request_id: id, data_url: 'data:image/png;base64,AA==', purpose: 'style' });

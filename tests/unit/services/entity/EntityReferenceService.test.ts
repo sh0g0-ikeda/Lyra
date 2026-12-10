@@ -41,6 +41,7 @@ class FakeEntityReferenceRepository implements EntityReferenceRepository {
     images: EntityReferenceImage[];
     primaryRefId: string;
     promptSupplement?: string | null;
+    persistenceMode?: 'merge' | 'replace';
   } | null = null;
   public deletedRefId: string | null = null;
   public deletedInput: { refId: string; latestConfirmedOnly?: boolean } | null = null;
@@ -50,12 +51,17 @@ class FakeEntityReferenceRepository implements EntityReferenceRepository {
     return this.context;
   }
 
+  public async findReferenceAdoptionContextByIdAndUserId() {
+    return this.context === null ? null : { ...this.context, entityUpdatedAt: now };
+  }
+
   public async saveConfirmedReferences(input: {
     entityId: string;
     userId: string;
     images: EntityReferenceImage[];
     primaryRefId: string;
     promptSupplement?: string | null;
+    persistenceMode?: 'merge' | 'replace';
   }): Promise<EntityReferenceSet | null> {
     this.savedInput = input;
 
@@ -619,7 +625,33 @@ describe('EntityReferenceService', () => {
     expect(storage.finalizedKeys).toEqual(['tmp/user-1/entities/imports/source.png']);
     expect(repository.savedInput?.primaryRefId).toBe(repository.savedInput?.images[0]?.refId);
     expect(repository.savedInput?.promptSupplement).toBe('anime heroine');
+    expect(repository.savedInput?.persistenceMode).toBeUndefined();
     expect(result.status).toBe('partial');
+  });
+
+  it('agent候補の明示採用だけは既存referenceを混ぜず単一画像で置換する', async () => {
+    const repository = new FakeEntityReferenceRepository();
+    const service = buildService({ repository });
+    const expectedTargetRevision = await service.readAdoptionTargetRevision('user-1', 'entity-1');
+    const artifactId = '00000000-0000-4000-8000-000000000099';
+    const sourceS3Key = `saved/user-1/agent/work-1/${artifactId}/reference.png`;
+
+    const prepared = await service.prepareAgentArtifactReferences('user-1', 'entity-1', {
+      selectedS3Keys: [sourceS3Key],
+      primaryS3Key: sourceS3Key,
+      referenceIdsByS3Key: { [sourceS3Key]: artifactId },
+      expectedTargetRevision,
+    }, {
+      artifactId,
+      workId: 'work-1',
+      s3Key: sourceS3Key,
+      provenance: {},
+      referenceSource: 'generated',
+    });
+    await service.commitPreparedReferences(prepared, expectedTargetRevision, {} as never);
+
+    expect(repository.savedInput?.persistenceMode).toBe('replace');
+    expect(repository.savedInput?.images.map((image) => image.refId)).toEqual([artifactId]);
   });
 
   it('Hy4 candidateのconfirmは認証済みWeb audienceだけ許可する', async () => {
