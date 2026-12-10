@@ -163,12 +163,27 @@ describePostgres('runtime schema attestation PostgreSQL boundary', () => {
       const after = await attestRuntimeSchema(database);
       expect(after.capabilities.orihimeBudget).toBe(true);
       expect(ORIHIME_BUDGET_RUNTIME_MIGRATIONS.at(-1)).toBe('062_add_orihime_budget.sql');
+      expect(() => assertAttestedRuntimeCapabilities(after, {})).not.toThrow();
+      expect(() => assertAttestedRuntimeCapabilities(after, { ORIHIME_ENABLED: true })).toThrow('063');
+      expect(() => assertAttestedRuntimeCapabilities(after, { ORIHIME_DRAIN_ENABLED: true })).toThrow('063');
 
       await pool.query('DROP INDEX orihime_budget_reservations_held');
       await expect(attestRuntimeSchema(database)).rejects.toThrow('SCHEMA_UNSUPPORTED');
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  }, 120_000);
+
+  it('063の決済証跡schemaが完全な場合のみOrihimeを起動しguard改変を拒否する', async () => {
+    const { database, pool } = await isolatedDatabase('stripe_grant_evidence');
+    await withPostgresTestMigrationLock(admin, () => runPendingMigrations(database));
+    const runtime = await attestRuntimeSchema(database);
+    expect(runtime.capabilities).toHaveProperty('stripeCreditGrantEvidence', true);
+    expect(() => assertAttestedRuntimeCapabilities(runtime, { ORIHIME_ENABLED: true })).not.toThrow();
+    expect(() => assertAttestedRuntimeCapabilities(runtime, { ORIHIME_DRAIN_ENABLED: true })).not.toThrow();
+    await pool.query(`CREATE OR REPLACE FUNCTION lyra_guard_stripe_credit_grant_evidence()
+      RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$`);
+    await expect(attestRuntimeSchema(database)).rejects.toThrow('SCHEMA_UNSUPPORTED');
   }, 120_000);
 
   it('fresh canonical schemaはactive jobが存在しても許可し物理story metadata列を要求しない', async () => {
@@ -282,6 +297,15 @@ describePostgres('runtime schema attestation PostgreSQL boundary', () => {
       const afterOrihimeBudget = await attestRuntimeSchema(database);
       expect(afterOrihimeBudget.repositoryProfile).toBe(before.repositoryProfile);
       expect(afterOrihimeBudget.capabilities.orihimeBudget).toBe(true);
+      await copyFile(
+        join(process.cwd(), 'migrations', '063_add_stripe_credit_grant_evidence.sql'),
+        join(directory, '063_add_stripe_credit_grant_evidence.sql'),
+      );
+      await withPostgresTestMigrationLock(admin, () => runPendingMigrations(database, { migrationsDir: directory }));
+      const afterStripeEvidence = await attestRuntimeSchema(database);
+      expect(afterStripeEvidence.repositoryProfile).toBe(before.repositoryProfile);
+      expect(afterStripeEvidence.capabilities).toHaveProperty('stripeCreditGrantEvidence', true);
+      expect(() => assertAttestedRuntimeCapabilities(afterStripeEvidence, { ORIHIME_ENABLED: true })).not.toThrow();
     } finally { await rm(directory, { recursive: true, force: true }); }
   }, 120_000);
 

@@ -138,6 +138,22 @@ class FakeDatabase implements DatabaseClient {
 }
 
 describe('checkDeploymentDataInvariants', () => {
+  it('063導入後に決済証跡と元の付与が不一致ならreleaseを拒否する', async () => {
+    const database: DatabaseClient = {
+      query: async <T extends QueryResultRow>(sql: string): Promise<QueryResult<T>> => {
+        const rows = sql.includes('to_regclass')
+          ? [{ id: sql.includes('stripe_credit_grant_evidence') ? 'stripe_credit_grant_evidence' : null }]
+          : sql.includes('FROM stripe_credit_grant_evidence') ? [{ id: 'mismatched-ledger' }] : [];
+        return { rows: rows as unknown as T[], rowCount: rows.length, command: 'SELECT', oid: 0, fields: [] };
+      },
+    };
+    const report = await checkDeploymentDataInvariants(database);
+    expect(report.ok).toBe(false);
+    expect(report.violations).toContainEqual({
+      name: 'stripe_credit_grant_evidence.verified_sources', sampleIds: ['mismatched-ledger'],
+    });
+  });
+
   it('062未導入schemaではOrihime budget検査を実行せず既存検査だけを返す', async () => {
     const queries: string[] = [];
     const database: DatabaseClient = {

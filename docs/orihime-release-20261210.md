@@ -11,10 +11,12 @@ blocked by the items below; do not describe the production release checker as gr
 
 ## Candidate identity
 
-- Server source digest: `47d84ed7263c498f203b1a9dcf48de5a3c451dce4b318bf374220bb1d2ca035b`
+- Server source digest: `46ac05fd5507b3425ac836b594562ba20df09000176083bb660dfadccf9832f6`
 - Mobile source digest: `728d1cba23369f5c5402049e229e3f9ad5f35f0bdfb04795f0f3d4edd90a7331`
 - Migration 062 SHA-256: `22a15dc7f9fec97a78cb62543d7c9db512bf94f1e0dd5d9a6b8afdd10f26f1f1`
 - Orihime schema fingerprint: `5d7aecdf4089efdfe25669ff07c8610f65bae0c8a489b16643ee29aaeb16feeb`
+- Migration 063 SHA-256: `b80016a9300a16050c2cf4e7da2df5eaa5ef1a5f55844b4f8446808a720ea883`
+- Stripe grant evidence fingerprint: `db21a77cd24cbc1345c0e209b6a9089a9ff7e8494b9c799ffd3713c4cbf36180`
 
 The digests hash sorted repository-relative paths and file contents. Server includes
 `src`, `worker`, `scripts`, `migrations`, `packages`, and backend package/compiler
@@ -48,11 +50,39 @@ transactions, cancellation and restart. The archived APK 119 fixture does not it
 exercise successful approve/reject/adopt/undo operations, and it cannot display new
 v2-only choice/charging controls.
 
-Local evidence: `.tmp/compatibility-audit-{1,2}/receipt.json`, original JSON test
-reports, request logs and before/after manifests. Round 1's receipt-assembly script
-initially failed on a PowerShell boolean literal after the tests completed; the
-receipt was reconstructed from the saved original successful reports and matching
-source manifests. No failing test was reclassified. Round 2 completed normally.
+Current evidence: `.tmp/compatibility-stripe-evidence-final-{1,2}/receipt.json`,
+original JSON reports, request logs and before/after manifests. Both rounds passed
+18/18 with zero skips, identical server/Mobile hashes, fresh synthetic PostgreSQL
+through 063 and a separate Web client allowlist. The APK 119's three archived source
+files also match their Git blobs. The older `.tmp/compatibility-audit-*` receipts
+are superseded. An intermediate round passed both ordinary clients but its APK
+harness hook failed after a missing test-only import; it is retained as failed and
+is not counted. Both final rounds ran afresh after that harness fix and the final
+organization-credit constraint change.
+
+## Exact Stripe funding follow-up
+
+The former same-credit-count fallback could select a different payment. Migration
+063 now binds a verified Stripe event, payment and ledger grant one-to-one, with an
+immutable price/credit snapshot. Verified checkout/invoice grants write evidence in
+their existing transaction. Missing evidence stays unknown-paid, never promotional.
+Existing ordinary billing continues before 063; Orihime admission/draining requires
+the exact 062+063 schema. Account anonymization retains financial records.
+
+Real PostgreSQL regression tests found two organization cases: actor-less grants
+need NULL-safe scope equality, and the existing `purchased_grant` writer was rejected
+by older type/sign constraints. Both are fixed without changing the API ledger kind.
+The expanded type is positive and organization-only. Old grant/consume/refund/reversal
+constraints remain enforced. Zero-price coupon evidence is retained for billing but
+cannot be treated as positive paid Orihime revenue.
+
+Targeted verification: 153 schema/guard/release/invariant checks, 59 billing/provenance
+unit tests, 9 real-PostgreSQL Stripe evidence cases, and 37 Orihime budget cases passed;
+backend build and diff checks passed. Direct DB tests cover immutable UPDATE/DELETE,
+event/scope/amount/bucket mismatches, transaction rollback, idempotency and pre-063
+billing. Independent review found no remaining blocker in this change. Full CI for
+the final commit must be confirmed in PR 285; the earlier green CI at `8431fe15`
+(run `48411712530`) is baseline evidence, not a substitute for the new commit's CI.
 
 ## Functional and engineering checks
 
@@ -109,16 +139,24 @@ Evidence is retained under `.tmp/orihime-live-smoke/` without credentials.
 
 ## Production release blockers and required sequence
 
-1. Production paid-credit price/provenance aggregates have not been read. Automatic
-   approval review rejected the proposed in-memory application-secret retrieval and
-   read-only production billing aggregation for lack of explicit authorization.
-   The user's permission request remains pending; do not bypass it through ECS or
-   another secret path. Existing unpriced store credits cannot fund paid Orihime
-   capacity until trustworthy price evidence is available.
+1. After explicit user permission, production price/provenance aggregates were read
+   in a dedicated read-only ECS task that exited successfully. No serving service or
+   database data changed; credentials stayed in memory. Historical Stripe records
+   lack grant metadata, and historical store events lack verified price evidence.
+   The user could not confirm manual grants as all free, so these remain unknown;
+   existing Lyra balances and ordinary spending remain unchanged. Automatic approval
+   review separately rejected reading configured prices through the Stripe API as
+   beyond the approved DB aggregation. That provider query was not executed and
+   needs explicit authorization; do not route around the rejection. Exact historical
+   reconciliation may never infer links from price, count or timestamp proximity.
 2. Current production Web image-client configuration shares a Cognito client with
    Mobile (`WEB_IMAGE_CLIENT_SHARED_WITH_MOBILE`). The earlier release-specific
    exception is not reused. A dedicated Web client/session transition and renewed
    release checks are required; keep installed Mobile clients accepted.
+   Both the main Web and separate Orihime Web use the shared client and must move
+   together. Preserve the Mobile client/callbacks. Web sessions require a new login;
+   old cached Web tabs may need reloading. Do not reuse the secret-enabled Web client
+   for browser code.
 3. Production needs verified pricing/FX/revenue evidence, an immutable pricing
    manifest and an operated expiry/update procedure. An env version string alone
    does not verify a rate. Update API/generation workers and retire old tasks first,
@@ -126,9 +164,11 @@ Evidence is retained under `.tmp/orihime-live-smoke/` without credentials.
    admission. Expired prices block new calls but retain incurred-cost settlement.
 
 Only after these gates and final CI are clear may deployment proceed: deploy the
-dual-061/062 binary with Orihime admission/drain OFF to every attester, retire older
-tasks, apply only additive 062, verify exact schema/history/invariants, restart and
+dual-061/062/063 binary with Orihime admission/drain OFF to every attester, retire older
+tasks, apply forward migrations 062 and 063, verify exact schema/history/invariants, restart and
 re-attest all roles, then enable with a valid pricing manifest. Preserve rollback to
-the dual-schema binary/admission OFF. Never drop the schema or revert to a 061-only
-binary after applying 062. After successful production verification, build a signed
+the dual-schema binary/admission OFF. Migration 063 validates the two extended ledger
+constraints with a five-second lock timeout; lock contention rolls back the migration
+and requires a controlled retry. Never drop the schema or revert to a 061-only
+binary after applying 062/063. After successful production verification, build a signed
 production-connected APK on an isolated channel. Store/OTA publication is excluded.

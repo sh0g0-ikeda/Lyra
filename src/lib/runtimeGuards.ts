@@ -14,6 +14,9 @@ export function assertAttestedRuntimeCapabilities(runtime: AttestedRuntime, conf
   if ((config.ORIHIME_ENABLED === true || config.ORIHIME_DRAIN_ENABLED === true) && runtime.capabilities.orihimeBudget !== true) {
     throw new ConfigurationError('Orihime requires its attested budget schema (062)');
   }
+  if ((config.ORIHIME_ENABLED === true || config.ORIHIME_DRAIN_ENABLED === true) && runtime.capabilities.stripeCreditGrantEvidence !== true) {
+    throw new ConfigurationError('Orihime requires its attested Stripe credit grant evidence schema (063)');
+  }
   if ((config.WORK_CHAT_AGENT_ENABLED === true || config.WORK_CHAT_AGENT_DRAIN_ENABLED === true) && runtime.capabilities.workChatAgent !== true) {
     throw new ConfigurationError('Work chat agent requires its attested schema');
   }

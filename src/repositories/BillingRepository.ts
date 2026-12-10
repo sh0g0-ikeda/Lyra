@@ -11,6 +11,7 @@ import type {
   SubscriptionRecord,
 } from '../domain/types/billing.js';
 import type { DatabaseClient, TransactionRunner } from '../lib/db.js';
+import { ConflictError } from '../domain/errors/index.js';
 import {
   CANONICAL_REPOSITORY_SCHEMA_PROFILE,
   type RepositorySchemaProfile,
@@ -77,6 +78,28 @@ interface StripePaymentRecoveryRow extends QueryResultRow {
   unrecovered_credits: number;
   has_pending_refund: boolean;
   has_open_dispute: boolean;
+}
+
+interface StripeCreditGrantEvidenceCandidateRow extends QueryResultRow {
+  credit_ledger_id: string;
+  payment_record_id: string;
+  amount_jpy: number;
+  granted_credits: number;
+  credit_bucket: CreditGrantBucket;
+  payment_kind: PaymentRecord['kind'];
+}
+
+interface StripeCreditGrantEvidenceRow extends StripeCreditGrantEvidenceCandidateRow {
+  stripe_event_id: string;
+  external_type: 'checkout' | 'invoice';
+  external_id: string;
+}
+
+export interface StripeCreditGrantEvidenceInput {
+  stripeEventId: string;
+  externalId: { type: 'checkout' | 'invoice'; id: string };
+  userId: string | null;
+  organizationId: string | null;
 }
 
 export interface StripePaymentRecoverySource {
@@ -188,6 +211,10 @@ export interface BillingRepository {
   upsertSubscription(record: SubscriptionRecord, client: DatabaseClient): Promise<void>;
   markSubscriptionDeleted(stripeSubscriptionId: string, client: DatabaseClient): Promise<void>;
   insertPaymentRecord(record: PaymentRecordInput, client: DatabaseClient): Promise<boolean>;
+  recordStripeCreditGrantEvidence?(
+    input: StripeCreditGrantEvidenceInput,
+    client: DatabaseClient,
+  ): Promise<void>;
   listPaymentRecordsByOrganizationId(
     organizationId: string,
     limit: number,
@@ -523,6 +550,68 @@ export class PostgresBillingRepository implements BillingRepository {
     );
 
     return result.rowCount === 1;
+  }
+
+  public async recordStripeCreditGrantEvidence(
+    input: StripeCreditGrantEvidenceInput,
+    client: DatabaseClient,
+  ): Promise<void> {
+    const relation = await client.query<{ relation: string | null }>(
+      "SELECT to_regclass(quote_ident(current_schema()) || '.stripe_credit_grant_evidence')::text AS relation",
+    );
+    if (relation.rows[0]?.relation === null || relation.rows[0] === undefined) return;
+
+    const externalColumn = input.externalId.type === 'checkout'
+      ? 'stripe_checkout_session_id' : 'stripe_invoice_id';
+    const candidates = await client.query<StripeCreditGrantEvidenceCandidateRow>(`
+      SELECT ledger.id AS credit_ledger_id,payment.id AS payment_record_id,
+        payment.amount_jpy,payment.granted_credits,payment.credit_bucket,payment.kind AS payment_kind
+      FROM payment_records payment
+      INNER JOIN credit_ledger ledger ON ledger.stripe_event_id=$1
+        AND ledger.user_id IS NOT DISTINCT FROM $2::uuid
+        AND ledger.organization_id IS NOT DISTINCT FROM $3::uuid
+        AND ledger.amount=payment.granted_credits
+        AND ((payment.credit_bucket='monthly' AND ledger.type='monthly_grant')
+          OR (payment.credit_bucket='purchased' AND ledger.type=CASE
+            WHEN $3::uuid IS NULL THEN 'purchase' ELSE 'purchased_grant' END))
+      WHERE payment.${externalColumn}=$4
+        AND payment.user_id IS NOT DISTINCT FROM $2::uuid
+        AND payment.organization_id IS NOT DISTINCT FROM $3::uuid
+        AND payment.status='paid' AND payment.granted_credits>0
+        AND payment.credit_bucket IN ('monthly','purchased')
+      FOR UPDATE OF payment,ledger`,
+    [input.stripeEventId, input.userId, input.organizationId, input.externalId.id]);
+    if (candidates.rows.length !== 1) {
+      throw new ConflictError('Stripe credit grant evidence is ambiguous or incomplete');
+    }
+    const candidate = candidates.rows[0]!;
+    const inserted = await client.query<StripeCreditGrantEvidenceRow>(`
+      INSERT INTO stripe_credit_grant_evidence (
+        credit_ledger_id,payment_record_id,stripe_event_id,amount_jpy,granted_credits,
+        credit_bucket,payment_kind,external_type,external_id
+      ) VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8,$9)
+      ON CONFLICT DO NOTHING
+      RETURNING credit_ledger_id,payment_record_id,stripe_event_id,amount_jpy,granted_credits,
+        credit_bucket,payment_kind,external_type,external_id`,
+    [candidate.credit_ledger_id, candidate.payment_record_id, input.stripeEventId,
+      Number(candidate.amount_jpy), Number(candidate.granted_credits), candidate.credit_bucket,
+      candidate.payment_kind, input.externalId.type, input.externalId.id]);
+    if (inserted.rowCount === 1) return;
+
+    const existing = await client.query<StripeCreditGrantEvidenceRow>(`
+      SELECT credit_ledger_id,payment_record_id,stripe_event_id,amount_jpy,granted_credits,
+        credit_bucket,payment_kind,external_type,external_id
+      FROM stripe_credit_grant_evidence
+      WHERE credit_ledger_id=$1::uuid OR payment_record_id=$2::uuid OR stripe_event_id=$3
+      FOR UPDATE`, [candidate.credit_ledger_id, candidate.payment_record_id, input.stripeEventId]);
+    if (existing.rows.length !== 1 || !sameStripeCreditGrantEvidence(existing.rows[0]!, {
+      ...candidate,
+      stripe_event_id: input.stripeEventId,
+      external_type: input.externalId.type,
+      external_id: input.externalId.id,
+    })) {
+      throw new ConflictError('Stripe credit grant evidence conflicts with an existing binding');
+    }
   }
 
   public async createStripePaymentRecoveryForCheckout(
@@ -911,6 +1000,21 @@ function billingDeletionProjectionSql(profile: RepositorySchemaProfile): string 
             AND deletion_request.status IN ('processing', 'pending_external_action', 'completed')
         ) AS legacy_account_deleted`
     : 'account_deletion_started_at,\n        account_deleted_at';
+}
+
+function sameStripeCreditGrantEvidence(
+  left: StripeCreditGrantEvidenceRow,
+  right: StripeCreditGrantEvidenceRow,
+): boolean {
+  return left.credit_ledger_id === right.credit_ledger_id
+    && left.payment_record_id === right.payment_record_id
+    && left.stripe_event_id === right.stripe_event_id
+    && Number(left.amount_jpy) === Number(right.amount_jpy)
+    && Number(left.granted_credits) === Number(right.granted_credits)
+    && left.credit_bucket === right.credit_bucket
+    && left.payment_kind === right.payment_kind
+    && left.external_type === right.external_type
+    && left.external_id === right.external_id;
 }
 
 function activeBillingAccountSql(profile: RepositorySchemaProfile): string {

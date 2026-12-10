@@ -444,6 +444,57 @@ export const ORIHIME_BUDGET_DEPLOYMENT_DATA_INVARIANT_QUERIES: readonly Deployme
   },
 ];
 
+export const STRIPE_CREDIT_GRANT_EVIDENCE_DATA_INVARIANT_QUERIES: readonly DeploymentDataInvariantQuery[] = [
+  {
+    name: 'credit_ledger.type',
+    sql: `SELECT id::text AS id FROM credit_ledger WHERE
+      type NOT IN ('signup_bonus','monthly_grant','purchase','purchased_grant','purchase_reversal','consume','refund')
+      OR (type='purchased_grant' AND organization_id IS NULL) ORDER BY id LIMIT $1`,
+  },
+  {
+    name: 'credit_ledger.amount_sign',
+    sql: `SELECT id::text AS id FROM credit_ledger WHERE NOT (
+      (type IN ('consume','purchase_reversal') AND amount < 0)
+      OR (type IN ('signup_bonus','monthly_grant','purchase','purchased_grant','refund') AND amount > 0)
+    ) ORDER BY id LIMIT $1`,
+  },
+  {
+    name: 'stripe_credit_grant_evidence.verified_sources',
+    sql: `SELECT evidence.credit_ledger_id::text AS id FROM stripe_credit_grant_evidence evidence
+      LEFT JOIN credit_ledger ledger ON ledger.id=evidence.credit_ledger_id
+      LEFT JOIN payment_records payment ON payment.id=evidence.payment_record_id
+      LEFT JOIN processed_stripe_events event ON event.stripe_event_id=evidence.stripe_event_id
+      WHERE ledger.id IS NULL OR payment.id IS NULL OR event.stripe_event_id IS NULL
+        OR ledger.stripe_event_id IS DISTINCT FROM evidence.stripe_event_id
+        OR ledger.mobile_store_event_key IS NOT NULL
+        OR ledger.user_id IS DISTINCT FROM payment.user_id
+        OR ledger.organization_id IS DISTINCT FROM payment.organization_id
+        OR ledger.amount IS DISTINCT FROM evidence.granted_credits
+        OR payment.granted_credits IS DISTINCT FROM evidence.granted_credits
+        OR payment.amount_jpy IS DISTINCT FROM evidence.amount_jpy
+        OR payment.credit_bucket IS DISTINCT FROM evidence.credit_bucket
+        OR payment.kind IS DISTINCT FROM evidence.payment_kind
+        OR payment.status IS DISTINCT FROM 'paid'
+        OR NOT (
+          (evidence.credit_bucket='monthly' AND ledger.type='monthly_grant')
+          OR (evidence.credit_bucket='purchased' AND (
+            (ledger.organization_id IS NULL AND ledger.type='purchase')
+            OR (ledger.organization_id IS NOT NULL AND ledger.type='purchased_grant')
+          ))
+        )
+        OR NOT (
+          (evidence.external_type='checkout'
+            AND payment.stripe_checkout_session_id IS NOT DISTINCT FROM evidence.external_id
+            AND payment.stripe_invoice_id IS NULL
+            AND event.event_type IN ('checkout.session.completed','checkout.session.async_payment_succeeded'))
+          OR (evidence.external_type='invoice'
+            AND payment.stripe_invoice_id IS NOT DISTINCT FROM evidence.external_id
+            AND payment.stripe_checkout_session_id IS NULL AND event.event_type='invoice.paid')
+        )
+      ORDER BY evidence.credit_ledger_id LIMIT $1`,
+  },
+];
+
 export async function checkDeploymentDataInvariants(
   database: DatabaseClient,
 ): Promise<DeploymentDataInvariantReport> {
@@ -451,9 +502,16 @@ export async function checkDeploymentDataInvariants(
   const budgetTable = await database.query<InvariantRow>(
     "SELECT to_regclass(quote_ident(current_schema()) || '.orihime_budget_accounts')::text AS id",
   );
-  const queries = budgetTable.rows[0]?.id === null || budgetTable.rows[0]?.id === undefined
-    ? DEPLOYMENT_DATA_INVARIANT_QUERIES
+  let queries = budgetTable.rows[0]?.id === null || budgetTable.rows[0]?.id === undefined
+    ? [...DEPLOYMENT_DATA_INVARIANT_QUERIES]
     : [...DEPLOYMENT_DATA_INVARIANT_QUERIES, ...ORIHIME_BUDGET_DEPLOYMENT_DATA_INVARIANT_QUERIES];
+  const stripeEvidenceTable = await database.query<InvariantRow>(
+    "SELECT to_regclass(quote_ident(current_schema()) || '.stripe_credit_grant_evidence')::text AS id",
+  );
+  if (stripeEvidenceTable.rows[0]?.id !== null && stripeEvidenceTable.rows[0]?.id !== undefined) {
+    const replaced = new Set(STRIPE_CREDIT_GRANT_EVIDENCE_DATA_INVARIANT_QUERIES.map((query) => query.name));
+    queries = [...queries.filter((query) => !replaced.has(query.name)), ...STRIPE_CREDIT_GRANT_EVIDENCE_DATA_INVARIANT_QUERIES];
+  }
 
   for (const query of queries) {
     const result = await database.query<InvariantRow>(query.sql, [SAMPLE_LIMIT]);

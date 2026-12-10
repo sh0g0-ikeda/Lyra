@@ -149,7 +149,7 @@ interface CreditLedgerEvidenceRow extends QueryResultRow {
 
 interface CreditPaymentEvidenceRow extends QueryResultRow {
   id: string; amount_jpy: number; granted_credits: number;
-  credit_bucket: 'monthly' | 'purchased'; created_at: Date;
+  credit_bucket: 'monthly' | 'purchased'; source_ledger_id: string; created_at: Date;
 }
 
 interface StorePaymentEvidenceRow extends QueryResultRow {
@@ -704,18 +704,25 @@ export class PostgresOrihimeBudgetRepository implements OrihimeBudgetRepositoryP
     const ledger = await client.query<CreditLedgerEvidenceRow>(`
       SELECT ledger.id,ledger.type,ledger.amount,ledger.monthly_delta,ledger.purchased_delta,
         ledger.monthly_after,ledger.purchased_after,ledger.stripe_event_id,ledger.mobile_store_event_key,
-        recovery.payment_record_id,ledger.job_id,ledger.created_at
+        evidence.payment_record_id,ledger.job_id,ledger.created_at
       FROM credit_ledger ledger
-      LEFT JOIN stripe_payment_recoveries recovery ON recovery.id=ledger.stripe_payment_recovery_id
+      LEFT JOIN stripe_credit_grant_evidence evidence ON evidence.credit_ledger_id=ledger.id
       WHERE (($1::uuid IS NULL AND ledger.user_id=$2::uuid AND ledger.organization_id IS NULL)
         OR ($1::uuid IS NOT NULL AND ledger.organization_id=$1::uuid))
       ORDER BY ledger.created_at,ledger.id`, [scope.organizationId, scope.actorUserId]);
     const payments = await client.query<CreditPaymentEvidenceRow>(`
-      SELECT id,amount_jpy,granted_credits,credit_bucket,created_at FROM payment_records
-      WHERE (($1::uuid IS NULL AND user_id=$2::uuid AND organization_id IS NULL)
-        OR ($1::uuid IS NOT NULL AND organization_id=$1::uuid))
-        AND status='paid' AND granted_credits > 0 AND credit_bucket IN ('monthly','purchased')
-      ORDER BY created_at,id`, [scope.organizationId, scope.actorUserId]);
+      SELECT payment.id,evidence.amount_jpy,evidence.granted_credits,evidence.credit_bucket,
+        evidence.credit_ledger_id AS source_ledger_id,evidence.created_at
+      FROM stripe_credit_grant_evidence evidence
+      INNER JOIN payment_records payment ON payment.id=evidence.payment_record_id
+      INNER JOIN credit_ledger ledger ON ledger.id=evidence.credit_ledger_id
+      WHERE (($1::uuid IS NULL AND ledger.user_id=$2::uuid AND ledger.organization_id IS NULL
+          AND payment.user_id=$2::uuid AND payment.organization_id IS NULL)
+        OR ($1::uuid IS NOT NULL AND ledger.organization_id=$1::uuid
+          AND payment.organization_id=$1::uuid))
+        AND payment.status='paid' AND evidence.amount_jpy>0
+        AND evidence.granted_credits > 0 AND evidence.credit_bucket IN ('monthly','purchased')
+      ORDER BY evidence.created_at,payment.id`, [scope.organizationId, scope.actorUserId]);
     const storePayments = scope.organizationId === null
       ? await client.query<StorePaymentEvidenceRow>(`
         SELECT ledger.mobile_store_event_key AS ledger_event_key,ledger.amount AS granted_credits,
@@ -783,7 +790,7 @@ export class PostgresOrihimeBudgetRepository implements OrihimeBudgetRepositoryP
         await client.query(`SELECT id FROM stripe_payment_recoveries
           WHERE payment_record_id=ANY($1::uuid[]) FOR UPDATE`, [evidenceIds]);
         return client.query<PaidReceiptStateRow>(`
-      SELECT payment.id,payment.amount_jpy,payment.status,
+      SELECT payment.id,evidence.amount_jpy,payment.status,
         COALESCE(recovery.observed_refunded_amount_jpy,0) AS observed_refunded_amount_jpy,
         COALESCE((SELECT SUM(adjustment.amount_jpy)
           FROM stripe_payment_adjustment_objects adjustment
@@ -795,6 +802,7 @@ export class PostgresOrihimeBudgetRepository implements OrihimeBudgetRepositoryP
           WHERE unresolved.payment_record_id=payment.id AND unresolved.resolved_at IS NULL
             AND unresolved.status NOT IN ('failed','won'))) AS pending_adjustment
       FROM payment_records payment
+      INNER JOIN stripe_credit_grant_evidence evidence ON evidence.payment_record_id=payment.id
       LEFT JOIN stripe_payment_recoveries recovery ON recovery.payment_record_id=payment.id
       WHERE payment.id=ANY($1::uuid[])`, [evidenceIds]);
       })();
@@ -1039,6 +1047,7 @@ function mapCreditPaymentEvidence(row: CreditPaymentEvidenceRow): OrihimeCreditP
     amountMicroJpy: BigInt(row.amount_jpy) * 1_000_000n,
     grantedCredits: Number(row.granted_credits),
     bucket: row.credit_bucket,
+    sourceLedgerId: row.source_ledger_id,
     ledgerEventKey: null,
     createdAt: row.created_at,
   };
@@ -1057,6 +1066,7 @@ function mapStorePaymentEvidence(row: StorePaymentEvidenceRow): OrihimeCreditPay
     amountMicroJpy: grossMicroJpy,
     grantedCredits: Number(row.granted_credits),
     bucket: row.credit_bucket,
+    sourceLedgerId: null,
     ledgerEventKey: row.ledger_event_key,
     createdAt: row.created_at,
   }];

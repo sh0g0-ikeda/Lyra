@@ -122,6 +122,24 @@ implementation uses the failing-test, integration and release gates above.
 
 ### Orihime balance and AI cost contract (2026-12-10 target)
 
+- Stripe funding must have an immutable one-to-one association between its verified
+  webhook event, payment record and credit grant. Additive migration 063 validates
+  the original scope, external payment ID, credit count, bucket and price snapshot.
+  Never match payments by amount, credit count, time proximity or recovery records.
+  Record evidence in the same transaction as a newly applied grant. On pre-063
+  schemas, ordinary billing remains available without recording this optional
+  evidence; Orihime admission/draining requires an exactly attested 062+063 schema.
+  Existing balances and historical ledger rows remain unchanged. Historical grants
+  without exact evidence are unknown-paid, including manual grants the user could
+  not confirm as free. They cannot fund Orihime until independently reconciled;
+  signup bonuses and other explicitly verified free grants remain promotional.
+  Refund/dispute recovery stays separate. Retain immutable financial evidence on
+  account anonymization, just as the existing payment and credit ledger records.
+  Migration 063 also admits the existing organization writer's positive
+  `purchased_grant` ledger kind, which earlier database constraints incorrectly
+  rejected. Keep its API kind; allow it only in an organization scope. Existing
+  personal grant, consumption, refund and reversal constraints remain enforced.
+
 - Give an initial 50% balance; free Lyra credits may also fund Orihime.
 - 10 Lyra credits buy 100 percentage points; 1 credit buys 10 percentage points.
   Manual partial refills are supported. Auto-charge defaults to on, can be disabled

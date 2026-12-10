@@ -6,13 +6,14 @@ export interface OrihimeCreditPaymentEvidence {
   amountMicroJpy: bigint;
   grantedCredits: number;
   bucket: 'monthly' | 'purchased';
+  sourceLedgerId: string | null;
   ledgerEventKey: string | null;
   createdAt: Date;
 }
 
 export interface OrihimeCreditLedgerEvidence {
   id: string;
-  type: 'signup_bonus' | 'monthly_grant' | 'purchase' | 'purchase_reversal' | 'consume' | 'refund';
+  type: 'signup_bonus' | 'monthly_grant' | 'purchase' | 'purchased_grant' | 'purchase_reversal' | 'consume' | 'refund';
   amount: number;
   monthlyDelta: number | null;
   purchasedDelta: number | null;
@@ -65,7 +66,7 @@ export function replayOrihimeCreditProvenance(input: {
       }
     } else if (row.type === 'signup_bonus') {
       addGrantDeltas(lots, row, 'free', input.payments, paymentsById, usedPayments);
-    } else if (row.type === 'purchase') {
+    } else if (row.type === 'purchase' || row.type === 'purchased_grant') {
       addGrantDeltas(lots, row, 'unknown_paid', input.payments, paymentsById, usedPayments);
     } else if (row.type === 'refund') {
       restoreRefund(lots, consumedByJob, row);
@@ -123,17 +124,18 @@ function classifyGrant(
   paymentsById: ReadonlyMap<string, OrihimeCreditPaymentEvidence>,
   usedPayments: Set<string>,
 ): MutableLot {
-  let payment = row.paymentRecordId === null ? undefined : paymentsById.get(row.paymentRecordId);
+  let payment: OrihimeCreditPaymentEvidence | undefined;
   if (row.mobileStoreEventKey !== null) {
     payment = payments.find((candidate) => candidate.source === 'store_price'
       && candidate.ledgerEventKey === row.mobileStoreEventKey
       && candidate.bucket === bucket && candidate.grantedCredits === row.amount);
+  } else if (row.stripeEventId !== null && row.paymentRecordId !== null) {
+    const candidate = paymentsById.get(row.paymentRecordId);
+    payment = candidate?.source === 'stripe_payment' && candidate.sourceLedgerId === row.id
+      ? candidate : undefined;
   }
-  if (payment === undefined && row.stripeEventId !== null) {
-    payment = payments.find((candidate) => !usedPayments.has(candidate.id)
-      && candidate.bucket === bucket && candidate.grantedCredits === row.amount);
-  }
-  if (payment === undefined || payment.bucket !== bucket || payment.grantedCredits !== row.amount) {
+  if (payment === undefined || usedPayments.has(payment.id)
+    || payment.bucket !== bucket || payment.grantedCredits !== row.amount) {
     return createLot('unknown_paid', credits, row.id);
   }
   usedPayments.add(payment.id);

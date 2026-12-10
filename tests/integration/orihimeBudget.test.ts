@@ -54,6 +54,7 @@ suite('Orihime budget repository', () => {
   });
 
   beforeEach(async () => {
+    await database.query('TRUNCATE TABLE stripe_credit_grant_evidence');
     await database.query('DELETE FROM orihime_budget_accounts');
     await database.query('DELETE FROM agent_chats');
     await database.query('DELETE FROM generation_jobs');
@@ -302,20 +303,49 @@ suite('Orihime budget repository', () => {
     expect(lot).toEqual({ funding_kind: 'paid_credit', verified_revenue_micro_jpy: '10000000', minted_cost_cap_micro_jpy: '7000000' });
   });
 
+  it('payment rowの金額が後から変わってもimmutable evidence snapshotだけでpaid capを算出する', async () => {
+    const userId = await seedUser();
+    const paymentId = await seedStripePurchasedBalance(userId, 10, 100);
+    await database.query('UPDATE payment_records SET amount_jpy=900 WHERE id=$1', [paymentId]);
+    await service.ensure({ actorUserId: userId, organizationId: null });
+    await service.charge({ actorUserId: userId, organizationId: null },
+      { credits: 1, idempotencyKey: randomUUID(), reason: 'manual' });
+    expect((await database.query<{ verified_revenue_micro_jpy: string }>(`
+      SELECT verified_revenue_micro_jpy::text FROM orihime_budget_funding_lots
+      WHERE source_credit_ledger_id IS NOT NULL`)).rows[0]?.verified_revenue_micro_jpy).toBe('10000000');
+  });
+
+  it('同creditsのStripe paymentがあっても063のledger linkがなければpaid原資にしない', async () => {
+    const userId = await seedUser();
+    await database.query('INSERT INTO credit_balances(user_id,purchased_credits) VALUES($1,2)', [userId]);
+    await seedStripePayment(userId, 'purchased', 2, 100);
+    await database.query(`INSERT INTO credit_ledger(user_id,type,amount,monthly_delta,purchased_delta,
+      monthly_after,purchased_after,description,stripe_event_id)
+      VALUES($1,'purchase',2,0,2,0,2,'unlinked Stripe grant',$2)`, [userId, `evt_${randomUUID()}`]);
+    await service.ensure({ actorUserId: userId, organizationId: null });
+    await expect(service.charge({ actorUserId: userId, organizationId: null },
+      { credits: 1, idempotencyKey: randomUUID(), reason: 'manual' }))
+      .rejects.toMatchObject({ code: 'ORIHIME_PRICING_UNAVAILABLE' });
+  });
+
   it('月をまたいだmonthly paidは現期間lotだけを残高として使う', async () => {
     const userId = await seedUser();
     await database.query(`INSERT INTO credit_balances(user_id,monthly_credits,monthly_expires_at)
       VALUES($1,10,$2)`, [userId, new Date('2027-01-01T00:00:00.000Z')]);
-    await seedStripePayment(userId, 'monthly', 10, 100);
+    const oldPaymentId = await seedStripePayment(userId, 'monthly', 10, 100);
+    const oldEventId = `evt_${randomUUID()}`;
     await database.query(`INSERT INTO credit_ledger(user_id,type,amount,monthly_delta,purchased_delta,
       monthly_after,purchased_after,description,stripe_event_id,created_at)
       VALUES($1,'monthly_grant',10,10,0,10,0,'old month',$2,'2026-11-01T00:00:01Z'),
-        ($1,'consume',-10,-10,0,0,0,'old spend',NULL,'2026-11-02T00:00:00Z')`, [userId, `evt_${randomUUID()}`]);
-    await seedStripePayment(userId, 'monthly', 10, 100);
+        ($1,'consume',-10,-10,0,0,0,'old spend',NULL,'2026-11-02T00:00:00Z')`, [userId, oldEventId]);
+    await seedStripeEvidence(oldPaymentId, oldEventId);
+    const newPaymentId = await seedStripePayment(userId, 'monthly', 10, 100);
+    const newEventId = `evt_${randomUUID()}`;
     await database.query(`INSERT INTO credit_ledger(user_id,type,amount,monthly_delta,purchased_delta,
       monthly_after,purchased_after,description,stripe_event_id,created_at)
       VALUES($1,'monthly_grant',10,10,0,10,0,'new month',$2,'2026-12-01T00:00:01Z')`,
-    [userId, `evt_${randomUUID()}`]);
+    [userId, newEventId]);
+    await seedStripeEvidence(newPaymentId, newEventId);
     await service.ensure({ actorUserId: userId, organizationId: null });
     await expect(service.charge({ actorUserId: userId, organizationId: null },
       { credits: 1, idempotencyKey: randomUUID(), reason: 'manual' })).resolves.toBeDefined();
@@ -343,10 +373,12 @@ suite('Orihime budget repository', () => {
     await database.query('INSERT INTO credit_balances(user_id,purchased_credits) VALUES($1,2)', [userId]);
     await database.query(`INSERT INTO credit_ledger(user_id,type,amount,monthly_delta,purchased_delta,
       monthly_after,purchased_after,description) VALUES($1,'signup_bonus',1,0,1,0,1,'free')`, [userId]);
-    await seedStripePayment(userId, 'purchased', 1, 20);
+    const paymentId = await seedStripePayment(userId, 'purchased', 1, 20);
+    const eventId = `evt_${randomUUID()}`;
     await database.query(`INSERT INTO credit_ledger(user_id,type,amount,monthly_delta,purchased_delta,
       monthly_after,purchased_after,description,stripe_event_id)
-      VALUES($1,'purchase',1,0,1,0,2,'paid',$2)`, [userId, `evt_${randomUUID()}`]);
+      VALUES($1,'purchase',1,0,1,0,2,'paid',$2)`, [userId, eventId]);
+    await seedStripeEvidence(paymentId, eventId);
     await service.ensure({ actorUserId: userId, organizationId: null });
     await service.charge({ actorUserId: userId, organizationId: null },
       { credits: 2, idempotencyKey: randomUUID(), reason: 'manual' });
@@ -453,12 +485,14 @@ suite('Orihime budget repository', () => {
     const userId = await seedUser();
     const jobId = randomUUID();
     await database.query('INSERT INTO credit_balances(user_id,purchased_credits) VALUES($1,5)', [userId]);
-    await seedStripePayment(userId, 'monthly', 5, 100);
+    const paymentId = await seedStripePayment(userId, 'monthly', 5, 100);
+    const eventId = `evt_${randomUUID()}`;
     await database.query(`INSERT INTO credit_ledger(user_id,type,amount,monthly_delta,purchased_delta,
       monthly_after,purchased_after,description,stripe_event_id,job_id,created_at)
       VALUES($1,'monthly_grant',5,5,0,5,0,'grant',$2,NULL,'2026-12-01T00:00:00Z'),
         ($1,'consume',-5,-5,0,0,0,'consume',NULL,$3,'2026-12-01T00:00:01Z'),
-        ($1,'refund',5,0,5,0,5,'expired refund',NULL,$3,'2026-12-01T00:00:02Z')`, [userId, `evt_${randomUUID()}`, jobId]);
+        ($1,'refund',5,0,5,0,5,'expired refund',NULL,$3,'2026-12-01T00:00:02Z')`, [userId, eventId, jobId]);
+    await seedStripeEvidence(paymentId, eventId);
     await service.ensure({ actorUserId: userId, organizationId: null });
     await service.charge({ actorUserId: userId, organizationId: null },
       { credits: 1, idempotencyKey: randomUUID(), reason: 'manual' });
@@ -748,13 +782,48 @@ suite('Orihime budget repository', () => {
     return paymentId;
   }
 
+  async function seedStripeEvidence(paymentId: string, eventId: string): Promise<void> {
+    const payment = await database.query<{
+      stripe_checkout_session_id: string;
+      amount_jpy: number;
+      granted_credits: number;
+      credit_bucket: 'monthly' | 'purchased';
+      kind: 'subscription' | 'credit_purchase';
+    }>(`SELECT stripe_checkout_session_id,amount_jpy,granted_credits,credit_bucket,kind
+      FROM payment_records WHERE id=$1`, [paymentId]);
+    const ledger = await database.query<{ id: string }>(
+      'SELECT id FROM credit_ledger WHERE stripe_event_id=$1', [eventId]);
+    await database.query(`INSERT INTO processed_stripe_events(stripe_event_id,event_type)
+      VALUES($1,'checkout.session.completed')`, [eventId]);
+    const row = payment.rows[0]!;
+    await database.query(`INSERT INTO stripe_credit_grant_evidence(
+      credit_ledger_id,payment_record_id,stripe_event_id,amount_jpy,granted_credits,
+      credit_bucket,payment_kind,external_type,external_id
+    ) VALUES($1,$2,$3,$4,$5,$6,$7,'checkout',$8)`, [
+      ledger.rows[0]!.id, paymentId, eventId, row.amount_jpy, row.granted_credits,
+      row.credit_bucket, row.kind, row.stripe_checkout_session_id,
+    ]);
+  }
+
   async function seedStripePurchasedBalance(userId: string, credits: number, amountJpy: number): Promise<string> {
     await database.query('INSERT INTO credit_balances (user_id,purchased_credits) VALUES ($1,$2)', [userId, credits]);
     const paymentId = await seedStripePayment(userId, 'purchased', credits, amountJpy);
-    await database.query(`INSERT INTO credit_ledger (
+    const eventId = `evt_${randomUUID()}`;
+    await database.query(`INSERT INTO processed_stripe_events(stripe_event_id,event_type)
+      VALUES($1,'checkout.session.completed')`, [eventId]);
+    const ledger = await database.query<{ id: string }>(`INSERT INTO credit_ledger (
       user_id,type,amount,monthly_delta,purchased_delta,monthly_after,purchased_after,description,stripe_event_id
-    ) VALUES ($1,'purchase',$2,0,$2,0,$2,'Stripe paid funding',$3)`,
-    [userId, credits, `evt_${randomUUID()}`]);
+    ) VALUES ($1,'purchase',$2,0,$2,0,$2,'Stripe paid funding',$3) RETURNING id`,
+    [userId, credits, eventId]);
+    const payment = await database.query<{ stripe_checkout_session_id: string }>(`
+      SELECT stripe_checkout_session_id FROM payment_records WHERE id=$1`, [paymentId]);
+    await database.query(`INSERT INTO stripe_credit_grant_evidence(
+      credit_ledger_id,payment_record_id,stripe_event_id,amount_jpy,granted_credits,
+      credit_bucket,payment_kind,external_type,external_id
+    ) VALUES($1,$2,$3,$4,$5,'purchased','credit_purchase','checkout',$6)`, [
+      ledger.rows[0]!.id, paymentId, eventId, amountJpy, credits,
+      payment.rows[0]!.stripe_checkout_session_id,
+    ]);
     return paymentId;
   }
 
