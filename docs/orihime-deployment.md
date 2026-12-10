@@ -27,7 +27,7 @@ lyra-editor.com の権威DNSはCloudflare。AWS内のRoute 53ゾーンは公開D
 
 ## 2. Cognitoの戻り先
 
-Orihime専用の公開Web Cognito client（`3m70i21ohh9nfg00oo36g2albl`）を使う。公開URLの /auth/callback をCallbackURLs、公開URL自体をLogoutURLsとして登録する。既存のURLを削除しない。describe-user-pool-clientの現在値から、update-user-pool-clientが受け付ける全設定を保持して更新する。認証方式・有効期限・Google設定を初期化しない。ClientSecretは設定・公開しない。既存Mobile clientは変更しない。
+ブラウザー専用の公開Cognito client（`3m70i21ohh9nfg00oo36g2albl`）を使う。公開URLの /auth/callback をCallbackURLs、公開URL自体をLogoutURLsとして登録する。既存のURLを削除しない。describe-user-pool-clientの現在値から、update-user-pool-clientが受け付ける全設定を保持して更新する。認証方式・有効期限・Google設定を初期化しない。ClientSecretは設定・公開しない。既存Mobile clientは変更しない。
 
 ## 3. ビルドとアップロード
 
