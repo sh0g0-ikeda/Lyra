@@ -11,7 +11,7 @@ The update fixes credit charging when historical sale evidence is absent, uses
 a 15% API-cost conversion margin, and adds the opt-in 100-credit gauge policy
 (one credit per percentage point). Existing/free credits can fund the gauge;
 historical funding classifications, remaining monetary cost caps and reservations
-are retained. There is no account-specific 872-credit exception or balance rewrite.
+are retained. There is no account-specific funding exception or balance rewrite.
 Released clients retain their strict 10-credit/10%-per-credit response contract;
 new clients explicitly request `budget_policy=2`. New runs pin the policy version,
 and preexisting runs default to version 1.
