@@ -2,12 +2,22 @@
 
 ## Result
 
-The episode-bound Orihime implementation is complete in the feature branch. No
-production deployment, new APK, store release, or OTA publication has occurred for
-this candidate. Two local released-client compatibility audits passed against the
-same production-source digests. These are API/client-contract audits, not physical
-device or production-database verification. The production release decision remains
-blocked by the items below; do not describe the production release checker as green.
+Orihime is deployed and enabled in production. The application image is built from
+`2172c8d58397e0b17f8a37dd0110375e5718c548`; the separately deployed pricing controller
+includes the verified ECS/S3 CLI fixes through `dabff8b33c8b6ec89ed15565caf1730a7ae7dd8d`.
+Both full CI runs passed (48475050826 and 48480590084). Server and Mobile production
+source digests below remain identical to both strict released-client audits.
+
+Signed APK 1.0.15 (120) is available on the isolated internal EAS channel. Its signature,
+package, version, production API/Cognito, embedded Hermes feature content and absence
+of staging/smoke content were verified. The channel has no OTA updates at the recorded
+check. No store submission, OTA publication or PR merge was performed.
+
+Two local old-client audits passed 18/18 each. Production migration 062/063 then
+committed atomically and passed 78 data invariants. The unchanged release checker
+passed backend-only 88 checks and new-mobile 101 checks with zero violations and no
+special exceptions. These checks do not claim a physical-device installation test or
+a real customer's complete creative workflow. Provider smoke is described separately.
 
 ## Candidate identity
 
@@ -80,9 +90,9 @@ Targeted verification: 153 schema/guard/release/invariant checks, 59 billing/pro
 unit tests, 9 real-PostgreSQL Stripe evidence cases, and 37 Orihime budget cases passed;
 backend build and diff checks passed. Direct DB tests cover immutable UPDATE/DELETE,
 event/scope/amount/bucket mismatches, transaction rollback, idempotency and pre-063
-billing. Independent review found no remaining blocker in this change. Full CI for
-the final commit must be confirmed in PR 285; the earlier green CI at `8431fe15`
-(run `48411712530`) is baseline evidence, not a substitute for the new commit's CI.
+billing. Independent review found no remaining blocker in this change. Full CI passed
+for the application image commit 2172c8d5 and final controller commit dabff8b3.
+Earlier CI remains historical baseline evidence.
 
 ## Functional and engineering checks
 
@@ -96,8 +106,9 @@ the final commit must be confirmed in PR 285; the earlier green CI at `8431fe15`
   dedicated local PostgreSQL 16 database. PostgreSQL 18 integration checks also ran.
 - Full backend preflights exposed test-runner portability/cleanup issues and a
   source/test mismatch while the provider-schema fix was being written. Those
-  failures were corrected and targeted checks passed. Clean-tree CI is required
-  before treating the final backend verification gate as complete.
+  failures were corrected and targeted checks passed. Clean-tree CI for both final
+  application and controller commits passed; the final backend verification gate is
+  complete.
 
 Real `gpt-6.1-terra` checks also passed: two button alternatives without mutations,
 official character reads followed by one hair-color operation preserving unrelated
@@ -137,7 +148,7 @@ Evidence is retained under `.tmp/orihime-live-smoke/` without credentials.
 - Adopted images remain in the conversation. v1 history now includes authorized
   assistant attachments in the existing bounded artifacts array.
 
-## Production release blockers and required sequence
+## Production release controls and resolved prerequisites
 
 1. After explicit user permission, production price/provenance aggregates were read
    in a dedicated read-only ECS task that exited successfully. No serving service or
@@ -150,17 +161,18 @@ Evidence is retained under `.tmp/orihime-live-smoke/` without credentials.
    credit (Standard/Premium); actual paid-lot evidence still caps discounted revenue.
    This resolves the earlier approval rejection for this specific query. Exact historical
    reconciliation may never infer links from price, count or timestamp proximity.
-2. Current production Web image-client configuration shares a Cognito client with
-   Mobile (`WEB_IMAGE_CLIENT_SHARED_WITH_MOBILE`). The earlier release-specific
-   exception is not reused. A dedicated Web client/session transition and renewed
-   release checks are required; keep installed Mobile clients accepted.
-   Both the main Web and separate Orihime Web use the shared client and must move
-   together. Preserve the Mobile client/callbacks. Web sessions require a new login;
+2. At the start of this release, production Web image-client configuration shared a
+   Cognito client with Mobile (`WEB_IMAGE_CLIENT_SHARED_WITH_MOBILE`). The earlier
+   release-specific exception was not reused. Both the main Web and separate
+   4-page Web were moved to a dedicated browser client, and the release checks passed.
+   The existing Mobile client and callbacks were preserved. Web sessions require a new login;
    old cached Web tabs may need reloading. Do not reuse the secret-enabled Web client
    for browser code. A new public browser-only client `3m70i21ohh9nfg00oo36g2albl`
    was created with the same pool, Google/COGNITO providers and HTTPS Web callbacks.
    The existing Mobile client was not modified. Browser build configuration now
-   targets this client; API acceptance and both frontend publications remain pending.
+   targets this client. API acceptance and both frontend publications are now verified;
+   Web-only image access admits only the new browser client, while the existing
+   Mobile client remains accepted for ordinary APIs.
    This is configuration wiring; the image build verifies the new audience, excludes
    the shared audience in the new entry, and preserves archived asset hashes.
 3. Production needs verified pricing/FX/revenue evidence, an immutable pricing
@@ -211,5 +223,59 @@ re-attest all roles, then enable with a valid pricing manifest. Preserve rollbac
 the dual-schema binary/admission OFF. Migration 063 validates the two extended ledger
 constraints with a five-second lock timeout; lock contention rolls back the migration
 and requires a controlled retry. Never drop the schema or revert to a 061-only
-binary after applying 062/063. After successful production verification, build a signed
-production-connected APK on an isolated channel. Store/OTA publication is excluded.
+binary after applying 062/063. Deliver the signed production-connected APK from its
+isolated channel after successful production verification. Store/OTA publication is excluded.
+
+## Production execution records
+
+Verified at 2026-12-10T06:14:11.752Z (UTC).
+
+- lyra-prod-api: `lyra-prod-api:199`, desired/running 2/2
+- lyra-prod-worker: `lyra-prod-worker:121`, desired/running 0/0
+- lyra-prod-agent-generation: `lyra-prod-agent-generation:3`, desired/running 1/1
+- lyra-prod-agent: `lyra-prod-agent:3`, desired/running 1/1
+- lyra-prod-account-deletion: `lyra-prod-account-deletion:10`, desired/running 0/0
+
+- Application image: `452284481392.dkr.ecr.ap-northeast-1.amazonaws.com/lyra-prod-api@sha256:50ee510edaea27c018a19bc78dc366182b5ec2daff91cd053d992d12f7b70e7b`
+- Pricing controller image: `452284481392.dkr.ecr.ap-northeast-1.amazonaws.com/lyra-prod-api@sha256:6b6d4f85bb23bfb8dbc7af70e77f1855326dc6d26b4f934b41e2d73f33789d43`
+- Pricing manifest: `dac05d0a0a0bf7b4b81d026f07fdd7469b78dbccb8ec409bbd0a3553a206ef3f`
+- Initial pricing validity ends: 2026-12-12T05:11:29.521Z (UTC)
+- Pricing schedule: enabled every six hours, after a successful real controller verification.
+- Public API health/readiness: HTTP 200; unauthenticated works request: HTTP 401.
+- Main Web index and entry match the immutable application image byte-for-byte.
+- Existing 4-page Web was rebuilt from its exact live source f5dd65e2 plus the auth
+  change (145fc46e). Only three browser-client literals and the HTML entry reference
+  changed; the other 35 files are byte-identical. Its published hashes are verified.
+- Mobile Cognito client and callbacks were not modified. Existing Web sessions may
+  require reload/sign-in because their browser client changed.
+
+The expanded production migration history was preserved (65 to 67 rows); the general
+lineage bridge was not run. The exact 062/063 subset used the candidate's compiled
+migration/attestation/invariant modules in one transaction. The same wrapper passed
+seven local PostgreSQL 18 tests, including rollback after a synthetic postflight
+failure and idempotent replay. Both the wrapper and test hashes are archived.
+
+The pricing controller initially exposed two AWS CLI integration issues: empty ECS
+tags and streaming S3 argument handling. Both were corrected with regressions
+(33 tests passed) and a real dedicated-role qualification. The final controller
+read the seed, all four roles, the reviewed public pricing document and ECB rates
+without accessing app secrets. The ordinary editor was kept available throughout.
+
+Historical funding with unknown provenance is not reclassified as free or reduced.
+Those credits remain usable for existing Lyra operations but cannot fund Orihime
+until their revenue is verified. Initial 50% and known free grants are promotional
+capacity; new exact Stripe evidence is written in the existing grant transaction.
+
+APK: https://expo.dev/artifacts/eas/GTlmal_NJqXFW5dbx2i5bUPIYQz7YedjaPiY1im3fnA.apk
+
+APK SHA-256: `76a96ec3633d9727a94f9abce5e7ff079bf4b83ed39cbb41b89c7227853f87a3`.
+Signing certificate matches APK 119. Device execution remains unverified.
+
+Durable evidence is retained locally under
+`C:\Users\shogo\Lyra\artifacts\orihime-release-20261210\production-final` and
+`C:\Users\shogo\Lyra\artifacts\orihime-agent-apk-20261210`.
+Feature PR: https://github.com/sh0g0-ikeda/Lyra/pull/285 .
+Auth-only follow-up: https://github.com/sh0g0-ikeda/Lyra/pull/286 (Draft).
+The auth PR base was retained after automatic approval review rejected retargeting;
+its description identifies the exact current-live comparison baseline.
+The original dirty workspace was preserved; work was performed in isolated checkouts.
