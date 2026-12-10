@@ -9,7 +9,9 @@ import { gunzipSync } from 'node:zlib';
 const build = process.argv[2] === '--for-build';
 if (build) {
   const origin = process.env.VITE_API_BASE_URL || 'https://app.lyra-editor.com';
-  if (origin !== 'https://app.lyra-editor.com' || process.env.VITE_COGNITO_CLIENT_ID !== '6b2h941o888u2l7ejhv5jog94') {
+  // Auth separation must not remove lazy-loaded assets from already-open tabs.
+  const productionClients = ['6b2h941o888u2l7ejhv5jog94', '3m70i21ohh9nfg00oo36g2albl'];
+  if (origin !== 'https://app.lyra-editor.com' || !productionClients.includes(process.env.VITE_COGNITO_CLIENT_ID)) {
     process.exit(0);
   }
 }
