@@ -2,7 +2,7 @@ import type { AgentCommand } from '../../domain/agent/AgentCommand.js';
 
 export interface AgentReadRequest {
   tool: 'search_work' | 'get_entity' | 'get_page' | 'get_story' | 'list_pages' | 'search_chats' | 'view_image'
-    | 'list_jobs' | 'get_job' | 'list_generation_batches' | 'get_generation_readiness';
+    | 'list_jobs' | 'get_job' | 'list_generation_batches' | 'get_generation_readiness' | 'get_tool_schema';
   target_id: string | null;
   query: string;
   cursor: string | null;

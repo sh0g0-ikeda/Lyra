@@ -98,7 +98,7 @@ suite('Orihime budget repository', () => {
       'SELECT purchased_credits FROM credit_balances WHERE user_id=$1', [userId],
     )).rows[0]?.purchased_credits).toBe(1);
     expect((await database.query<{ count: string }>(
-      "SELECT COUNT(*)::text AS count FROM credit_ledger WHERE user_id=$1 AND type='consume' AND description='Orihime AI budget refill'",
+      "SELECT COUNT(*)::text AS count FROM credit_ledger WHERE user_id=$1 AND type='consume' AND description='OrihimeAI budget refill'",
       [userId],
     )).rows[0]?.count).toBe('1');
     expect((await database.query<{ funding_kind: string }>(
@@ -106,7 +106,30 @@ suite('Orihime budget repository', () => {
     )).rows[0]?.funding_kind).toBe('promo_unknown');
   });
 
-  it('verified floor未満のknown paid creditsは実売額の70%へcapを縮小する', async () => {
+  it('unknown paidも由来を保持したまま基準単価でrefillへ使う', async () => {
+    const userId = await seedUser();
+    const scope = { actorUserId: userId, organizationId: null } as const;
+    await database.query('INSERT INTO credit_balances(user_id,purchased_credits) VALUES($1,3)', [userId]);
+    await database.query(`INSERT INTO credit_ledger(
+      user_id,type,amount,monthly_delta,purchased_delta,monthly_after,purchased_after,description,created_at
+    ) VALUES
+      ($1,'purchase',2,0,2,0,2,'historical manual grant','2026-12-01T00:00:00Z'),
+      ($1,'signup_bonus',1,0,1,0,3,'known free grant','2026-12-01T00:00:01Z')`, [userId]);
+    await service.ensure(scope);
+
+    await expect(service.charge(scope, {
+      credits: 2, idempotencyKey: randomUUID(), reason: 'manual',
+    })).resolves.toMatchObject({ promotionalAvailableMicroJpy: 49_000_000n });
+    expect((await database.query<{ purchased_credits: number }>(
+      'SELECT purchased_credits FROM credit_balances WHERE user_id=$1', [userId],
+    )).rows[0]?.purchased_credits).toBe(1);
+    const funded = (await database.query<{ snapshot: Record<string, unknown> }>(`
+      SELECT source_snapshot AS snapshot FROM orihime_budget_funding_lots
+      WHERE source_credit_ledger_id IS NOT NULL`)).rows[0]?.snapshot;
+    expect(funded).toMatchObject({ classification: 'unknown_paid' });
+  });
+
+  it('known paidの実売額に関係なく設定済み基準原価率でcapを作る', async () => {
     const userId = await seedUser();
     await seedStripePurchasedBalance(userId, 10, 90);
     await service.ensure({ actorUserId: userId, organizationId: null });
@@ -118,12 +141,12 @@ suite('Orihime budget repository', () => {
     expect((await database.query<{ minted: string }>(
       `SELECT minted_cost_cap_micro_jpy::text AS minted FROM orihime_budget_funding_lots
        WHERE funding_kind='paid_credit'`,
-    )).rows[0]?.minted).toBe('6300000');
+    )).rows[0]?.minted).toBe('7000000');
     expect(await service.readBalance({ actorUserId: userId, organizationId: null }))
-      .toMatchObject({ availableMicroJpy: 41_300_000n, availableCreditMicrounits: 6_000_000n });
+      .toMatchObject({ availableMicroJpy: 42_000_000n, availableCreditMicrounits: 6_000_000n });
   });
 
-  it('低単価paid lotもreserve・hold・releaseでcredit比率を高精度維持する', async () => {
+  it('paid lotも実売額ではなく基準原価率でcredit比率を高精度維持する', async () => {
     const userId = await seedUser();
     const scope = { actorUserId: userId, organizationId: null } as const;
     await seedStripePurchasedBalance(userId, 1, 9);
@@ -138,12 +161,12 @@ suite('Orihime budget repository', () => {
     await service.charge(scope, { credits: 1, idempotencyKey: randomUUID(), reason: 'manual' });
     const partial = await service.reserve(scope, {
       runId: await seedRun(userId, null), callId: 'partial-cheap', attempt: 1,
-      maximumCostMicroJpy: 3_150_000n, model: 'gpt-6.1-terra', rateMetadata: {},
+      maximumCostMicroJpy: 3_500_000n, model: 'gpt-6.1-terra', rateMetadata: {},
     });
     expect(await service.readBalance(scope)).toMatchObject({ availableCreditMicrounits: 500_000n });
     await service.hold(scope, partial.id, { reason: 'transport', requestId: null });
     expect(await service.readBalance(scope)).toMatchObject({
-      availableCreditMicrounits: 500_000n, heldMicroJpy: 3_150_000n,
+      availableCreditMicrounits: 500_000n, heldMicroJpy: 3_500_000n,
     });
     await service.release(scope, partial.id, { reason: 'audited_not_incurred' });
     expect(await service.readBalance(scope)).toMatchObject({ availableCreditMicrounits: 1_000_000n });
@@ -202,6 +225,39 @@ suite('Orihime budget repository', () => {
       gauge_credit_microunits_before: '5000000',
       gauge_credit_microunits_after: '10000000',
     });
+  });
+
+  it('v2 runは初期50%から100credit fullまで不足50creditだけ自動補充する', async () => {
+    const userId = await seedUser();
+    const scope = { actorUserId: userId, organizationId: null } as const;
+    await seedPurchasedBalance(userId, 50);
+    const current = new OrihimeBudgetService(new PostgresOrihimeBudgetRepository(database, () => now), {
+      verifiedRevenueFloorMicroJpyPerCredit: 10_000_000n,
+      marginBasisPoints: 1_500,
+      initialPromoCredits: 50,
+      verifiedAt: now,
+      validUntil: new Date('2026-12-11T00:00:00.000Z'),
+      pricingVersion: 'integration-v2',
+    }, () => now);
+    await expect(current.ensure(scope, 2)).resolves.toMatchObject({
+      promotionalAvailableMicroJpy: 425_000_000n,
+      availableCreditMicrounits: 50_000_000n,
+    });
+
+    await current.reserve(scope, {
+      runId: await seedRun(userId, null, 'running', 2), callId: 'v2-auto-percent-refill', attempt: 1,
+      maximumCostMicroJpy: 500_000_000n, model: 'gpt-6.1-terra', rateMetadata: {},
+    });
+    const event = (await database.query<{ metadata: Record<string, unknown> }>(`
+      SELECT metadata FROM orihime_budget_events WHERE event_type='auto_refill'`)).rows[0];
+    expect(event?.metadata).toMatchObject({
+      credits: 50,
+      gauge_credit_microunits_before: '50000000',
+      gauge_credit_microunits_after: '100000000',
+    });
+    expect((await database.query<{ purchased_credits: number }>(
+      'SELECT purchased_credits FROM credit_balances WHERE user_id=$1', [userId],
+    )).rows[0]?.purchased_credits).toBe(0);
   });
 
   it('actualがreservationを超えた場合はheldにしてreleaseを拒否する', async () => {
@@ -324,8 +380,11 @@ suite('Orihime budget repository', () => {
       VALUES($1,'purchase',2,0,2,0,2,'unlinked Stripe grant',$2)`, [userId, `evt_${randomUUID()}`]);
     await service.ensure({ actorUserId: userId, organizationId: null });
     await expect(service.charge({ actorUserId: userId, organizationId: null },
-      { credits: 1, idempotencyKey: randomUUID(), reason: 'manual' }))
-      .rejects.toMatchObject({ code: 'ORIHIME_PRICING_UNAVAILABLE' });
+      { credits: 1, idempotencyKey: randomUUID(), reason: 'manual' })).resolves.toBeDefined();
+    expect((await database.query<{ classification: string }>(`
+      SELECT source_snapshot->>'classification' AS classification
+      FROM orihime_budget_funding_lots WHERE source_credit_ledger_id IS NOT NULL`)).rows[0]?.classification)
+      .toBe('unknown_paid');
   });
 
   it('月をまたいだmonthly paidは現期間lotだけを残高として使う', async () => {
@@ -388,7 +447,7 @@ suite('Orihime budget repository', () => {
     expect(kinds).toEqual(['paid_credit', 'promo_unknown']);
   });
 
-  it('storeまたは証拠不明のpaidはfree扱いせずdebit前に停止する', async () => {
+  it('storeまたは証拠不明のpaidもfreeへ偽分類せず基準単価で使う', async () => {
     const userId = await seedUser();
     await database.query('INSERT INTO credit_balances(user_id,purchased_credits) VALUES($1,2)', [userId]);
     await database.query(`INSERT INTO credit_ledger(user_id,type,amount,monthly_delta,purchased_delta,
@@ -396,10 +455,13 @@ suite('Orihime budget repository', () => {
       VALUES($1,'purchase',2,0,2,0,2,'store',$2)`, [userId, 'a'.repeat(43)]);
     await service.ensure({ actorUserId: userId, organizationId: null });
     await expect(service.charge({ actorUserId: userId, organizationId: null },
-      { credits: 1, idempotencyKey: randomUUID(), reason: 'manual' }))
-      .rejects.toMatchObject({ code: 'ORIHIME_PRICING_UNAVAILABLE' });
+      { credits: 1, idempotencyKey: randomUUID(), reason: 'manual' })).resolves.toBeDefined();
     expect((await database.query<{ purchased_credits: number }>(
-      'SELECT purchased_credits FROM credit_balances WHERE user_id=$1', [userId])).rows[0]?.purchased_credits).toBe(2);
+      'SELECT purchased_credits FROM credit_balances WHERE user_id=$1', [userId])).rows[0]?.purchased_credits).toBe(1);
+    expect((await database.query<{ classification: string }>(`
+      SELECT source_snapshot->>'classification' AS classification
+      FROM orihime_budget_funding_lots WHERE source_credit_ledger_id IS NOT NULL`)).rows[0]?.classification)
+      .toBe('unknown_paid');
   });
 
   it('検証済みstore実額はpaidになり後発revocationで未使用capを隔離する', async () => {
@@ -512,7 +574,7 @@ suite('Orihime budget repository', () => {
       service.charge(scope, { credits: 1, idempotencyKey: key, reason: 'manual' }),
     ]);
     expect((await database.query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM credit_ledger
-      WHERE user_id=$1 AND description='Orihime AI budget refill'`, [userId])).rows[0]?.count).toBe('1');
+      WHERE user_id=$1 AND description='OrihimeAI budget refill'`, [userId])).rows[0]?.count).toBe('1');
   });
 
   it('期限切れmonthly creditsを使わずpurchasedだけをdebitする', async () => {
@@ -556,7 +618,7 @@ suite('Orihime budget repository', () => {
       .rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
-  it('期限切れpricingでも既存settings更新は許可し未作成accountのmintは拒否する', async () => {
+  it('期限切れpricingでも既存settings更新は許可するが新規mintは出所を問わず拒否する', async () => {
     const existingUserId = await seedUser();
     const existingScope = { actorUserId: existingUserId, organizationId: null } as const;
     await service.ensure(existingScope);
@@ -572,7 +634,11 @@ suite('Orihime budget repository', () => {
       .resolves.toMatchObject({ autoCharge: false });
     await seedPurchasedBalance(existingUserId, 1);
     await expect(staleService.charge(existingScope,
-      { credits: 1, idempotencyKey: randomUUID(), reason: 'manual' })).resolves.toBeDefined();
+      { credits: 1, idempotencyKey: randomUUID(), reason: 'manual' }))
+      .rejects.toMatchObject({ code: 'ORIHIME_PRICING_UNAVAILABLE' });
+    expect((await database.query<{ purchased_credits: number }>(
+      'SELECT purchased_credits FROM credit_balances WHERE user_id=$1', [existingUserId],
+    )).rows[0]?.purchased_credits).toBe(1);
 
     const absentUserId = await seedUser();
     await expect(staleService.updateAutoCharge(
@@ -652,37 +718,39 @@ suite('Orihime budget repository', () => {
     const reservation=await service.reserve(scope,{runId,callId:'drain-initial',attempt:1,maximumCostMicroJpy:35000000n,model:'gpt-6.1-terra',rateMetadata:{}});
     await service.settle(scope,reservation.id,{actualCostMicroJpy:35000000n,usage:{},requestId:null});
   }
-  it('低単価Stripe由来100%でも最低実用出力を確保し追加Lyra debitしない',async()=>{
+  it('低単価Stripe由来でも基準原価率で要求出力を確保し追加Lyra debitしない',async()=>{
     const userId=await seedUser();const runId=await seedRun(userId,null);const scope={actorUserId:userId,organizationId:null};
     await consumeInitial(userId,runId);await seedStripePurchasedBalance(userId,20,20);
     await service.charge(scope,{credits:10,idempotencyKey:randomUUID(),reason:'manual'});
     const input={runId,callId:'affordable',attempt:1,maximumCostMicroJpy:calculateOrihimeReservationCost(adaptiveOutput,24000),model:'gpt-6.1-terra',rateMetadata:{},outputBudget:adaptiveOutput};
     const reservation=await service.reserve(scope,input);
-    expect(reservation.effectiveMaxOutputTokens).toBeGreaterThanOrEqual(4096);expect(reservation.effectiveMaxOutputTokens).toBeLessThan(24000);
-    expect(reservation.maximumCostMicroJpy).toBeLessThanOrEqual(7000000n);
+    expect(reservation.effectiveMaxOutputTokens).toBe(24000);
+    expect(reservation.maximumCostMicroJpy).toBe(input.maximumCostMicroJpy);
     expect((await service.reserve(scope,input)).id).toBe(reservation.id);
     expect((await database.query('SELECT purchased_credits FROM credit_balances WHERE user_id=$1',[userId])).rows[0].purchased_credits).toBe(10);
     const row=(await database.query('SELECT rate_metadata FROM orihime_budget_reservations WHERE id=$1',[reservation.id])).rows[0];
     expect(row.rate_metadata).toMatchObject({requested_max_output_tokens:24000,effective_max_output_tokens:reservation.effectiveMaxOutputTokens});
   });
-  it('100%でも最低費用を確保できない場合は明確停止し再試行で引き落とさない',async()=>{
+  it('実売単価が低くても個別売上でcapを減額せず同一予約を再利用する',async()=>{
     const userId=await seedUser();const runId=await seedRun(userId,null);const scope={actorUserId:userId,organizationId:null};
     await consumeInitial(userId,runId);await seedStripePurchasedBalance(userId,100,10);
     await service.charge(scope,{credits:10,idempotencyKey:randomUUID(),reason:'manual'});
-    for(let attempt=1;attempt<=2;attempt++)await expect(service.reserve(scope,{runId,callId:'too-small',attempt,
-      maximumCostMicroJpy:calculateOrihimeReservationCost(adaptiveOutput,24000),model:'gpt-6.1-terra',rateMetadata:{},outputBudget:adaptiveOutput}))
-      .rejects.toMatchObject({code:'ORIHIME_BUDGET_INSUFFICIENT',budgetLimit:true});
+    const input={runId,callId:'baseline-cap',attempt:1,
+      maximumCostMicroJpy:calculateOrihimeReservationCost(adaptiveOutput,24000),model:'gpt-6.1-terra',rateMetadata:{},outputBudget:adaptiveOutput};
+    const reservation=await service.reserve(scope,input);
+    expect(reservation.effectiveMaxOutputTokens).toBe(24000);
+    expect((await service.reserve(scope,input)).id).toBe(reservation.id);
     expect((await database.query('SELECT purchased_credits FROM credit_balances WHERE user_id=$1',[userId])).rows[0].purchased_credits).toBe(90);
-    expect((await service.readBalance(scope)).availableCreditMicrounits).toBe(10000000n);
+    expect((await service.readBalance(scope)).availableCreditMicrounits).toBeGreaterThan(0n);
   });
-  it('100%へのauto補充後も最低費用に不足する場合はdebitとlotをrollbackする',async()=>{
+  it('auto補充も個別売上で減額せず基準原価率のlotを一度だけ作る',async()=>{
     const userId=await seedUser();const runId=await seedRun(userId,null);const scope={actorUserId:userId,organizationId:null};
     await consumeInitial(userId,runId);await seedStripePurchasedBalance(userId,10,1);
-    await expect(service.reserve(scope,{runId,callId:'auto-too-small',attempt:1,
-      maximumCostMicroJpy:calculateOrihimeReservationCost(adaptiveOutput,24000),model:'gpt-6.1-terra',rateMetadata:{},outputBudget:adaptiveOutput}))
-      .rejects.toMatchObject({code:'ORIHIME_BUDGET_INSUFFICIENT',budgetLimit:true});
-    expect((await database.query('SELECT purchased_credits FROM credit_balances WHERE user_id=$1',[userId])).rows[0].purchased_credits).toBe(10);
-    expect((await database.query("SELECT id FROM orihime_budget_events WHERE event_type='auto_refill'")).rows).toHaveLength(0);
+    const reservation=await service.reserve(scope,{runId,callId:'auto-baseline-cap',attempt:1,
+      maximumCostMicroJpy:calculateOrihimeReservationCost(adaptiveOutput,24000),model:'gpt-6.1-terra',rateMetadata:{},outputBudget:adaptiveOutput});
+    expect(reservation.effectiveMaxOutputTokens).toBe(24000);
+    expect((await database.query('SELECT purchased_credits FROM credit_balances WHERE user_id=$1',[userId])).rows[0].purchased_credits).toBe(0);
+    expect((await database.query("SELECT id FROM orihime_budget_events WHERE event_type='auto_refill'")).rows).toHaveLength(1);
   });
   it('初期無料50%で8千入力の相談から通常編集の連続予約をLyra残高なしで行える',async()=>{
     const userId=await seedUser();const runId=await seedRun(userId,null);const scope={actorUserId:userId,organizationId:null};
@@ -831,6 +899,7 @@ suite('Orihime budget repository', () => {
     actorUserId: string,
     organizationId: string | null,
     status: 'running' | 'waiting_job' | 'failed' = 'running',
+    policyVersion: 1 | 2 = 1,
   ): Promise<string> {
     const workId = randomUUID();
     const chatId = randomUUID();
@@ -845,9 +914,9 @@ suite('Orihime budget repository', () => {
     ) VALUES($1,$2,1,'user',$3,'budget test',$4,$5)`,
     [messageId, chatId, actorUserId, randomUUID(), 'a'.repeat(64)]);
     await database.query(`INSERT INTO agent_runs(
-      id,chat_id,request_message_id,actor_user_id,organization_id,status,completed_at
-    ) VALUES($1,$2,$3,$4,$5,$6,$7)`,
-    [runId, chatId, messageId, actorUserId, organizationId, status, status === 'failed' ? now : null]);
+      id,chat_id,request_message_id,actor_user_id,organization_id,status,completed_at,orihime_budget_policy_version
+    ) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+    [runId, chatId, messageId, actorUserId, organizationId, status, status === 'failed' ? now : null, policyVersion]);
     return runId;
   }
 

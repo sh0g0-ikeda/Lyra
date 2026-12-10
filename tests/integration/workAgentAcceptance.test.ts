@@ -287,7 +287,7 @@ pgDescribe('work chat agent acceptance',()=>{
     expect(queueSend).toHaveBeenCalledOnce();
   },60_000);
 
-  it('既存キャラ更新から参考画像を採用し、非空reference setとentityを依頼単位でundoする',async()=>{
+  it('既存キャラ更新から単一参考画像を採用し、元のreference setとentityを依頼単位でundoする',async()=>{
     const fixture=await seed(pool);
     const originalReference=await referenceState(pool,fixture.entityId);
     const plan:AgentPlan={kind:'propose',message:'主人公の設定と参考画像を更新します。',summary:'紫髪設定と参考画像',impact:'主人公の正式設定と参考画像',operations:[
@@ -330,7 +330,7 @@ pgDescribe('work chat agent acceptance',()=>{
     expect(await referenceState(pool,fixture.entityId)).toEqual(originalReference);
     await createReferenceHumanActions(database,images).adopt(scope,candidate!.id,{expected_candidate_revision:candidate!.revision,
       expected_target_revision:candidate!.target_revision!,idempotency_key:randomUUID()});
-    expect((await referenceState(pool,fixture.entityId)).images).toHaveLength(originalReference.images.length+1);
+    expect(await referenceState(pool,fixture.entityId)).toMatchObject({images:[expect.objectContaining({ref_id:candidate!.id})],primaryRefId:candidate!.id});
     await runtime.processor.process(await claim(runtime.repository,sent.run.id));
     const undo=await runtime.application.previewUndo(scope,sent.run.id);
     expect(undo.changes).toHaveLength(3);
@@ -344,7 +344,7 @@ pgDescribe('work chat agent acceptance',()=>{
     expect((await pool.query('SELECT structured_fields FROM entities WHERE id=$1',[fixture.entityId])).rows[0].structured_fields)
       .toMatchObject({hair:{color:'purple',length:'short'}});
     expect((await pool.query('SELECT name FROM entities WHERE id=$1',[fixture.entityId])).rows[0].name).toBe('紫髪の主人公');
-    expect((await referenceState(pool,fixture.entityId)).images).toHaveLength(originalReference.images.length+1);
+    expect(await referenceState(pool,fixture.entityId)).toMatchObject({images:[expect.objectContaining({ref_id:candidate!.id})],primaryRefId:candidate!.id});
     await runtime.application.confirmUndo(scope,undo.undo_id,{digest:undo.digest,
       selected_change_ids:undo.changes.map((change)=>change.change_id),idempotency_key:randomUUID()});
     expect((await pool.query('SELECT structured_fields FROM entities WHERE id=$1',[fixture.entityId])).rows[0].structured_fields)

@@ -1,5 +1,57 @@
 # Lyra Unified Specification v4
 
+## OrihimeAI production feedback revision (2026-12-10)
+
+The user's post-release feedback supersedes conflicting Orihime UI and funding
+rules below. Use `OrihimeAI` consistently in user-visible agent names and the tab.
+Render user messages on the right and assistant messages on the left with the
+supplied portrait clipped to a circular avatar. User bubbles use the Lyra gold
+surface with dark text; OrihimeAI uses a purple surface with light text. Use plain conversational text,
+without visible Markdown markers. Story brainstorming should offer meaningful
+four distinct direction choices as buttons by default, after the assistant's
+explanation, while preserving free-text alternatives and combinations. Use animated
+typing dots, a composer immediately above the bottom tab bar, and no permanent
+usage disclaimer or introductory prompt. Keep balance and charging inside the
+settings sheet only, with device safe-area padding on every charging action.
+The send arrow becomes a ChatGPT-style stop control during an active request:
+a dark square inside a light circular button at the same composer position.
+Remove stop buttons from conversation bubbles. While awaiting a story choice,
+an empty composer permits stopping; entered free text changes the control to send.
+Disable repeat cancellation and restore send when the request finishes.
+
+One Lyra credit now buys one percentage point; a full balance is 100 credits.
+The 15 percent margin applies to the conversion from the gauge's credit unit
+price to actual API token cost: API budget is 85 percent of that unit price.
+The user's clarification explicitly does not require protecting a margin for
+every historical sale or promotional grant. All available Lyra credits can fund
+OrihimeAI; missing purchase provenance must not block charging. Preserve recorded
+funding origins without inventing sales evidence, and retain existing funded
+value, incurred usage and idempotency. No account-specific 872-credit exception
+is needed under this clarified rule.
+
+Adopting a newly regenerated character image replaces its active character
+reference with that single image. Keep historical chat artifacts and reversible
+history; do not delete shared storage objects merely to deselect an old reference.
+Agent tools for editor buttons must invoke the same supported service/job operation
+as the actual editor action, especially story-to-autofill, with authorization,
+approval, cancellation, job linking, and metering preserved.
+The planner can retrieve each editor action's current validator-derived input
+schema and target kind on demand. Model mistakes in read arguments and proposed
+payloads are repaired within bounded attempts, without bypassing authorization or
+silently changing the user's target. Retryable structured provider failures use
+the existing worker retry budget; refusal does not retry automatically.
+
+Implementation design: branch from the deployed source 71ac7606 in an isolated
+checkout because the primary workspace has unrelated changes and an older base.
+Parent owns integration, production-log analysis, creative execution and updated
+specification. Sol owns bounded funding review/implementation; Terra owns Mobile
+chat presentation and corresponding tests. Both review and integration retain the
+existing Route/Service/Repository/Worker boundaries and strict legacy API schemas.
+Write failing behavioral regressions before changes, then verify funding/replay,
+autofill dispatch/results, image adoption and chat controls. Run backend/Mobile/Web
+gates and two fresh released-client compatibility audits before any further
+production rollout. No store or OTA publication is authorized by this revision.
+
 ## Work chat agent implementation contract (2026-12-09)
 
 ### Orihime target specification (2026-12-10; implementation authorized)

@@ -1,6 +1,7 @@
 import { canonicalHash } from '../../domain/agent/AgentPolicy.js';
 import type { AgentRepositoryPort } from './AgentRepository.js';
 import type { AgentPricingRecoveryPort } from './AgentRunWorkerService.js';
+import { ORIHIME_DEFAULT_MARGIN_BASIS_POINTS } from '../../domain/agent/OrihimeBudget.js';
 
 interface PricingSnapshot {
   budget: { pricingVersion: string; verifiedAt: Date; validUntil: Date;
@@ -24,7 +25,8 @@ export class OrihimePricingRecoveryService implements AgentPricingRecoveryPort {
     if (!fresh(now, budget) || !fresh(now, provider)
       || budget.pricingVersion.trim().length === 0 || provider.version.trim().length === 0
       || budget.verifiedRevenueFloorMicroJpyPerCredit <= 0n
-      || !Number.isSafeInteger(budget.marginBasisPoints) || budget.marginBasisPoints < 3000 || budget.marginBasisPoints >= 10000
+      || !Number.isSafeInteger(budget.marginBasisPoints)
+      || budget.marginBasisPoints < ORIHIME_DEFAULT_MARGIN_BASIS_POINTS || budget.marginBasisPoints >= 10000
       || provider.fxMicroJpyPerUsd <= 0n || !Number.isSafeInteger(provider.surchargeBasisPoints)
       || provider.surchargeBasisPoints < 0) return 0;
     const pricingVersion = canonicalHash({

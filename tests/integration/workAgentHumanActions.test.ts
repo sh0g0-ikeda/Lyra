@@ -15,6 +15,7 @@ import { AgentMutationService } from '../../src/services/agent/AgentMutationServ
 import { AgentUndoService } from '../../src/services/agent/AgentUndoService.js';
 import { EntityReferenceService } from '../../src/services/entity/EntityReferenceService.js';
 import { withPostgresTestMigrationLock } from './postgresTestMigrationLock.js';
+import { computeStateReferenceFingerprint } from '../../src/domain/state/StateReferenceFingerprint.js';
 
 const databaseUrl = process.env.DATABASE_URL;
 const dbDescribe = process.env.APP_ENV === 'test' && databaseUrl ? describe : describe.skip;
@@ -157,8 +158,41 @@ dbDescribe('work agent human actions', () => {
     const entityId = randomUUID();
     await pool.query(`INSERT INTO entities(id,work_id,user_id,entity_type,name) VALUES($1,$2,$3,'character','Aoi')`,
       [entityId, fixture.workId, fixture.userId]);
-    await pool.query(`INSERT INTO reference_sets(entity_id) VALUES($1)`, [entityId]);
+    const originalRefId = randomUUID();
+    const originalS3Key = `saved/${fixture.userId}/entities/${entityId}/${originalRefId}.png`;
+    const originalReference = {
+      ref_id: originalRefId,
+      s3_key: originalS3Key,
+      cdn_url: `https://cdn.invalid/${originalRefId}.png`,
+      source: 'generated',
+      created_at: '2026-12-09T00:00:00.000Z',
+    };
+    await pool.query(`INSERT INTO reference_sets(entity_id,reference_images,primary_ref_id,status)
+      VALUES($1,$2::jsonb,$3,'partial')`, [entityId, JSON.stringify([originalReference]), originalRefId]);
+    const stateId = randomUUID();
+    const stateS3Key = `saved/${fixture.userId}/entities/${entityId}/states/${stateId}/winter.png`;
+    const stateDescriptor = {
+      ref_id: randomUUID(),
+      s3_key: stateS3Key,
+      storage_owner_user_id: fixture.userId,
+      image_model: 'gpt-image-2',
+      base_ref_id: originalRefId,
+      created_at: '2026-12-09T00:00:00.000Z',
+      input_fingerprint: computeStateReferenceFingerprint({
+        entityId,
+        stateId,
+        name: 'winter',
+        description: 'winter uniform',
+        baseRefId: originalRefId,
+      }),
+    };
+    await pool.query(`INSERT INTO entity_states(id,entity_id,name,description,reference_image)
+      VALUES($1,$2,'winter','winter uniform',$3::jsonb)`, [stateId, entityId, JSON.stringify(stateDescriptor)]);
     const references = buildReferenceService(database);
+    const entityRepository = new PostgresEntityRepository(database);
+    await expect(entityRepository.findResolvedReferenceImagesByAssignmentsAndUserId?.(
+      [{ entityId, stateId }], fixture.workId, fixture.userId, null,
+    )).resolves.toEqual([expect.objectContaining({ refId: stateDescriptor.ref_id, s3Key: stateS3Key })]);
     const targetRevision = await references.readAdoptionTargetRevision(fixture.userId, entityId, null);
     const artifactId = randomUUID(), generationJobId = randomUUID();
     await insertCompletedGeneration(pool, fixture, generationJobId, 'entity_generate');
@@ -180,13 +214,21 @@ dbDescribe('work agent human actions', () => {
     await pool.query(`UPDATE agent_runs SET status='failed',wait_reason=NULL,completed_at=NOW() WHERE id=$1`, [fixture.runId]);
     await actions.adopt(scope, artifactId, { expected_candidate_revision: 1,
       expected_target_revision: targetRevision, idempotency_key: randomUUID() });
-    expect((await pool.query(`SELECT jsonb_array_length(reference_images) AS count FROM reference_sets WHERE entity_id=$1`, [entityId])).rows[0].count)
-      .toBe(1);
+    expect((await pool.query(`SELECT reference_images,primary_ref_id FROM reference_sets WHERE entity_id=$1`, [entityId])).rows[0])
+      .toMatchObject({ reference_images: [expect.objectContaining({ ref_id: artifactId })], primary_ref_id: artifactId });
+    expect((await pool.query(`SELECT reference_image FROM entity_states WHERE id=$1`, [stateId])).rows[0].reference_image)
+      .toEqual(stateDescriptor);
+    await expect(entityRepository.findResolvedReferenceImagesByAssignmentsAndUserId?.(
+      [{ entityId, stateId }], fixture.workId, fixture.userId, null,
+    )).resolves.toEqual([expect.objectContaining({ refId: null, s3Key: null })]);
     const preview = await actions.previewUndo(scope, fixture.runId);
     await actions.confirmUndo(scope, preview.undo_id, { digest: preview.digest,
       selected_change_ids: [artifactId], idempotency_key: randomUUID() });
-    expect((await pool.query(`SELECT jsonb_array_length(reference_images) AS count,status FROM reference_sets WHERE entity_id=$1`, [entityId])).rows[0])
-      .toEqual({ count: 0, status: 'empty' });
+    expect((await pool.query(`SELECT reference_images,primary_ref_id,status FROM reference_sets WHERE entity_id=$1`, [entityId])).rows[0])
+      .toEqual({ reference_images: [originalReference], primary_ref_id: originalRefId, status: 'partial' });
+    await expect(entityRepository.findResolvedReferenceImagesByAssignmentsAndUserId?.(
+      [{ entityId, stateId }], fixture.workId, fixture.userId, null,
+    )).resolves.toEqual([expect.objectContaining({ refId: stateDescriptor.ref_id, s3Key: stateS3Key })]);
   });
 });
 

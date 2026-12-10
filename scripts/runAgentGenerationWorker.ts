@@ -16,7 +16,8 @@ async function main(): Promise<void> {
   const queueUrl = env.WORK_CHAT_AGENT_QUEUE_URL;
   await startAttestedRuntime({ attest: () => attestRuntimeSchema(db), start: async (attested) => {
     assertAttestedRuntimeCapabilities(attested, env);
-    const runtime = createWorkChatAgentRuntime(env, db, attested.repositoryProfile);
+    const runtime = createWorkChatAgentRuntime(env, db, attested.repositoryProfile,
+      { budgetPolicyV2Available: attested.capabilities.orihimeBudgetPolicyV2 === true });
     if (runtime === undefined) throw new ConfigurationError('Work chat agent is disabled');
     const dependencies = resolveWorkerDependencies({ agentGeneration: {
       storage: runtime.images, imageLoader: runtime.imageLoader,

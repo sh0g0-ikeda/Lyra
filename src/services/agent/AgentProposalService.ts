@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseClient, TransactionRunner } from '../../lib/db.js';
 import { ConflictError, NotFoundError, ValidationError } from '../../domain/errors/index.js';
-import { agentPresentationOperation, parseAgentCommand, type AgentCommand } from '../../domain/agent/AgentCommand.js';
+import { agentPresentationOperation, agentWorkActionTargetKind, parseAgentCommand, type AgentCommand } from '../../domain/agent/AgentCommand.js';
 import {
   AGENT_PROPOSAL_TTL_MS, canonicalHash, canonicalJson, validateCommandDependencies,
 } from '../../domain/agent/AgentPolicy.js';
@@ -408,20 +408,7 @@ export function targetType(command: AgentCommand): AgentProposalItemRecord['targ
 }
 
 export function snapshotKindForWorkAction(action: Extract<AgentCommand, { operation: 'execute_work_action' }>['payload']['action']): AgentResourceSnapshot['kind'] {
-  if (action === 'create_chapter' || action === 'quote_generation_batch' || action === 'accept_generation_batch'
-    || action === 'resume_generation_batch' || action === 'cancel_generation_batch' || action === 'get_generation_batch_status'
-    || action === 'delete_work' || action === 'list_work_deletions' || action === 'get_work_deletion_status'
-    || action === 'cancel_job' || action === 'retry_job' || action === 'hide_job') return 'work';
-  if (action === 'delete_chapter' || action === 'move_chapter' || action === 'create_episode') return 'chapter';
-  if (action === 'delete_episode' || action === 'move_episode' || action === 'create_scene'
-    || action === 'update_scene' || action === 'delete_scene' || action === 'export_episode'
-    || action === 'suggest_episode_characters' || action === 'estimate_episode_pages' || action === 'improve_episode_draft') return 'episode';
-  if (action === 'delete_entity' || action === 'create_entity_state' || action === 'update_entity_state' || action === 'show_entity_images'
-    || action === 'delete_entity_reference' || action === 'generate_entity_state_reference' || action === 'confirm_entity_state_reference'
-    || action === 'analyze_reference_attachment' || action === 'confirm_reference_attachment'
-    || action === 'select_primary_entity_reference' || action === 'apply_entity_appearance_review') return 'entity';
-  if (action === 'consult_story') return 'work';
-  return 'page';
+  return agentWorkActionTargetKind(action);
 }
 
 function targetTypeForWorkAction(action: Extract<AgentCommand, { operation: 'execute_work_action' }>['payload']['action']): AgentProposalItemRecord['targetType'] {

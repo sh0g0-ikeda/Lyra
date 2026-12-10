@@ -12,11 +12,11 @@ const scope = { actorUserId: userId, organizationId: null } as const;
 const now = new Date('2026-12-10T00:00:00.000Z');
 
 describe('OrihimeBudgetService', () => {
-  it('30%未満のmargin configを拒否する', () => {
+  it('15%未満のmargin configを拒否する', () => {
     expect(() => new OrihimeBudgetService(fakeRepository(), {
       verifiedRevenueFloorMicroJpyPerCredit: 10_000_000n,
-      marginBasisPoints: 2_999,
-      initialPromoCredits: 5,
+      marginBasisPoints: 1_499,
+      initialPromoCredits: 50,
       verifiedAt: now,
       validUntil: new Date('2026-12-11T00:00:00.000Z'),
       pricingVersion: 'test-v1',
@@ -27,8 +27,8 @@ describe('OrihimeBudgetService', () => {
     const repository = fakeRepository();
     const service = new OrihimeBudgetService(repository, {
       verifiedRevenueFloorMicroJpyPerCredit: 10_000_000n,
-      marginBasisPoints: 3_000,
-      initialPromoCredits: 5,
+      marginBasisPoints: 1_500,
+      initialPromoCredits: 50,
       verifiedAt: new Date('2026-12-10T00:00:00.001Z'),
       validUntil: new Date('2026-12-11T00:00:00.000Z'),
       pricingVersion: 'test-v1',
@@ -37,12 +37,12 @@ describe('OrihimeBudgetService', () => {
     expect(repository.fund).toHaveBeenCalledWith(scope, expect.anything(), expect.objectContaining({ paidMintAllowed: false }));
   });
 
-  it('verified floor期限切れでもfree判定のためrepositoryへpolicyを渡す', async () => {
+  it('verified floor期限切れはrepositoryへ新規mint不可として渡す', async () => {
     const repository = fakeRepository();
     const service = new OrihimeBudgetService(repository, {
       verifiedRevenueFloorMicroJpyPerCredit: 10_000_000n,
-      marginBasisPoints: 3_000,
-      initialPromoCredits: 5,
+      marginBasisPoints: 1_500,
+      initialPromoCredits: 50,
       verifiedAt: new Date('2026-12-01T00:00:00.000Z'),
       validUntil: new Date('2026-12-09T23:59:59.999Z'),
       pricingVersion: 'test-v1',
@@ -57,17 +57,34 @@ describe('OrihimeBudgetService', () => {
     const service = serviceFor(repository);
     await service.ensure(scope);
     expect(repository.ensure).toHaveBeenCalledWith(scope, expect.objectContaining({
-      initialPromoCostCapMicroJpy: 35_000_000n,
+      policyVersion: 2,
+      fullBalanceCredits: 100,
+      initialPromoCostCapMicroJpy: 425_000_000n,
       autoChargeDefault: true,
     }));
   });
 
-  it('manual chargeは1..10 creditだけを許可する', async () => {
+  it('legacy policyは10credit fullと初期50%を維持する', async () => {
+    const repository = fakeRepository();
+    const service = serviceFor(repository);
+    await service.ensure(scope, 1);
+    expect(repository.ensure).toHaveBeenCalledWith(scope, expect.objectContaining({
+      policyVersion: 1,
+      fullBalanceCredits: 10,
+      marginBasisPoints: 1_500,
+      initialPromoCredits: 5,
+      initialPromoCostCapMicroJpy: 42_500_000n,
+    }));
+  });
+
+  it('manual charge上限はpolicy versionごとに10または100creditに固定する', async () => {
     const repository = fakeRepository();
     const service = serviceFor(repository);
     await expect(service.charge(scope, { credits: 0, idempotencyKey: randomUUID(), reason: 'manual' }))
       .rejects.toThrow('between 1 and 10');
-    await expect(service.charge(scope, { credits: 11, idempotencyKey: randomUUID(), reason: 'manual' }))
+    await expect(service.charge(scope, { credits: 101, idempotencyKey: randomUUID(), reason: 'manual' }))
+      .rejects.toThrow('between 1 and 100');
+    await expect(service.charge(scope, { credits: 11, idempotencyKey: randomUUID(), reason: 'manual' }, 1))
       .rejects.toThrow('between 1 and 10');
   });
 
@@ -76,7 +93,7 @@ describe('OrihimeBudgetService', () => {
     const service = serviceFor(repository);
     await expect(service.reserve(scope, {
       runId: randomUUID(), callId: randomUUID(), attempt: 1,
-      maximumCostMicroJpy: 70_000_001n, model: 'gpt-6.1-terra',
+      maximumCostMicroJpy: 850_000_001n, model: 'gpt-6.1-terra',
       rateMetadata: { pricing_version: 'test-v1' },
     })).rejects.toThrow('maximum exceeds full balance');
     expect(repository.reserve).not.toHaveBeenCalled();
@@ -95,8 +112,8 @@ describe('OrihimeBudgetService', () => {
 function serviceFor(repository: ReturnType<typeof fakeRepository>): OrihimeBudgetService {
   return new OrihimeBudgetService(repository, {
     verifiedRevenueFloorMicroJpyPerCredit: 10_000_000n,
-    marginBasisPoints: 3_000,
-    initialPromoCredits: 5,
+    marginBasisPoints: 1_500,
+    initialPromoCredits: 50,
     verifiedAt: new Date('2026-12-10T00:00:00.000Z'),
     validUntil: new Date('2026-12-11T00:00:00.000Z'),
     pricingVersion: 'test-v1',

@@ -1,6 +1,6 @@
 import type { z } from 'zod';
 import type {
-  OrihimeBalance, OrihimeChargeRequest, OrihimeChoiceDecision, OrihimeMessagesResponse,
+  OrihimeBalance, OrihimeChargeRequest, OrihimeChoiceDecision, OrihimeChoiceReply, OrihimeMessagesResponse,
   OrihimeSettingsRequest, orihimeCapabilitiesSchema,
 } from '../../../packages/api-contract/src/orihime.js';
 import type { AgentChat, AgentMessageReceipt, AgentRun, AgentSendMessage } from '../../../packages/api-contract/src/workAgent.js';
@@ -11,9 +11,10 @@ export interface OrihimeApplicationPort {
   capabilities(): z.infer<typeof orihimeCapabilitiesSchema>;
   resolve(scope: AgentActorScope, target: { type: 'episode'; id: string }): Promise<AgentChat>;
   messages(scope: AgentActorScope, chatId: string, query: { limit: number; cursor: string | null }): Promise<OrihimeMessagesResponse>;
-  send(scope: AgentActorScope, chatId: string, input: AgentSendMessage): Promise<AgentMessageReceipt>;
+  send(scope: AgentActorScope, chatId: string, input: AgentSendMessage, budgetPolicyVersion?: 1 | 2): Promise<AgentMessageReceipt>;
   decideChoice(scope: AgentActorScope, choiceId: string, input: OrihimeChoiceDecision): Promise<AgentRun>;
-  readBalance(scope: AgentActorScope): Promise<OrihimeBalance>;
-  updateSettings(scope: AgentActorScope, input: OrihimeSettingsRequest): Promise<OrihimeBalance>;
-  charge(scope: AgentActorScope, input: OrihimeChargeRequest): Promise<OrihimeBalance>;
+  replyToChoice(scope: AgentActorScope, choiceId: string, input: OrihimeChoiceReply): Promise<AgentRun>;
+  readBalance(scope: AgentActorScope, budgetPolicyVersion?: 1 | 2): Promise<OrihimeBalance>;
+  updateSettings(scope: AgentActorScope, input: OrihimeSettingsRequest, budgetPolicyVersion?: 1 | 2): Promise<OrihimeBalance>;
+  charge(scope: AgentActorScope, input: OrihimeChargeRequest, budgetPolicyVersion?: 1 | 2): Promise<OrihimeBalance>;
 }

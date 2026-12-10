@@ -53,11 +53,12 @@ describe('制作工程内の画面領域', () => {
   it('会話が自身でスクロールする場合に入力欄が履歴の外側へ固定される', async () => {
     let renderer: ReturnType<typeof create>;
     await act(async () => {
-      renderer = create(<Screen title="チャット" showHeader={false} scroll={false}
+      renderer = create(<Screen title="OrihimeAI" showHeader={false} scroll={false} bottomSafeArea={false}
         footer={React.createElement('composer')}>
         {React.createElement('conversation-list')}
       </Screen>);
     });
+    expect(renderer!.root.findByType('safe-area').props.edges).toEqual(['top', 'left', 'right']);
     expect(renderer!.root.findAllByType('scroll')).toHaveLength(0);
     const conversation = renderer!.root.findByType('conversation-list');
     const composer = renderer!.root.findByType('composer');

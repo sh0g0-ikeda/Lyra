@@ -4,7 +4,7 @@ import { OrihimePricingRecoveryService } from '../../../../src/services/agent/Or
 const now = new Date('2026-12-10T00:00:00Z');
 const snapshot = {
   budget: { pricingVersion: 'v2', verifiedAt: new Date('2026-12-09'), validUntil: new Date('2026-12-11'),
-    verifiedRevenueFloorMicroJpyPerCredit: 10000000n, marginBasisPoints: 3000 },
+    verifiedRevenueFloorMicroJpyPerCredit: 10000000n, marginBasisPoints: 1500 },
   provider: { version: 'v2', verifiedAt: new Date('2026-12-09'), validUntil: new Date('2026-12-11'),
     fxMicroJpyPerUsd: 180000000n, surchargeBasisPoints: 2100 },
 };

@@ -2,6 +2,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { colors, radius, spacing } from '@/constants/theme';
 import type { AgentChoiceCard, AgentRun } from '@/lib/agentApi';
+import { presentAssistantText } from '@/components/agent/presentAssistantText';
 
 interface AgentChoiceCardsProps {
   cards: AgentChoiceCard[];
@@ -17,19 +18,19 @@ export function AgentChoiceCards({ cards, busy, onChoose, runStatus }: AgentChoi
     <View style={styles.cards}>
       {cards.map((card) => (
         <View key={card.id} style={styles.card}>
-          <Text style={styles.prompt}>{card.prompt}</Text>
+          <Text style={styles.prompt}>{presentAssistantText(card.prompt)}</Text>
           <View style={styles.options}>
             {card.options.map((option) => (
               <Pressable
-                accessibilityLabel={option.label}
+                accessibilityLabel={presentAssistantText(option.label)}
                 accessibilityRole="button"
                 disabled={!active || busy(card.id)}
                 key={option.id}
                 onPress={() => onChoose(card, option.id)}
                 style={({ pressed }) => [styles.option, pressed && active ? styles.optionPressed : null, !active || busy(card.id) ? styles.disabled : null]}
               >
-                <Text style={styles.optionLabel}>{option.label}</Text>
-                {option.description === undefined ? null : <Text style={styles.description}>{option.description}</Text>}
+                <Text style={styles.optionLabel}>{presentAssistantText(option.label)}</Text>
+                {option.description === undefined ? null : <Text style={styles.description}>{presentAssistantText(option.description)}</Text>}
               </Pressable>
             ))}
           </View>

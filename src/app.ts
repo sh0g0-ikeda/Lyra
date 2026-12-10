@@ -946,7 +946,8 @@ function resolveDependencies(
   const fencedStateReferenceRuntime = dependencies.fencedStateReferenceRuntime ?? createFencedStateReferenceRuntime(env, db);
   const persistenceProfile = dependencies.attestedRuntime?.repositoryProfile ?? env.LYRA_PERSISTENCE_PROFILE;
   const generationBatchService = dependencies.generationBatchService ?? createGenerationBatchRuntime(env, db, persistenceProfile);
-  const agentRuntime = dependencies.agentService === undefined ? createWorkChatAgentRuntime(env,db,persistenceProfile) : undefined;
+  const agentRuntime = dependencies.agentService === undefined ? createWorkChatAgentRuntime(env,db,persistenceProfile,
+    { budgetPolicyV2Available: dependencies.attestedRuntime?.capabilities.orihimeBudgetPolicyV2 === true }) : undefined;
   const agentService = dependencies.agentService ?? agentRuntime?.application;
   const orihimeService = dependencies.orihimeService ?? agentRuntime?.orihime;
   const creditRepository = new PostgresCreditRepository(db, db);

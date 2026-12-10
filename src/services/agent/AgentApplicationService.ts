@@ -98,11 +98,11 @@ export class AgentApplicationService implements AgentApplicationPort {
     return this.enqueueMessage(scope, chatId, untrustedInput, false);
   }
 
-  public async sendOrihime(scope: AgentActorScope, chatId: string, untrustedInput: AgentSendMessage): Promise<AgentMessageReceipt> {
-    return this.enqueueMessage(scope, chatId, untrustedInput, true);
+  public async sendOrihime(scope: AgentActorScope, chatId: string, untrustedInput: AgentSendMessage, budgetPolicyVersion: 1 | 2 = 1): Promise<AgentMessageReceipt> {
+    return this.enqueueMessage(scope, chatId, untrustedInput, true, budgetPolicyVersion);
   }
 
-  private async enqueueMessage(scope: AgentActorScope, chatId: string, untrustedInput: AgentSendMessage, orihime: boolean): Promise<AgentMessageReceipt> {
+  private async enqueueMessage(scope: AgentActorScope, chatId: string, untrustedInput: AgentSendMessage, orihime: boolean, budgetPolicyVersion: 1 | 2 = 1): Promise<AgentMessageReceipt> {
     this.requireAdmission();
     const input = parse(agentSendMessageSchema, untrustedInput);
     const chat = await this.requireChat(scope, chatId);
@@ -118,7 +118,7 @@ export class AgentApplicationService implements AgentApplicationPort {
     const receipt = await this.dependencies.repository.enqueueUserMessage({ ...scope, chatId,
       clientRequestId: input.client_request_id, text: input.text, attachmentIds: input.attachment_ids,
       context: orihime ? { ...input.context, origin: 'orihime_v2' } : input.context,
-      ...(orihime ? { rejectWhileBusy: true } : {}) },
+      ...(orihime ? { rejectWhileBusy: true, budgetPolicyVersion } : {}) },
     async (client, attachmentIds) => {
       const found = await new PostgresAgentArtifactRepository(this.dependencies.database).listByIds(workScope, [...attachmentIds], client);
       if (found.length !== attachmentIds.length || found.some((artifact) => artifact.status === 'discarded' || artifact.s3Key === null)) {

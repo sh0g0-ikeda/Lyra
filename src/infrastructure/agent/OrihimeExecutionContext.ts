@@ -1,7 +1,10 @@
 import type { OrihimeStepProviderResultStore } from '../../repositories/OrihimeStepProviderResultRepository.js';
 import { OrihimeStepOpenAIMeter, withOrihimeStepReplayExecution } from '../openai/OrihimeStepOpenAIMeter.js';
 import { ConfigurationError } from '../../domain/errors/index.js';
-import { OrihimePricingUnavailableError } from '../../domain/agent/OrihimeBudget.js';
+import {
+  ORIHIME_DEFAULT_MARGIN_BASIS_POINTS,
+  OrihimePricingUnavailableError,
+} from '../../domain/agent/OrihimeBudget.js';
 import type { Env } from '../../lib/env.js';
 import type { AgentExecutionContextPort } from '../../services/agent/AgentRunProcessor.js';
 import type { OrihimeBudgetPolicyConfig, OrihimeBudgetService } from '../../services/agent/OrihimeBudgetService.js';
@@ -48,7 +51,8 @@ export function createOrihimeRuntimeConfig(environment: Env): { budget: OrihimeB
   // cannot take the released mobile API or ordinary editor offline.
   return {
     budget: { verifiedRevenueFloorMicroJpyPerCredit: BigInt(environment.ORIHIME_CREDIT_REVENUE_FLOOR_MICRO_JPY),
-      marginBasisPoints: 3000, initialPromoCredits: 5, pricingVersion: environment.ORIHIME_PRICING_VERSION, verifiedAt, validUntil },
+      marginBasisPoints: ORIHIME_DEFAULT_MARGIN_BASIS_POINTS, initialPromoCredits: 50,
+      pricingVersion: environment.ORIHIME_PRICING_VERSION, verifiedAt, validUntil },
     provider: { fxMicroJpyPerUsd: BigInt(environment.ORIHIME_PROVIDER_FX_MICRO_JPY_PER_USD),
       surchargeBasisPoints: environment.ORIHIME_PROVIDER_SURCHARGE_BPS,
       version: environment.ORIHIME_PRICING_VERSION, verifiedAt, validUntil },

@@ -46,6 +46,17 @@ pgDescribe('制作エージェントの作品内文脈取得', () => {
   function reader(): AgentContextService {
     return new AgentContextService(db, { signedUrl: async (key) => `https://signed.invalid/${key}`, artifact: async () => { throw new Error('unexpected artifact'); } });
   }
+  it('編集ツールの入力仕様はv2の認可済み作品だけで取得でき書込みしない', async () => {
+    const f = await fixture(); const other = await fixture();
+    const service = new AgentContextService(db, { signedUrl: async () => '', artifact: async () => { throw new Error('unused'); } }, 'canonical', () => true);
+    const request = { tool: 'get_tool_schema' as const, target_id: null, query: 'autofill_episode_pages_from_story', cursor: null };
+    const result = await service.read(f, request);
+    expect(result).toMatchObject({ data: { source: 'tool_schema', operation: 'autofill_episode_pages_from_story', command_schema: { type: 'object' } }, images: [] });
+    await expect(service.read({ ...f, workId: other.workId }, request)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(reader().read(f, request)).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+    expect((await pool.query('SELECT id FROM generation_jobs WHERE user_id=$1', [f.actorUserId])).rows).toHaveLength(0);
+    expect((await pool.query('SELECT id FROM credit_ledger WHERE user_id=$1', [f.actorUserId])).rows).toHaveLength(0);
+  });
   it('v2のジョブ検索は同じ作品だけを返し内部paramsや別作品のジョブを漏らさない', async () => {
     const f = await fixture(); const other = await fixture(); const ownJob = randomUUID(), otherJob = randomUUID();
     for (const [jobId, actor, pageId] of [[ownJob, f.actorUserId, f.page], [otherJob, f.actorUserId, other.page]]) {

@@ -1,8 +1,10 @@
 import { AppError, ValidationError } from '../errors/index.js';
 
-export const ORIHIME_PERCENT_PER_LYRA_CREDIT = 10;
-export const ORIHIME_FULL_BALANCE_CREDITS = 10;
-export const ORIHIME_DEFAULT_MARGIN_BASIS_POINTS = 3_000;
+export const ORIHIME_PERCENT_PER_LYRA_CREDIT = 1;
+export const ORIHIME_FULL_BALANCE_CREDITS = 100;
+export const ORIHIME_DEFAULT_MARGIN_BASIS_POINTS = 1_500;
+export const ORIHIME_LEGACY_FULL_BALANCE_CREDITS = 10;
+export const ORIHIME_LEGACY_INITIAL_PROMO_CREDITS = 5;
 const BASIS_POINTS = 10_000n;
 const ONE_MILLION = 1_000_000n;
 
@@ -135,14 +137,20 @@ export function mintPaidCostCapMicroJpy(revenueMicroJpy: bigint, marginBasisPoin
 
 export function creditsRequiredForFullRefill(input: {
   availableCreditMicrounits: bigint;
+  fullBalanceCredits?: number;
 }): { credits: number; resultingAvailableCreditMicrounits: bigint } {
   assertNonnegative(input.availableCreditMicrounits, 'Orihime available credit basis');
-  const full = BigInt(ORIHIME_FULL_BALANCE_CREDITS) * ONE_MILLION;
+  const fullBalanceCredits = input.fullBalanceCredits ?? ORIHIME_FULL_BALANCE_CREDITS;
+  if (!Number.isSafeInteger(fullBalanceCredits) || fullBalanceCredits < 1
+    || fullBalanceCredits > ORIHIME_FULL_BALANCE_CREDITS) {
+    throw new ValidationError('Orihime full balance credit count is invalid');
+  }
+  const full = BigInt(fullBalanceCredits) * ONE_MILLION;
   if (input.availableCreditMicrounits >= full) {
     return { credits: 0, resultingAvailableCreditMicrounits: input.availableCreditMicrounits };
   }
   const credits = Number(ceilDiv(full - input.availableCreditMicrounits, ONE_MILLION));
-  if (!Number.isSafeInteger(credits) || credits < 1 || credits > ORIHIME_FULL_BALANCE_CREDITS) {
+  if (!Number.isSafeInteger(credits) || credits < 1 || credits > fullBalanceCredits) {
     throw new ValidationError('Orihime refill credit count is invalid');
   }
   return {

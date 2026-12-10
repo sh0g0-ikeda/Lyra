@@ -137,6 +137,8 @@ export interface EntityReferenceRepository {
     expectedUpdatedAt?: string;
     /** Internal agent adoption fence; public confirm callers omit it. */
     expectedEntityUpdatedAt?: string;
+    /** Internal-only: explicit agent candidate adoption replaces the active set. */
+    persistenceMode?: 'merge' | 'replace';
   }, transactionClient?: DatabaseClient): Promise<EntityReferenceSet | null>;
   deleteReferenceImage(input: {
     entityId: string;
@@ -681,6 +683,7 @@ export class PostgresEntityRepository
     promptSupplement?: string | null;
     expectedUpdatedAt?: string;
     expectedEntityUpdatedAt?: string;
+    persistenceMode?: 'merge' | 'replace';
   }, boundClient?: DatabaseClient): Promise<EntityReferenceSet | null> {
     const runner = boundClient === undefined
       ? this.transactionRunner?.transaction.bind(this.transactionRunner) ?? this.client.transaction?.bind(this.client)
@@ -733,14 +736,13 @@ export class PostgresEntityRepository
         return null;
       }
 
-      const mergedImages = mergeReferenceImages(
-        parseReferenceImages(currentRow.reference_images),
-        input.images,
-      );
-      const primaryRefId = mergedImages.some((image) => image.refId === input.primaryRefId)
+      const nextImages = input.persistenceMode === 'replace'
+        ? [...input.images]
+        : mergeReferenceImages(parseReferenceImages(currentRow.reference_images),input.images);
+      const primaryRefId = nextImages.some((image) => image.refId === input.primaryRefId)
         ? input.primaryRefId
-        : mergedImages[0]?.refId ?? null;
-      const referenceSetStatus = deriveReferenceSetStatus(mergedImages.length);
+        : nextImages[0]?.refId ?? null;
+      const referenceSetStatus = deriveReferenceSetStatus(nextImages.length);
 
       const updatedReferenceSet = await transactionClient.query<EntityReferenceSetRow>(
         `
@@ -776,7 +778,7 @@ export class PostgresEntityRepository
         [
           input.entityId,
           input.userId,
-          JSON.stringify(mergedImages.map(toReferenceImageRecord)),
+          JSON.stringify(nextImages.map(toReferenceImageRecord)),
           primaryRefId,
           referenceSetStatus,
           input.organizationId ?? null,
@@ -818,7 +820,7 @@ export class PostgresEntityRepository
           input.userId,
           input.promptSupplement !== undefined,
           input.promptSupplement ?? null,
-          mergedImages.length === 0 ? 'draft' : 'ready',
+          nextImages.length === 0 ? 'draft' : 'ready',
           input.organizationId ?? null,
         ],
       );

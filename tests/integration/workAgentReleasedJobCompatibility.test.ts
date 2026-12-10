@@ -27,7 +27,7 @@ const postgresTestTarget = (() => {
   if (process.env.APP_ENV !== 'test' || databaseUrl === undefined) return false;
   try {
     const url = new URL(databaseUrl);
-    const localPort = ['15432', '15433', '15435', '15436'].includes(url.port);
+    const localPort = ['15432', '15433', '15435', '15436', '55468'].includes(url.port);
     const ciPort = process.env.CI === 'true'
       && process.env.GITHUB_ACTIONS === 'true'
       && ['5432', '5433'].includes(url.port);

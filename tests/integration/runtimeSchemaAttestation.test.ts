@@ -12,6 +12,7 @@ import {
   describeRuntimeSchema,
   prepareCanonicalRuntimeSchema,
   readRuntimeSchemaCatalog,
+  ORIHIME_BUDGET_POLICY_RUNTIME_MIGRATIONS,
   ORIHIME_BUDGET_RUNTIME_MIGRATIONS,
   WORK_CHAT_AGENT_RUNTIME_MIGRATIONS,
   WORK_BOOTSTRAP_RUNTIME_MIGRATIONS,
@@ -179,6 +180,7 @@ describePostgres('runtime schema attestation PostgreSQL boundary', () => {
     await withPostgresTestMigrationLock(admin, () => runPendingMigrations(database));
     const runtime = await attestRuntimeSchema(database);
     expect(runtime.capabilities).toHaveProperty('stripeCreditGrantEvidence', true);
+    expect(runtime.capabilities).toHaveProperty('orihimeBudgetPolicyV2', true);
     expect(() => assertAttestedRuntimeCapabilities(runtime, { ORIHIME_ENABLED: true })).not.toThrow();
     expect(() => assertAttestedRuntimeCapabilities(runtime, { ORIHIME_DRAIN_ENABLED: true })).not.toThrow();
     await pool.query(`CREATE OR REPLACE FUNCTION lyra_guard_stripe_credit_grant_evidence()
@@ -305,7 +307,23 @@ describePostgres('runtime schema attestation PostgreSQL boundary', () => {
       const afterStripeEvidence = await attestRuntimeSchema(database);
       expect(afterStripeEvidence.repositoryProfile).toBe(before.repositoryProfile);
       expect(afterStripeEvidence.capabilities).toHaveProperty('stripeCreditGrantEvidence', true);
+      expect(afterStripeEvidence.capabilities.orihimeBudgetPolicyV2).toBeUndefined();
       expect(() => assertAttestedRuntimeCapabilities(afterStripeEvidence, { ORIHIME_ENABLED: true })).not.toThrow();
+      await copyFile(
+        join(process.cwd(), 'migrations', '064_expand_orihime_budget_policy.sql'),
+        join(directory, '064_expand_orihime_budget_policy.sql'),
+      );
+      await withPostgresTestMigrationLock(admin, () => runPendingMigrations(database, { migrationsDir: directory }));
+      const afterBudgetPolicy = await attestRuntimeSchema(database);
+      expect(afterBudgetPolicy.repositoryProfile).toBe(before.repositoryProfile);
+      expect(afterBudgetPolicy.capabilities).toHaveProperty('orihimeBudgetPolicyV2', true);
+      expect(ORIHIME_BUDGET_POLICY_RUNTIME_MIGRATIONS.slice(-3)).toEqual([
+        '062_add_orihime_budget.sql',
+        '063_add_stripe_credit_grant_evidence.sql',
+        '064_expand_orihime_budget_policy.sql',
+      ]);
+      await pool.query('ALTER TABLE agent_runs DROP CONSTRAINT agent_runs_orihime_budget_policy_version_check');
+      await expect(attestRuntimeSchema(database)).rejects.toThrow('SCHEMA_UNSUPPORTED');
     } finally { await rm(directory, { recursive: true, force: true }); }
   }, 120_000);
 

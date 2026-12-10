@@ -3,6 +3,8 @@ import { z } from 'zod';
 import {
   orihimeBalanceResponseSchema, orihimeCapabilitiesSchema, orihimeChargeRequestSchema,
   orihimeChoiceDecisionSchema, orihimeMessagesResponseSchema, orihimeSettingsRequestSchema,
+  orihimeBalanceV2ResponseSchema, orihimeChargeV2RequestSchema,
+  orihimeChoiceReplySchema,
 } from '../../packages/api-contract/src/orihime.js';
 import { AGENT_MAX_UPLOAD_BYTES, agentChatSchema, agentMessageReceiptSchema, agentRunSchema, agentSendMessageSchema } from '../../packages/api-contract/src/workAgent.js';
 import { NotFoundError, ValidationError } from '../domain/errors/index.js';
@@ -16,6 +18,7 @@ import { parseOptionalOrganizationId, requireOrganizationCapability } from './or
 import { readJsonBody, REQUEST_BODY_LIMITS } from './requestBody.js';
 
 const identifier = z.string().uuid();
+const budgetPolicySchema = z.enum(['1', '2']).default('1');
 const resolveSchema = z.object({ scope: z.object({ type: z.literal('episode'), id: identifier }).strict() }).strict();
 const messageQuerySchema = z.object({ limit: z.coerce.number().int().min(1).max(100).default(100), cursor: z.string().regex(/^\d+$/u).max(256).nullable().default(null) }).strict();
 
@@ -35,7 +38,7 @@ export function createOrihimeRoutes(dependencies: AgentRouteDependencies): Hono<
   });
   app.post('/v2/chats/:id/messages', async (c) => {
     const scope = await actorScope(c, dependencies); const input = parse(agentSendMessageSchema, await body(c));
-    return c.json(assertMobileResponseContract(agentMessageReceiptSchema, await service(dependencies).send(scope, parse(identifier, c.req.param('id')), input)), 202);
+    return c.json(assertMobileResponseContract(agentMessageReceiptSchema, await service(dependencies).send(scope, parse(identifier, c.req.param('id')), input, budgetPolicy(c))), 202);
   });
   app.post('/v2/choices/:id/decision', async (c) => {
     const scope = await actorScope(c, dependencies); const input = parse(orihimeChoiceDecisionSchema, await body(c));
@@ -43,17 +46,33 @@ export function createOrihimeRoutes(dependencies: AgentRouteDependencies): Hono<
   });
   app.get('/orihime/balance', async (c) => {
     const scope = await actorScope(c, dependencies);
-    return c.json(assertMobileResponseContract(orihimeBalanceResponseSchema, { balance: await service(dependencies).readBalance(scope) }));
+    const version = budgetPolicy(c);
+    return c.json(assertMobileResponseContract(version === 2 ? orihimeBalanceV2ResponseSchema : orihimeBalanceResponseSchema,
+      { balance: await service(dependencies).readBalance(scope, version) }));
+  });
+  app.post('/v2/choices/:id/reply', async (c) => {
+    const scope = await actorScope(c, dependencies);
+    const input = parse(orihimeChoiceReplySchema, await body(c));
+    return c.json(assertMobileResponseContract(z.object({ run: agentRunSchema }).strict(),
+      { run: await service(dependencies).replyToChoice(scope, parse(identifier, c.req.param('id')), input) }));
   });
   app.put('/orihime/settings', async (c) => {
     const scope = await actorScope(c, dependencies, 'manage_billing'); const input = parse(orihimeSettingsRequestSchema, await body(c));
-    return c.json(assertMobileResponseContract(orihimeBalanceResponseSchema, { balance: await service(dependencies).updateSettings(scope, input) }));
+    const version = budgetPolicy(c);
+    return c.json(assertMobileResponseContract(version === 2 ? orihimeBalanceV2ResponseSchema : orihimeBalanceResponseSchema,
+      { balance: await service(dependencies).updateSettings(scope, input, version) }));
   });
   app.post('/orihime/charge', async (c) => {
-    const scope = await actorScope(c, dependencies, 'generate'); const input = parse(orihimeChargeRequestSchema, await body(c));
-    return c.json(assertMobileResponseContract(orihimeBalanceResponseSchema, { balance: await service(dependencies).charge(scope, input) }));
+    const scope = await actorScope(c, dependencies, 'generate'); const version = budgetPolicy(c);
+    const input = parse(version === 2 ? orihimeChargeV2RequestSchema : orihimeChargeRequestSchema, await body(c));
+    return c.json(assertMobileResponseContract(version === 2 ? orihimeBalanceV2ResponseSchema : orihimeBalanceResponseSchema,
+      { balance: await service(dependencies).charge(scope, input, version) }));
   });
   return app;
+}
+
+function budgetPolicy(c: Context<AppEnv>): 1 | 2 {
+  return parse(budgetPolicySchema, c.req.query('budget_policy')) === '2' ? 2 : 1;
 }
 
 async function actorScope(c: Context<AppEnv>, dependencies: AgentRouteDependencies,

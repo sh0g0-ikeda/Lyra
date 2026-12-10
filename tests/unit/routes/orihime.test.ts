@@ -9,6 +9,24 @@ const id = '11111111-1111-4111-8111-111111111111';
 const balance = { balance_percent: 50, carry_percent: 0, auto_charge_enabled: true,
   available_lyra_credits: 30, credits_per_full_charge: 10, percent_per_credit: 10,
   can_manage_settings: true, can_charge: true };
+
+describe('OrihimeAI料金バージョンの互換性', () => {
+  it('新料金を明示したbalanceだけ100クレジット満タンの応答を受理する', async () => {
+    const readBalance = vi.fn(async () => ({ ...balance, credits_per_full_charge: 100, percent_per_credit: 1 }));
+    const routes = app({ orihime: { readBalance } });
+    const result = await routes.request('/api/agent/orihime/balance?budget_policy=2');
+    expect(result.status).toBe(200);
+    expect(await result.json()).toMatchObject({ balance: { credits_per_full_charge: 100, percent_per_credit: 1 } });
+    expect(readBalance).toHaveBeenCalledWith({ actorUserId: id, organizationId: null }, 2);
+  });
+
+  it('不明な料金バージョンの場合に旧料金へ黙ってフォールバックしない', async () => {
+    const readBalance = vi.fn(async () => balance);
+    const result = await app({ orihime: { readBalance } }).request('/api/agent/orihime/balance?budget_policy=99');
+    expect(result.status).toBe(422);
+    expect(readBalance).not.toHaveBeenCalled();
+  });
+});
 const auth: MiddlewareHandler<AppEnv> = async (c, next) => {
   c.set('user', { id, supabaseId: id, email: 'test@example.test', displayName: null, planCode: 'free' });
   await next();
@@ -25,6 +43,34 @@ function app(options: { orihime?: unknown; organizationService?: unknown; authen
 function post(body: unknown): RequestInit { return { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }; }
 
 describe('Orihime追加ルート', () => {
+  it('候補への自由回答の場合に本人のscopeと検証済み入力だけを渡す', async () => {
+    const replyToChoice = vi.fn(async () => ({ id, chat_id: id, request_message_id: id,
+      status: 'queued', wait_reason: null, state_version: 3, proposal: null, steps: [],
+      candidates: [], error: null, can_undo: false,
+      created_at: '2026-12-10T00:00:00.000Z', updated_at: '2026-12-10T00:00:00.000Z' }));
+    const input = { text: '違う方向性を考えたい', expected_version: 2,
+      choice_digest: 'a'.repeat(64), idempotency_key: id };
+    const routes = app({ orihime: { replyToChoice } });
+    expect((await routes.request(`/api/agent/v2/choices/${id}/reply`, post(input))).status).toBe(200);
+    expect(replyToChoice).toHaveBeenCalledWith({ actorUserId: id, organizationId: null }, id, input);
+    for (const text of ['', '  ', 'a'.repeat(2001)]) {
+      expect((await routes.request(`/api/agent/v2/choices/${id}/reply`, post({ ...input, text }))).status).toBe(422);
+    }
+    expect((await routes.request(`/api/agent/v2/choices/${id}/reply`, post({ ...input, option_id: id }))).status).toBe(422);
+    expect((await app({ authenticated: false, orihime: { replyToChoice } })
+      .request(`/api/agent/v2/choices/${id}/reply`, post(input))).status).toBe(401);
+    expect(replyToChoice).toHaveBeenCalledTimes(1);
+  });
+
+  it('新料金チャージは100まで受け付けても旧料金の上限10は変えない', async () => {
+    const charge = vi.fn(async () => ({ ...balance, credits_per_full_charge: 100, percent_per_credit: 1 }));
+    const routes = app({ orihime: { charge } });
+    expect((await routes.request('/api/agent/orihime/charge?budget_policy=2', post({ credits: 100, idempotency_key: id }))).status).toBe(200);
+    expect((await routes.request('/api/agent/orihime/charge', post({ credits: 100, idempotency_key: id }))).status).toBe(422);
+    expect((await routes.request('/api/agent/orihime/charge?budget_policy=2', post({ credits: 101, idempotency_key: id }))).status).toBe(422);
+    expect(charge).toHaveBeenCalledOnce();
+  });
+
   it('新機能が無効の場合に旧capabilitiesの形を維持しv2だけ無効を返す', async () => {
     const routes = app();
     const old = await (await routes.request('/api/agent/capabilities')).json();
@@ -48,7 +94,7 @@ describe('Orihime追加ルート', () => {
     const result = await routes.request(`/api/agent/orihime/balance?organization_id=${id}`);
     expect(result.status).toBe(200);
     expect(await result.json()).toEqual({ balance });
-    expect(readBalance).toHaveBeenCalledWith({ actorUserId: id, organizationId: id });
+    expect(readBalance).toHaveBeenCalledWith({ actorUserId: id, organizationId: id }, 1);
     expect(requireMembership).toHaveBeenCalledWith(id, id, 'edit_work');
   });
 
@@ -57,7 +103,7 @@ describe('Orihime追加ルート', () => {
     const routes = app({ orihime: { charge }, organizationService: { requireMembership } });
     expect((await routes.request(`/api/agent/orihime/charge?organization_id=${id}`, post({ credits: 1, idempotency_key: id }))).status).toBe(200);
     expect(requireMembership).toHaveBeenCalledWith(id, id, 'generate');
-    expect(charge).toHaveBeenCalledWith({ actorUserId: id, organizationId: id }, { credits: 1, idempotency_key: id });
+    expect(charge).toHaveBeenCalledWith({ actorUserId: id, organizationId: id }, { credits: 1, idempotency_key: id }, 1);
     for (const credits of [0, 11, 0.5]) expect((await routes.request('/api/agent/orihime/charge', post({ credits, idempotency_key: id }))).status).toBe(422);
     expect((await routes.request('/api/agent/orihime/charge', post({ credits: 1, idempotency_key: id, actorUserId: id }))).status).toBe(422);
     expect(charge).toHaveBeenCalledTimes(1);

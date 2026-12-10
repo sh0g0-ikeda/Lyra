@@ -3,6 +3,8 @@ import {
   OrihimeBudgetHeldError,
   OrihimePricingUnavailableError,
   ORIHIME_FULL_BALANCE_CREDITS,
+  ORIHIME_LEGACY_FULL_BALANCE_CREDITS,
+  ORIHIME_LEGACY_INITIAL_PROMO_CREDITS,
 } from '../../domain/agent/OrihimeBudget.js';
 import { ValidationError } from '../../domain/errors/index.js';
 import type {
@@ -23,6 +25,8 @@ export interface OrihimeBudgetPolicyConfig {
 }
 
 export interface OrihimeBudgetPolicySnapshot {
+  policyVersion: OrihimeBudgetPolicyVersion;
+  fullBalanceCredits: number;
   costCapPerCreditMicroJpy: bigint;
   fullBalanceMicroJpy: bigint;
   initialPromoCostCapMicroJpy: bigint;
@@ -36,6 +40,9 @@ export interface OrihimeBudgetPolicySnapshot {
   autoChargeDefault: true;
 }
 
+export type OrihimeBudgetPolicyVersion = 1 | 2;
+export type OrihimeBudgetPolicies = Readonly<Record<OrihimeBudgetPolicyVersion, OrihimeBudgetPolicySnapshot>>;
+
 export class OrihimeBudgetService {
   public constructor(
     private readonly repository: OrihimeBudgetRepositoryPort,
@@ -45,8 +52,8 @@ export class OrihimeBudgetService {
     validateConfig(config);
   }
 
-  public async ensure(scope: OrihimeBudgetScope): Promise<OrihimeBudgetSnapshot> {
-    const policy = this.policy();
+  public async ensure(scope: OrihimeBudgetScope, policyVersion: OrihimeBudgetPolicyVersion = 2): Promise<OrihimeBudgetSnapshot> {
+    const policy = this.policy(policyVersion);
     requireFreshPricing(policy);
     return this.repository.ensure(scope, policy);
   }
@@ -59,18 +66,20 @@ export class OrihimeBudgetService {
     scope: OrihimeBudgetScope,
     enabled: boolean,
     idempotencyKey: string,
+    policyVersion: OrihimeBudgetPolicyVersion = 2,
   ): Promise<OrihimeBudgetSnapshot> {
     assertUuid(idempotencyKey, 'Orihime settings idempotency key');
-    return this.repository.updateAutoCharge(scope, enabled, idempotencyKey, this.policy());
+    return this.repository.updateAutoCharge(scope, enabled, idempotencyKey, this.policy(policyVersion));
   }
 
   public async charge(
     scope: OrihimeBudgetScope,
     input: { credits: number; idempotencyKey: string; reason: 'manual' | 'auto' },
+    policyVersion: OrihimeBudgetPolicyVersion = 2,
   ): Promise<OrihimeBudgetSnapshot> {
-    assertCreditCount(input.credits);
+    const policy = this.policy(policyVersion);
+    assertCreditCount(input.credits, policy.fullBalanceCredits);
     assertUuid(input.idempotencyKey, 'Orihime charge idempotency key');
-    const policy = this.policy();
     return this.repository.fund(scope, input, policy);
   }
 
@@ -100,16 +109,16 @@ export class OrihimeBudgetService {
     if (input.maximumCostMicroJpy <= 0n) throw new ValidationError('Orihime reservation must be positive');
     assertBoundedText(input.model, 'Orihime model', 256);
     assertBoundedJson(input.rateMetadata, 'Orihime rate metadata');
-    const policy = this.policy();
+    const policies = this.policies();
     if (input.outputBudget !== undefined) {
-      requireFreshPricing(policy);
+      requireFreshPricing(policies[2]);
       if (calculateOrihimeReservationCost(input.outputBudget,input.outputBudget.requestedOutputTokens) !== input.maximumCostMicroJpy) {
         throw new ValidationError('Orihime requested reservation cost does not match its output bound');
       }
-    } else if (input.maximumCostMicroJpy > policy.fullBalanceMicroJpy) {
+    } else if (input.maximumCostMicroJpy > policies[2].fullBalanceMicroJpy) {
       throw new ValidationError('Orihime reservation maximum exceeds full balance');
     }
-    return this.repository.reserve(scope, input, policy);
+    return this.repository.reserve(scope, input, policies);
   }
 
   public async settle(scope: OrihimeBudgetScope, reservationId: string, input: {
@@ -149,18 +158,29 @@ export class OrihimeBudgetService {
     return this.repository.release(scope, reservationId, input);
   }
 
-  private policy(): OrihimeBudgetPolicySnapshot {
+  private policies(): OrihimeBudgetPolicies {
+    return { 1: this.policy(1), 2: this.policy(2) };
+  }
+
+  private policy(policyVersion: OrihimeBudgetPolicyVersion): OrihimeBudgetPolicySnapshot {
+    const marginBasisPoints = this.config.marginBasisPoints;
+    const initialPromoCredits = policyVersion === 1
+      ? ORIHIME_LEGACY_INITIAL_PROMO_CREDITS : this.config.initialPromoCredits;
+    const fullBalanceCredits = policyVersion === 1
+      ? ORIHIME_LEGACY_FULL_BALANCE_CREDITS : ORIHIME_FULL_BALANCE_CREDITS;
     const costCapPerCreditMicroJpy = mintPaidCostCapMicroJpy(
       this.config.verifiedRevenueFloorMicroJpyPerCredit,
-      this.config.marginBasisPoints,
+      marginBasisPoints,
     );
     return {
+      policyVersion,
+      fullBalanceCredits,
       costCapPerCreditMicroJpy,
-      fullBalanceMicroJpy: costCapPerCreditMicroJpy * BigInt(ORIHIME_FULL_BALANCE_CREDITS),
-      initialPromoCostCapMicroJpy: costCapPerCreditMicroJpy * BigInt(this.config.initialPromoCredits),
-      initialPromoCredits: this.config.initialPromoCredits,
+      fullBalanceMicroJpy: costCapPerCreditMicroJpy * BigInt(fullBalanceCredits),
+      initialPromoCostCapMicroJpy: costCapPerCreditMicroJpy * BigInt(initialPromoCredits),
+      initialPromoCredits,
       verifiedRevenueFloorMicroJpyPerCredit: this.config.verifiedRevenueFloorMicroJpyPerCredit,
-      marginBasisPoints: this.config.marginBasisPoints,
+      marginBasisPoints,
       pricingVersion: this.config.pricingVersion,
       verifiedAt: this.config.verifiedAt,
       validUntil: this.config.validUntil,
@@ -175,7 +195,7 @@ function validateConfig(config: OrihimeBudgetPolicyConfig): void {
   if (config.verifiedRevenueFloorMicroJpyPerCredit <= 0n) {
     throw new ValidationError('Orihime verified credit floor must be positive');
   }
-  if (!Number.isSafeInteger(config.marginBasisPoints) || config.marginBasisPoints < 3_000 || config.marginBasisPoints >= 10_000) {
+  if (!Number.isSafeInteger(config.marginBasisPoints) || config.marginBasisPoints < 1_500 || config.marginBasisPoints >= 10_000) {
     throw new ValidationError('Orihime margin basis points are invalid');
   }
   if (!Number.isSafeInteger(config.initialPromoCredits) || config.initialPromoCredits < 1
@@ -193,9 +213,9 @@ function requireFreshPricing(policy: OrihimeBudgetPolicySnapshot): void {
   if (!policy.paidMintAllowed) throw new OrihimePricingUnavailableError('Orihime pricing verification has expired');
 }
 
-function assertCreditCount(credits: number): void {
-  if (!Number.isSafeInteger(credits) || credits < 1 || credits > ORIHIME_FULL_BALANCE_CREDITS) {
-    throw new ValidationError('Orihime charge credits must be between 1 and 10');
+function assertCreditCount(credits: number, maximumCredits: number): void {
+  if (!Number.isSafeInteger(credits) || credits < 1 || credits > maximumCredits) {
+    throw new ValidationError(`Orihime charge credits must be between 1 and ${maximumCredits}`);
   }
 }
 

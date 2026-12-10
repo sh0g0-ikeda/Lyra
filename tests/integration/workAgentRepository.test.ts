@@ -47,6 +47,50 @@ suite('work chat agent durable repository', () => {
     await database.query('DELETE FROM agent_chats');
   });
 
+  it('新料金の依頼は料金バージョンを固定し同じ冪等キーで旧料金へ変更できない', async () => {
+    const fixture = await seedPersonal();
+    const scope = { actorUserId: fixture.userId, organizationId: null };
+    const chat = await repository.resolveChat({ ...scope, scope: { type: 'episode', id: fixture.episodeId } });
+    const input = { ...scope, chatId: chat.id, clientRequestId: randomUUID(), text: '相談したい', attachmentIds: [],
+      context: { origin: 'orihime_v2' }, rejectWhileBusy: true, budgetPolicyVersion: 2 as const };
+    const receipt = await repository.enqueueUserMessage(input);
+    const row = (await database.query(`SELECT to_jsonb(r)->>'orihime_budget_policy_version' AS version FROM agent_runs r WHERE id=$1`, [receipt.run.id])).rows[0];
+    expect(row.version).toBe('2');
+    await expect(repository.enqueueUserMessage(input)).resolves.toMatchObject({ replayed: true, run: { id: receipt.run.id } });
+    await expect(repository.enqueueUserMessage({ ...input, budgetPolicyVersion: 1 })).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+
+  it('候補外の自由文回答でも同じ相談を再開し二重回答や別利用者の回答を拒否する', async () => {
+    const fixture = await seedPersonal();
+    const scope = { actorUserId: fixture.userId, organizationId: null };
+    const chat = await repository.resolveChat({ ...scope, scope: { type: 'episode', id: fixture.episodeId } });
+    const request = await repository.enqueueUserMessage({ ...scope, chatId: chat.id, clientRequestId: randomUUID(),
+      text: 'ストーリーを広げたい', attachmentIds: [], context: { origin: 'orihime_v2' }, rejectWhileBusy: true });
+    const claim = await repository.claimNextRun({ workerId: 'free-text-choice-test', leaseDurationMs: 30_000 });
+    const choices = new AgentChoiceService(repository);
+    const created = await choices.create({ claim: claim!, prompt: 'どんな方向にしますか？', choices: [
+      { label: '冒険', value: '冒険を広げたい' }, { label: '日常', value: '日常を深めたい' },
+    ] });
+    const reply = { choiceId: created.card.id, replyText: 'どちらでもなく、二人の対立から考えたい',
+      expectedVersion: created.card.version, digest: created.card.digest, idempotencyKey: randomUUID() };
+    const result = await choices.decide(scope, reply);
+    expect(result.run).toMatchObject({ id: request.run.id, status: 'queued', partialInfo: { choice_decision: { value: reply.replyText } } });
+    const unrelatedSequence = await database.query<{ latest_sequence: number }>(
+      'UPDATE agent_chats SET latest_sequence=latest_sequence+1 WHERE id=$1 RETURNING latest_sequence', [chat.id]);
+    await database.query(`INSERT INTO agent_chat_messages(chat_id,sequence,role,actor_user_id,text,attachment_ids,context,client_request_id,request_hash)
+      VALUES($1,$2,'user',$3,'別runの未来の話題','{}'::uuid[],$4::jsonb,$5::uuid,$6)`,
+    [chat.id, unrelatedSequence.rows[0]!.latest_sequence, fixture.userId,
+      JSON.stringify({ origin: 'orihime_choice', choice_id: randomUUID(), value: '混入してはいけない' }), randomUUID(), 'f'.repeat(64)]);
+    const resumed = await repository.findRequestContext({ ...scope, runId: request.run.id });
+    expect(resumed?.choiceFollowUps).toEqual([expect.objectContaining({ text: reply.replyText,
+      context: expect.objectContaining({ origin: 'orihime_choice', reply_text: reply.replyText, value: reply.replyText }) })]);
+    await expect(choices.decide(scope, reply)).resolves.toMatchObject({ replayed: true });
+    await expect(choices.decide(scope, { ...reply, replyText: '別の回答' })).rejects.toMatchObject({ code: 'CONFLICT' });
+    await expect(choices.decide({ ...scope, actorUserId: randomUUID() }, reply)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    const messages = await repository.listMessages({ ...scope, chatId: chat.id, limit: 10 });
+    expect(messages.filter(message => message.text === reply.replyText)).toHaveLength(1);
+  });
+
   it('同じscopeの同時resolveを1 chatへ収束し階層ごとに分離する', async () => {
     const fixture = await seedPersonal();
     const input = { actorUserId: fixture.userId, organizationId: null, scope: { type: 'work' as const, id: fixture.workId } };
@@ -280,12 +324,51 @@ suite('work chat agent durable repository', () => {
     const key = randomUUID();
     const decision = { choiceId: created.card.id, optionId: created.card.options[0]!.id,
       expectedVersion: created.card.version, digest: created.card.digest, idempotencyKey: key };
+    const blocker = await pool.connect();
+    await blocker.query('BEGIN');
+    await blocker.query(`SELECT id FROM agent_chat_messages
+      WHERE ((context->>'choice_card')::jsonb->>'id')=$1 FOR UPDATE`, [created.card.id]);
+    const unauthorized = choices.decide({ actorUserId: randomUUID(), organizationId: null }, decision)
+      .then(() => 'unexpected', (error: unknown) => typeof error === 'object' && error !== null && 'code' in error ? error.code : 'unknown');
+    let unauthorizedOutcome: unknown;
+    try {
+      unauthorizedOutcome = await Promise.race([unauthorized, new Promise((resolve) => setTimeout(() => resolve('blocked'), 500))]);
+    } finally {
+      await blocker.query('ROLLBACK');
+      blocker.release();
+    }
+    expect(unauthorizedOutcome).toBe('NOT_FOUND');
     const first = await choices.decide({ actorUserId: fixture.userId, organizationId: null }, decision);
     expect(first.run).toMatchObject({ id: receipt.run.id, status: 'queued', partialInfo: { choice_decision: { value: 'classic' } } });
+    const resumed = await repository.findRequestContext({ actorUserId: fixture.userId, organizationId: null, runId: receipt.run.id });
+    expect(resumed?.choiceFollowUps).toEqual([expect.objectContaining({ text: '王道',
+      context: expect.objectContaining({ origin: 'orihime_choice', option_id: decision.optionId, value: 'classic' }) })]);
     await expect(choices.decide({ actorUserId: fixture.userId, organizationId: null }, decision)).resolves.toMatchObject({ replayed: true });
     await expect(choices.decide({ actorUserId: fixture.userId, organizationId: null }, {
       ...decision, optionId: created.card.options[1]!.id,
     })).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+
+  it('choice確定とcancelが競合してもcancel後にrunを再開しない', async () => {
+    const fixture = await seedPersonal();
+    const scope = { actorUserId: fixture.userId, organizationId: null };
+    const chat = await repository.resolveChat({ ...scope, scope: { type: 'episode', id: fixture.episodeId } });
+    const receipt = await repository.enqueueUserMessage({ ...scope, chatId: chat.id, clientRequestId: randomUUID(),
+      text: '方向を決めたい', attachmentIds: [], context: { origin: 'orihime_v2' }, rejectWhileBusy: true });
+    const claim = await repository.claimNextRun({ workerId: 'choice-cancel-test', leaseDurationMs: 30_000 });
+    const choices = new AgentChoiceService(repository);
+    const created = await choices.create({ claim: claim!, prompt: '方向を選んでください', choices: [
+      { label: '王道', value: 'classic' }, { label: '意外性', value: 'twist' },
+    ] });
+    const [choice, cancellation] = await Promise.allSettled([
+      choices.decide(scope, { choiceId: created.card.id, optionId: created.card.options[0]!.id,
+        expectedVersion: created.card.version, digest: created.card.digest, idempotencyKey: randomUUID() }),
+      repository.requestCancellation({ ...scope, runId: receipt.run.id, idempotencyKey: randomUUID() }),
+    ]);
+    expect(cancellation.status).toBe('fulfilled');
+    expect(['fulfilled', 'rejected']).toContain(choice.status);
+    await expect(repository.findRun({ ...scope, runId: receipt.run.id })).resolves
+      .toMatchObject({ status: expect.stringMatching(/^(cancel_requested|cancelled)$/u) });
   });
 
   it('期限切れrunを再claimし古いleaseのcommitをfenceする', async () => {

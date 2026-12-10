@@ -97,10 +97,10 @@ describe('MainTabs dirty-state guard', () => {
     resolveDirtyEditors.mockReset();
   });
 
-  it('閲覧権限がある場合は編集・アセット・チャット・マイページを表示する', async () => {
+  it('閲覧権限がある場合は編集・アセット・OrihimeAI・マイページを表示する', async () => {
     await act(async () => { create(<MainTabs />); });
     expect(screenProps.map((screen) => screen.name)).toEqual(['Story', 'Characters', 'Chat', 'Account']);
-    expect(screenProps.map((screen) => screen.options.title)).toEqual(['編集', 'アセット', 'チャット', 'マイページ']);
+    expect(screenProps.map((screen) => screen.options.title)).toEqual(['編集', 'アセット', 'OrihimeAI', 'マイページ']);
     expect(navigatorProps?.screenOptions?.tabBarStyle).toMatchObject({ height: 106, paddingBottom: 43 });
   });
 
@@ -175,10 +175,10 @@ describe('MainTabs dirty-state guard', () => {
     expect(event.preventDefault).not.toHaveBeenCalled();
     expect(resolveDirtyEditors).not.toHaveBeenCalled();
   });
-  it('英語ではEdit・Assets・Chat・My Pageを表示する', async () => {
+  it('英語ではEdit・Assets・OrihimeAI・My Pageを表示する', async () => {
     language = 'en';
     await act(async () => { create(<MainTabs />); });
-    expect(screenProps.map((screen) => screen.options.title)).toEqual(['Edit', 'Assets', 'Chat', 'My Page']);
+    expect(screenProps.map((screen) => screen.options.title)).toEqual(['Edit', 'Assets', 'OrihimeAI', 'My Page']);
   });
 
   it('連続タップ後に未保存確認が完了した場合は最後のタブ要求だけを適用する', async () => {

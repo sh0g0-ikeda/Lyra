@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { OpenAIAgentPlanner } from '../../../../src/infrastructure/openai/OpenAIAgentPlanner.js';
 import { OpenAIClient } from '../../../../src/infrastructure/openai/OpenAIClient.js';
+import { ForbiddenError, NotFoundError, ValidationError } from '../../../../src/domain/errors/index.js';
 const id = '11111111-1111-4111-8111-111111111111';
 const operationId = '22222222-2222-4222-8222-222222222222';
 const pageId = '33333333-3333-4333-8333-333333333333';
@@ -12,6 +13,94 @@ const redHairProposal = { ...answer, kind: 'propose', message: '髪色だけを�
   payload_json: JSON.stringify({ structured_fields: { hair: { color: 'red' }, eyes: { color: 'blue' }, clothes: 'white shirt' } }), depends_on: [],
 }] };
 describe('画像と関連会話を読む制作エージェント', () => {
+  it('旧plannerの入力修復ではv2専用schema取得を呼ばず旧操作ガイドを使う', async () => {
+    const malformed = { ...redHairProposal, operations: [{ ...redHairProposal.operations[0], payload_json: '{' }] };
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(reply(malformed))
+      .mockResolvedValueOnce(reply(redHairProposal)).mockResolvedValueOnce(reply(redHairProposal));
+    const read = vi.fn(async (_request: { tool: string }) => ({ data: { source: 'official', target_id: id, content_json: '{}', next_cursor: null }, images: [] }));
+    const planner = new OpenAIAgentPlanner(new OpenAIClient({ apiKey: 'test-only', baseUrl: 'https://example.invalid', timeoutMs: 1000, fetchFn }), undefined, false);
+    await expect(planner.plan({ instruction: '髪を赤く', context: {}, images: [], read })).resolves.toMatchObject({ kind: 'propose' });
+    expect(read.mock.calls.every(([request]) => (request as { tool: string }).tool !== 'get_tool_schema')).toBe(true);
+    for (const call of fetchFn.mock.calls) expect(String(call[1]?.body)).not.toContain('get_tool_schema');
+  });
+  it('間違った階層のreadは非機密失敗とし公式episode scopeを読み直して再考する', async () => {
+    const wrongId = '55555555-5555-4555-8555-555555555555';
+    const readTurn = { ...answer, kind: 'read', reads: [{ tool: 'get_story', target_id: wrongId, query: 'chapter', cursor: null }] };
+    const proposal = { ...answer, kind: 'propose', summary: '自動入力', operations: [{ id: operationId, label: '自動入力',
+      operation: 'autofill_episode_pages_from_story', target_id: id, payload_json: JSON.stringify({ language: 'ja' }), depends_on: [] }] };
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(reply(readTurn)).mockResolvedValueOnce(reply(proposal));
+    const read = vi.fn(async (request: { target_id: string | null; query: string }) => {
+      if (request.target_id === wrongId) throw new NotFoundError('secret foreign row');
+      return { data: { source: 'official', target_id: id, content_json: '{}', next_cursor: null }, images: [] };
+    });
+    const planner = new OpenAIAgentPlanner(new OpenAIClient({ apiKey: 'test-only', baseUrl: 'https://example.invalid', timeoutMs: 1000, fetchFn }));
+    await expect(planner.plan({ instruction: 'ストーリーから自動入力', context: { scope: { type: 'episode', id } }, images: [], read }))
+      .resolves.toMatchObject({ kind: 'propose', operations: [{ command: { target_id: id } }] });
+    expect(read).toHaveBeenCalledWith({ tool: 'get_story', target_id: id, query: 'episode', cursor: null });
+    expect(String(fetchFn.mock.calls[1]?.[1]?.body)).not.toContain('secret foreign row');
+  });
+
+  it('不正readを繰り返してもrepair上限を越えない', async () => {
+    const wrongId = '55555555-5555-4555-8555-555555555555';
+    const turn = { ...answer, kind: 'read', reads: [{ tool: 'get_story', target_id: wrongId, query: 'episode', cursor: null }] };
+    const fetchFn = vi.fn<typeof fetch>(async () => reply(turn));
+    const read = vi.fn(async (request: { target_id: string | null }) => {
+      if (request.target_id === wrongId) throw new ValidationError('bad target');
+      return { data: { source: 'official', target_id: id, content_json: '{}', next_cursor: null }, images: [] };
+    });
+    const planner = new OpenAIAgentPlanner(new OpenAIClient({ apiKey: 'test-only', baseUrl: 'https://example.invalid', timeoutMs: 1000, fetchFn }));
+    await expect(planner.plan({ instruction: '自動入力', context: { scope: { type: 'episode', id } }, images: [], read })).rejects.toThrow('read target');
+    expect(fetchFn.mock.calls.length).toBeLessThanOrEqual(3);
+  });
+
+  it('認可失敗はread失敗に隠さず即座拒否する', async () => {
+    const turn = { ...answer, kind: 'read', reads: [{ tool: 'get_story', target_id: id, query: 'episode', cursor: null }] };
+    const fetchFn = vi.fn<typeof fetch>(async () => reply(turn));
+    const planner = new OpenAIAgentPlanner(new OpenAIClient({ apiKey: 'test-only', baseUrl: 'https://example.invalid', timeoutMs: 1000, fetchFn }));
+    await expect(planner.plan({ instruction: '自動入力', context: { scope: { type: 'episode', id } }, images: [],
+      read: vi.fn(async () => { throw new ForbiddenError(); }) })).rejects.toBeInstanceOf(ForbiddenError);
+    expect(fetchFn).toHaveBeenCalledOnce();
+  });
+  it('execute_work_actionの不完全inputは公式schemaを読んで再提案させる', async () => {
+    const malformed = { ...answer, kind: 'propose', summary: '状態更新', operations: [{ id: operationId, label: '状態更新',
+      operation: 'execute_work_action', target_id: id, payload_json: JSON.stringify({ action: 'update_entity_state', input: { name: '夜' } }), depends_on: [] }] };
+    const corrected = { ...malformed, operations: [{ ...malformed.operations[0],
+      payload_json: JSON.stringify({ action: 'update_entity_state', state_id: pageId, input: { name: '夜' } }) }] };
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(reply(malformed)).mockResolvedValueOnce(reply(corrected)).mockResolvedValueOnce(reply(corrected));
+    const read = vi.fn(async (request: { tool: string; target_id: string | null }) => request.tool === 'get_tool_schema'
+      ? { data: { source: 'official_tool_schema', operation: 'update_entity_state', input_schema: {} }, images: [] }
+      : { data: { source: 'official', target_id: request.target_id, content_json: '{}', next_cursor: null }, images: [] });
+    const planner = new OpenAIAgentPlanner(new OpenAIClient({ apiKey: 'test-only', baseUrl: 'https://example.invalid', timeoutMs: 1000, fetchFn }));
+    await expect(planner.plan({ instruction: '状態を更新', context: { scope: { type: 'episode', id } }, images: [], read }))
+      .resolves.toMatchObject({ kind: 'propose', operations: [{ command: { payload: { action: 'update_entity_state', state_id: pageId } } }] });
+    expect(read).toHaveBeenCalledWith({ tool: 'get_tool_schema', target_id: null, query: 'update_entity_state', cursor: null });
+  });
+
+  it('不正proposalの再提案もrepair上限で停止する', async () => {
+    const malformed = { ...answer, kind: 'propose', summary: '状態更新', operations: [{ id: operationId, label: '状態更新',
+      operation: 'execute_work_action', target_id: id, payload_json: JSON.stringify({ action: 'update_entity_state', input: {} }), depends_on: [] }] };
+    const fetchFn = vi.fn<typeof fetch>(async () => reply(malformed));
+    const planner = new OpenAIAgentPlanner(new OpenAIClient({ apiKey: 'test-only', baseUrl: 'https://example.invalid', timeoutMs: 1000, fetchFn }));
+    await expect(planner.plan({ instruction: '状態を更新', context: {}, images: [],
+      read: vi.fn(async () => ({ data: { source: 'official_tool_schema', input_schema: {} }, images: [] })) })).rejects.toThrow('supported tool input');
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+  });
+  it('ストーリー相談の応答に構造化された方向性候補がある場合に本文だけへ捨てず選択ボタンを返す', async () => {
+    const choices = [
+      { label: '友情を深める', value: '友情が深まる方向を一緒に考えたい', description: '対立から信頼へ進む' },
+      { label: '謎を追う', value: '世界の謎を追う方向を考えたい', description: '小さな違和感を伏線にする' },
+      { label: '家族と向き合う', value: '家族との関係が変わる方向を考えたい', description: 'すれ違いを対話でほどく' },
+      { label: '小さな旅に出る', value: '身近な場所への旅を広げたい', description: '日常の外で新しい発見をする' },
+    ];
+    const fetchFn = vi.fn<typeof fetch>(async () => reply({ ...answer, choices }));
+    const planner = new OpenAIAgentPlanner(new OpenAIClient({ apiKey: 'test-only', baseUrl: 'https://example.invalid', timeoutMs: 1000, fetchFn }));
+    const read = vi.fn();
+    await expect(planner.plan({ instruction: 'この先の話を一緒に広げたい', context: {}, images: [], read }))
+      .resolves.toMatchObject({ kind: 'choose', message: answer.message, choices, operations: [] });
+    expect(read).not.toHaveBeenCalled();
+    expect(fetchFn).toHaveBeenCalledOnce();
+  });
+
   it.each([true, false])('creative=%sでもstrict APIへ全field必須のschemaを送りunused nullを受理する', async (creativeToolsEnabled) => {
     const fetchFn = vi.fn<typeof fetch>(async (_url, init) => {
       const payload = JSON.parse(String(init?.body)) as { text: { format: { schema: unknown } } };
