@@ -144,10 +144,11 @@ Evidence is retained under `.tmp/orihime-live-smoke/` without credentials.
    database data changed; credentials stayed in memory. Historical Stripe records
    lack grant metadata, and historical store events lack verified price evidence.
    The user could not confirm manual grants as all free, so these remain unknown;
-   existing Lyra balances and ordinary spending remain unchanged. Automatic approval
-   review separately rejected reading configured prices through the Stripe API as
-   beyond the approved DB aggregation. That provider query was not executed and
-   needs explicit authorization; do not route around the rejection. Exact historical
+   existing Lyra balances and ordinary spending remain unchanged. After a separate
+   explicit user approval, configured Stripe prices were read without mutations or
+   persisting credentials on December 10. The lowest listed revenue is JPY 10 per
+   credit (Standard/Premium); actual paid-lot evidence still caps discounted revenue.
+   This resolves the earlier approval rejection for this specific query. Exact historical
    reconciliation may never infer links from price, count or timestamp proximity.
 2. Current production Web image-client configuration shares a Cognito client with
    Mobile (`WEB_IMAGE_CLIENT_SHARED_WITH_MOBILE`). The earlier release-specific
@@ -156,7 +157,12 @@ Evidence is retained under `.tmp/orihime-live-smoke/` without credentials.
    Both the main Web and separate Orihime Web use the shared client and must move
    together. Preserve the Mobile client/callbacks. Web sessions require a new login;
    old cached Web tabs may need reloading. Do not reuse the secret-enabled Web client
-   for browser code.
+   for browser code. A new public browser-only client `3m70i21ohh9nfg00oo36g2albl`
+   was created with the same pool, Google/COGNITO providers and HTTPS Web callbacks.
+   The existing Mobile client was not modified. Browser build configuration now
+   targets this client; API acceptance and both frontend publications remain pending.
+   This is configuration wiring; the image build verifies the new audience, excludes
+   the shared audience in the new entry, and preserves archived asset hashes.
 3. Production needs verified pricing/FX/revenue evidence, an immutable pricing
    manifest and an operated expiry/update procedure. An env version string alone
    does not verify a rate. Update API/generation workers and retire old tasks first,

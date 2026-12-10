@@ -19,7 +19,7 @@ jobs:
       IMAGE_TAG: ${{ github.sha }}
       PRODUCTION_API_URL: https://app.lyra-editor.com
       PRODUCTION_COGNITO_DOMAIN: https://ap-northeast-1wizlzlgmm.auth.ap-northeast-1.amazoncognito.com
-      PRODUCTION_WEB_CLIENT_ID: 6b2h941o888u2l7ejhv5jog94
+      PRODUCTION_WEB_CLIENT_ID: 3m70i21ohh9nfg00oo36g2albl
     steps:
       - name: Checkout exact source
         uses: actions/checkout@v5
@@ -34,7 +34,7 @@ jobs:
           test "$(uname -m)" = aarch64
           test "$PRODUCTION_API_URL" = https://app.lyra-editor.com
           test "$PRODUCTION_COGNITO_DOMAIN" = https://ap-northeast-1wizlzlgmm.auth.ap-northeast-1.amazoncognito.com
-          test "$PRODUCTION_WEB_CLIENT_ID" = 6b2h941o888u2l7ejhv5jog94
+          test "$PRODUCTION_WEB_CLIENT_ID" = 3m70i21ohh9nfg00oo36g2albl
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -90,7 +90,7 @@ jobs:
             for(const [name,expected] of Object.entries(assets)){const actual=createHash("sha256").update(readFileSync("./public/assets/"+name)).digest("hex");if(actual!==expected)throw new Error("Released asset checksum mismatch: "+name);}
             const forbidden=["d2dw83tkmziksr","lyra-staging-20261003-auth.auth.ap-northeast-1.amazoncognito.com","7oma7s7gkoo5au4jk4ak9mkihd","6sarocqfaahcpl7cs5o0o9ja3c"];
             if(forbidden.some(value=>js.includes(value)))throw new Error("Staging value in production browser");
-            if(!js.includes("https://app.lyra-editor.com")||!js.includes("6b2h941o888u2l7ejhv5jog94"))throw new Error("Missing production browser auth");
+            if(!js.includes("https://app.lyra-editor.com")||!js.includes("3m70i21ohh9nfg00oo36g2albl")||js.includes("6b2h941o888u2l7ejhv5jog94"))throw new Error("Missing isolated production browser auth");
             console.log(JSON.stringify({episodePageLimit:20,releasedAssetCount:Object.keys(assets).length,productionBrowserConfig:"passed"}));' \
             | tee production-config-proof.json
 
