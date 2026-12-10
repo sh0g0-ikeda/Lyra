@@ -1,10 +1,25 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseEcbFx, decideRefresh, canReplaceLease, createEcsAdapter, assertActiveRoles, refreshSafetyReason, readRoles } from './orihime-pricing-refresh.mjs';
+import { parseEcbFx, decideRefresh, canReplaceLease, createEcsAdapter, assertActiveRoles, refreshSafetyReason, readRoles, buildAwsCliArguments } from './orihime-pricing-refresh.mjs';
 
 // Design: scheduled verification may only renew reviewed prices. Concurrent
 // deployments and unreadable evidence never authorize a service change.
 const now = new Date('2026-12-10T03:00:00.000Z');
+test('AWS CLIのS3転送では必須引数を直接渡し条件付き書込みと出力先を保持する', () => {
+  const args=buildAwsCliArguments('s3api','get-object',{Bucket:'evidence',Key:'seed.json'},['/tmp/seed.json'],'ap-northeast-1');
+  assert.equal(args.includes('--cli-input-json'),false);
+  assert.equal(args[args.indexOf('--bucket')+1],'evidence');
+  assert.equal(args[args.indexOf('--key')+1],'seed.json');
+  assert.ok(args.includes('/tmp/seed.json'));
+  const put=buildAwsCliArguments('s3api','put-object',{Bucket:'evidence',Key:'history/a.json',ContentType:'application/json',IfNoneMatch:'*'},['--body','/tmp/manifest.json'],'ap-northeast-1');
+  assert.equal(put[put.indexOf('--if-none-match')+1],'*');
+  assert.equal(put[put.indexOf('--body')+1],'/tmp/manifest.json');
+  const remove=buildAwsCliArguments('s3api','delete-object',{Bucket:'evidence',Key:'refresh.lock',IfMatch:'"etag"'},[],'ap-northeast-1');
+  assert.equal(remove[remove.indexOf('--if-match')+1],'"etag"');
+  assert.throws(()=>buildAwsCliArguments('s3api','get-object',{Unknown:'value'},[],'ap-northeast-1'),/S3_ARGUMENT_UNSUPPORTED/);
+  const ecs=buildAwsCliArguments('ecs','describe-services',{cluster:'lyra-prod',services:['api']},[],'ap-northeast-1');
+  assert.deepEqual(JSON.parse(ecs[ecs.indexOf('--cli-input-json')+1]),{cluster:'lyra-prod',services:['api']});
+});
 test('既存taskのタグが空ならECS登録で拒否される空配列を省略し、既存タグは保持する', async () => {
   const names=['lyra-prod-api','lyra-prod-worker','lyra-prod-agent-generation','lyra-prod-agent'];
   const aws=async (_service,operation,body) => {

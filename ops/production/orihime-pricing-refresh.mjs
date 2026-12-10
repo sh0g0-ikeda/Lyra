@@ -69,11 +69,24 @@ export function assertActiveRoles(roles,manifest) {
 
 // Commands never use a shell. Errors/logs omit raw AWS output, task definitions,
 // environment values and provider responses. The task has no app-secret access.
+export function buildAwsCliArguments(service,operation,body,extra,region) {
+  let parameters=['--cli-input-json',JSON.stringify(body)];
+  if(service==='s3api') {
+    // Streaming S3 CLI commands validate required flags before cli-input-json.
+    const flags={Bucket:'--bucket',Key:'--key',ContentType:'--content-type',IfMatch:'--if-match',IfNoneMatch:'--if-none-match'};
+    parameters=Object.entries(body).flatMap(([key,value])=>{
+      if(!Object.hasOwn(flags,key)||typeof value!=='string')fail('S3_ARGUMENT_UNSUPPORTED');
+      return [flags[key],value];
+    });
+  }
+  return [service,operation,...parameters,...extra,'--region',region,'--output','json','--no-cli-pager'];
+}
+
 export function createAwsCli(region) {
   const run=promisify(execFile);
   return async (service,operation,body={},extra=[]) => {
     try {
-      const {stdout}=await run('aws',[service,operation,'--cli-input-json',JSON.stringify(body),...extra,'--region',region,'--output','json','--no-cli-pager'],
+      const {stdout}=await run('aws',buildAwsCliArguments(service,operation,body,extra,region),
         {timeout:60000,maxBuffer:16000000,windowsHide:true,env:{...process.env,AWS_PAGER:''}});
       return stdout.trim()?JSON.parse(stdout):{};
     } catch { fail('AWS_'+service.toUpperCase().replaceAll('-','_')+'_'+operation.toUpperCase().replaceAll('-','_')); }
