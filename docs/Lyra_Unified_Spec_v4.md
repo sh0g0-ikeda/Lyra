@@ -1,5 +1,552 @@
 # Lyra Unified Specification v4
 
+## Work chat agent implementation contract (2026-12-09)
+
+### Orihime target specification (2026-12-10; implementation authorized)
+
+This section records the user's December 10 decisions and supersedes the older
+product behavior below where they conflict. It is a target specification, not a
+claim that the deployed December 9 implementation already provides this behavior.
+The user approved the interactive HTML mockup on December 10 and authorized
+implementation, with colors/type/spacing matching the existing Lyra screens.
+Production deployment is authorized only after two separately recorded strict
+compatibility audits both pass against the currently released Mobile binaries and
+the final candidate server/database. A material change after either audit requires
+renewed verification of the final candidate. After an authorized deployment, produce
+and deliver a production-connected APK; store submission/OTA remain out of scope.
+
+Implementation design: preserve the dirty feature worktree at 9aba60f5 rather than
+switching/resetting it. Parent owns integration, provider metering, additive public
+contracts/routes and release evidence; Sol owns the bounded tool-result execution
+loop and existing creative-service adapters; Terra owns the approved Mobile layout;
+the billing Sol owns additive budget domain/persistence and migration 062. Existing
+image charges/refunds and non-agent APIs retain their contracts. Each provider call
+inside a trusted agent execution context reserves and settles budget exactly once;
+ordinary OpenAI callers have no agent billing side effects. Unknown outcomes retain
+reservations until reconciled. Mutations, billing, jobs and cancellation keep durable
+idempotency, authorization and revision fencing. Additive responses need explicit
+new-client opt-in or new endpoints because released clients parse strict schemas.
+
+Write meaningful failing tests before behavior changes. Validate the three creative
+acceptance flows, all existing-operation coverage, per-operation decisions, image
+display/adoption, busy-chat rejection, billing/replay/concurrency/cancellation, and
+unchanged ordinary editor/generation/export/billing flows. Release gates include
+unit and PostgreSQL integration tests, migration/invariants, backend/Web/Mobile
+build/type/lint checks, browser/mobile smoke, the two independent compatibility
+receipts, and actual deployed runtime health. Report device/provider test limitations
+explicitly; do not present mock success as a completed creative workflow.
+
+The conversation is bound to the episode currently selected in the editor. Lazily
+create that episode's chat and reuse it on later visits. Do not provide work-level
+or chapter-level agent chat screens, or a hierarchy picker inside chat. An explicit
+instruction such as propagating a character change across the work may expand the
+run's target scope to the containing chapter/work after an impact explanation and
+the appropriate approval; it does not move the conversation to another chat.
+Snapshot the episode identity when a request is sent so switching editor episodes
+cannot retarget an in-flight operation. Preserve historical chats and old clients'
+contracts; removing selection UI does not authorize destructive data migration.
+
+The persistent surface is a conversation and a keyboard-safe composer. Put a small
+photo-attachment control to the left of the message field and an arrow send control
+to the right. No separate character/page/panel, image-purpose or retry forms are
+required. Infer targets from the request, images and authorized current saved data;
+ask only about ambiguity that materially changes the action. Every alternative,
+approval and adoption decision is an actual button/card, with free-text replies
+still possible after active execution stops. Keep settings, including auto-charge,
+in agent settings rather than permanent composer controls.
+
+While executing, show an ellipsis and a stop action. Do not stream internal
+reasoning, tool calls, progress narration, raw JSON or internal identifiers. Still
+show necessary decisions, errors and the final outcome. New instructions cannot be
+sent or queued during active execution; the user must stop first. The server must
+enforce this across clients, not just disable the send button. Approval/adoption
+buttons and cancellation are control actions, not queued new instructions. Retain
+internal durable receipts and operation states for recovery and truthful outcomes.
+
+All existing production, work-management and export operations after initial work
+creation must be reachable from this episode conversation, including chapter and
+episode creation/management, characters/states/references, story, pages/panels,
+layout/dialogue, autofill, generation, cancellation, adoption, undo and exports.
+Account, subscription and organization administration remain outside the creative
+agent scope. Orihime charge/settings are explicitly included. Authorization and
+billing ownership still apply when an instruction reaches a parent or sibling.
+When Orihime new-request admission is enabled, reference-import analysis and entity
+state-reference generation must also be enabled and configured at process startup;
+fail startup before presenting or approving a paid operation if either capability is
+unavailable. This fail-fast requirement does not apply to the legacy agent when
+Orihime is disabled, or to drain-only operation that accepts no new Orihime requests.
+
+Major story replacement or foundational restructuring must use Lyra's existing
+autofill pipeline to derive settings and page/panel content. Do not replace that
+pipeline with the agent manually reconstructing all structured fields. Local
+changes to already-autofilled settings may use targeted edits. Keep the existing
+autofill models/quality gates and saved-input generation rules; the Orihime model
+selection below does not replace those underlying services' models.
+
+Every generated image, including a regeneration, is posted in the conversation and
+awaits the user's button decision before adoption. Images open in an enlarged,
+zoomable view. Existing authorized saved images can also be retrieved and displayed
+on request, for example "show page 7"; displaying one does not require regeneration.
+Never hide an attempt behind automatic regeneration. Preserve the maximum of two
+self-regenerations per image, with separate paid-operation approval each time.
+
+Normal edits within the requested scope run autonomously. Settings changes, scope
+expansion, destructive actions and paid image-generation operations each require
+an understandable impact/cost confirmation with buttons. Approval is specific to
+that operation and its inputs/revisions, not a blanket approval for future actions.
+The enabled auto-charge setting is standing authorization for Orihime refills only;
+it does not approve image-generation charges or purchase more Lyra credits for cash.
+Submitting a request with the balance/auto-charge policy disclosed authorizes its
+bounded metered reasoning and ordinary in-scope edits; individual provider calls
+do not each need a button. An important operation or separately charged image job
+does need its own approval. Auto-charge cannot expand that operation's approved
+scope or authorize a new user request.
+
+Design basis: OpenAI Agents SDK running-agents and tools guides
+(`https://openai.github.io/openai-agents-js/guides/running-agents/`,
+`https://openai.github.io/openai-agents-js/guides/tools/`). Execution must feed tool
+results back into bounded model decisions until the requested outcome is reached
+or a specific user decision is needed. Reuse Lyra's existing autofill and generation
+services as tools; do not ask users to operate editor buttons to continue a chat
+request. Preserve durable leases/receipts, scoped authorization, cancellation,
+revision checks and credit accounting. Settings, scope expansion and separately
+charged operations retain explicit, understandable approval in the conversation;
+automatic Orihime refills follow the standing auto-charge setting above.
+
+Affected future layers: Mobile/Web conversation and editor-context integration;
+agent tools/planner/durable execution; existing service adapters; additive credit,
+usage and settings persistence. Existing API and ordinary Mobile flows remain
+compatible. Parent owns this specification and integration; an independent Sol
+review checks credit assumptions against the existing billing contract. This
+implementation uses the failing-test, integration and release gates above.
+
+### Orihime balance and AI cost contract (2026-12-10 target)
+
+- Stripe funding must have an immutable one-to-one association between its verified
+  webhook event, payment record and credit grant. Additive migration 063 validates
+  the original scope, external payment ID, credit count, bucket and price snapshot.
+  Never match payments by amount, credit count, time proximity or recovery records.
+  Record evidence in the same transaction as a newly applied grant. On pre-063
+  schemas, ordinary billing remains available without recording this optional
+  evidence; Orihime admission/draining requires an exactly attested 062+063 schema.
+  Existing balances and historical ledger rows remain unchanged. Historical grants
+  without exact evidence are unknown-paid, including manual grants the user could
+  not confirm as free. They cannot fund Orihime until independently reconciled;
+  signup bonuses and other explicitly verified free grants remain promotional.
+  Refund/dispute recovery stays separate. Retain immutable financial evidence on
+  account anonymization, just as the existing payment and credit ledger records.
+  Migration 063 also admits the existing organization writer's positive
+  `purchased_grant` ledger kind, which earlier database constraints incorrectly
+  rejected. Keep its API kind; allow it only in an organization scope. Existing
+  personal grant, consumption, refund and reversal constraints remain enforced.
+
+- Give an initial 50% balance; free Lyra credits may also fund Orihime.
+- 10 Lyra credits buy 100 percentage points; 1 credit buys 10 percentage points.
+  Manual partial refills are supported. Auto-charge defaults to on, can be disabled
+  in agent settings, and refills to 100% when the next operation lacks budget.
+- Auto-charge spends existing Lyra credits only. With auto-charge off or insufficient
+  authorized credits, pause before further AI expense and preserve completed work.
+- Never discard paid residual value when integer-credit refills exceed 100%. Keep
+  that excess as an auditable carry balance for subsequent use; display/refill
+  arithmetic must reconcile to the complete credit and usage ledger.
+- Paid-credit-funded AI usage must retain at least 30% gross margin against AI-token
+  cost. Initial/free-credit usage is separately accounted promotional expense, as
+  explicitly accepted by the user, not fictitious paid revenue.
+- Manga/reference image generation retains the existing separate Lyra credit price
+  and approval flow. Orihime image understanding/decision tokens use its balance.
+  This policy does not change existing image-job debit/refund semantics.
+- Failure or cancellation does not refund already-incurred Orihime AI-token cost.
+  Unspent reservations are released; do not invent a charge for tokens never used.
+  Unknown provider outcomes must be reconciled without duplicate charges or treating
+  an uncertain call as free. Successful content undo does not reverse incurred cost.
+  Unknown costs remain held/unsettled and unavailable for further spending until
+  usage evidence or audited reconciliation determines consume/release. A timeout
+  escalates reconciliation; it does not silently refund or double-charge. Keep this
+  meter outside ordinary generation-job automatic failure/cancellation refunds.
+
+Accounting must be server-authoritative, scoped to the correct personal/organization
+billing owner, atomic and idempotent. Initial grants must not repeat when creating
+another episode chat. Paid and promotional funding require distinguishable ledger
+provenance. Unpriced existing balances cannot silently be assumed fully paid.
+Approval to edit an organization work is not permission to debit its shared credits.
+Organization auto-charge settings require `manage_billing`; shared-credit refill,
+reservation and execution require the existing `generate` authority and enabled
+billing policy, revalidated server-side. Personal and organization balances/settings
+cannot substitute for one another. Store each funding lot's source ledger event,
+paid/promo status, verified revenue basis and minted AI-cost cap, including carry.
+Allocation follows existing monthly-before-purchased credit consumption and a
+documented deterministic lot order. Reconcile legacy history where possible;
+only known free grants are promotional expense. Unknown grants or unproven paid
+revenue cannot mint a cost cap. Initial 50% is a promotional spending cap,
+not credit revenue; it is granted once per eligible identity, not per chat.
+
+The user's GPT6 Terra choice maps to the currently documented `gpt-6.1-terra` API
+model. Use Responses tool calling; do not silently replace the model or its pricing
+tier. Official Standard pricing checked on 2026-12-10, USD per 1 million tokens:
+
+| Input context | Uncached input | Cached read | 30-minute cache write | 12-hour cache write | Output |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Up to 272K input tokens | 1.00 | 0.05 | 1.25 | 2.50 | 5.00 |
+| Above 272K input tokens | 2.00 | 0.10 | 2.50 | 5.00 | 7.50 |
+
+Apply actual eligible rate categories without double counting. Pricing tier,
+regional surcharges, cache policy, foreign exchange and provider price revisions
+must be represented in cost records; the table alone is not a perpetual quote.
+Reported output includes non-visible reasoning/formatting/tool-call tokens. Count
+all agent calls, history, tool schemas/results, compaction and charged retries, not
+just user-visible messages. Include text/vision provider usage of existing autofill
+tools invoked by Orihime, at each underlying model's actual rates. Keep standalone
+editor autofill's existing pricing unchanged. Image-generation provider cost belongs
+to the separate image-credit charge, not a second Orihime debit. Allocate each
+provider call's cost once; do not quote every underlying model at Terra rates.
+Autofill receives a trusted server-issued agent execution context/receipt, not a
+client-supplied billing-origin flag. Every internal provider call and retry reserves
+budget before dispatch; exactly one meter settles its actual model/tier/usage.
+Asynchronous completion or failed persistence cannot lose the incurred-cost receipt.
+
+Image count and text length are workload metrics and useful forecast inputs, not
+safe billing units. Image input cost depends on actual tokenization and detail.
+Count the full request through the provider input-token-count endpoint, including
+images/tools/history, then reserve bounded output cost before dispatch. Settle
+against provider usage. The inspected image-sizing guide does not list a Terra 6.1
+multiplier; do not borrow a different model's multiplier or invent a fixed per-image
+price. A Standard short-context image measured at T uncached input tokens costs
+T / 1,000,000 USD for its input, excluding text, cache differences and output.
+
+Let P be the verified minimum revenue value in JPY of one eligible paid credit on
+the chosen consistent revenue basis. Full paid balance authorizes at most 7 * P JPY
+of AI-token cost; 10% authorizes 0.7 * P JPY. Usage percentage is 100 * actual JPY
+cost / (7 * P). Reserve a conservative cost upper bound before each provider call,
+refill or pause when it does not fit, and reconcile actual usage afterward. Bound
+output, retries and concurrent reservations so overspending cannot be noticed only
+after it has occurred. Currency/pricing changes require updated admission budgets;
+do not silently erase already purchased value. Unsupported/unverified pricing must
+block new paid budget admission until it can meet the margin contract.
+
+Repository pricing evidence (`src/domain/constants/billing.ts`): personal plans
+are JPY 1,000/100 credits and JPY 3,500/350 credits, both JPY 10/credit; one-time
+packs are JPY 22/credit; enterprise monthly grants exceed JPY 10/credit. Thus P=10
+gives an illustrative 70 JPY full budget, 7 JPY per 10%, and 35 JPY for the initial
+promotional 50%. These are repository-based calculations, not a verified live
+revenue floor: store-local prices, discounts, tax basis and existing credit funding
+provenance still need verification before a production monetary constant is set.
+Payment/platform/hosting costs are outside the user's AI-token-only margin measure.
+
+Sources checked: [Terra model](https://developers.openai.com/api/docs/models/gpt-6.1-terra),
+[API pricing](https://developers.openai.com/api/docs/pricing),
+[token counting](https://developers.openai.com/api/docs/guides/token-counting),
+[image input accounting](https://developers.openai.com/api/docs/guides/images-vision).
+
+Completion requires the coding-agent-like editing experience requested by the
+user: a natural-language request must drive authorized context discovery, tool
+selection, actual saved edits/autofill/generation, observation of those results,
+and the next decision or a verifiable final result. A successful API call or a
+clean screen alone is insufficient. Required end-to-end scenarios use no manual
+character/page/panel selection forms: (1) derive characters and page content from
+an episode story and generate manga; (2) change a named character and propagate
+the requested changes to relevant pages; (3) inspect a specified panel, explain
+the issue, and improve its content/layout. Consultation must remain available
+without writes. Required decisions appear in the conversation; ordinary editor
+screens must display the saved results produced by the agent.
+
+Additional acceptance checks: editor episode identity is retained without a chat
+hierarchy picker; large story changes actually invoke existing autofill; every
+generated image and requested saved page image appears and can be enlarged; each
+important action has buttons; only ellipsis/stop appears during execution; new
+instructions are rejected until stop settles; auto-charge on/off, refill-to-full,
+carry, initial-grant replay, paid/promo separation, exact usage/cancellation and
+parallel balance reservations respect the cost cap. Re-run released-client and
+ordinary image-credit/refund regression checks when implementation resumes.
+
+### December 10 execution and compatibility details
+
+Orihime v2 proposes exactly one operation at a time and observes its durable
+result before choosing the next operation. The legacy agent proposal contract
+remains unchanged. Bulk image requests use individual image approvals and image
+adoption; the editor's existing auto-confirm batch APIs are not agent tools.
+State-reference and uploaded-reference results persist a server-authored required
+confirmation. Reclaim must create that pending confirmation before calling the
+planner again. Image replacement approval names any reference it will remove.
+
+The ordinary editor's CRUD, saved-image retrieval, readiness diagnosis, story
+consultation, existing autofill, reference import/adoption, page confirmation,
+job history/cancellation and PDF/ZIP exports are composed as scoped typed tools.
+Read-only quote/read/export operations do not require mutation approval. Job IDs
+are revalidated against the selected work, even for another work owned by the
+same user. Hiding a job only hides its history. Export job/outbox/agent wait are
+created in one transaction under the run lock; cancellation invalidates the
+worker lease for that step's export without canceling unrelated editor exports.
+
+User image uploads remain limited to 5 MiB. Server-verified saved/generated images
+can retain their original bytes up to the existing 20 MiB stored-image limit.
+The new 062 constraint distinguishes trusted ingestion; applied migration 060
+is immutable. Provider reference input is separately bounded to 5 MiB without
+replacing the stored/downloadable original. Old artifact response schemas and
+ordinary Mobile image access restrictions remain unchanged.
+
+Paid capacity uses each remaining credit lot's actual revenue evidence, including
+proration, rather than assuming every credit earned JPY 10. Known free funding is
+separate. Refund/dispute/revocation quarantines unspent paid capacity. Historical
+store receipts without reliable price evidence cannot fund new paid capacity;
+future store price evidence is saved as optional versioned metadata, and failure
+to obtain it must not break existing store purchase/credit grants.
+
+Reservation includes the actual input count and bounded output. Orihime planning
+may reduce its requested output limit within a verified minimum of 4,096 tokens
+when budget is limited. Existing nested autofill output limits are preserved.
+Explicit manual carry can fund calls requiring more than nominal 100%; automatic
+refill still stops at 100%. A minimum request that cannot fit pauses with a clear
+message rather than repeatedly charging or retrying. Manual funding can resume
+that pause; merely enabling auto-charge does not repeatedly resume it. Replay
+retains the original request identity and charged results across output-limit
+selection. A provider response that actually hits the reduced output limit remains
+settled and enters a separate clarification wait. Charging cannot replay that
+incomplete response or dispatch another paid attempt; the user must stop and send
+a smaller new request. Provider-pricing expiry blocks new calls but preserves settlement of
+already-incurred usage; production needs an operated pricing refresh procedure.
+
+Pricing refresh deployment requires an immutable evidence manifest: source build,
+exact model/band/cache catalog hash, verified FX and surcharge, revenue-floor
+evidence, margin basis points, verification time and expiry. Updating the version
+label alone is not price verification. Provider USD-rate changes require a new
+catalog build; verified FX/floor/window changes can use the same build. Preserve
+minted lots and the pricing snapshots of already reserved calls. Before expiry,
+stop new admission, allow incurred calls to settle or enter reconciliation, update
+API and generation workers to the same manifest first, retire old tasks, and
+update the recovery-owning agent worker last (or keep it stopped during the roll).
+Attest every role before resuming admission. Only pricing-wait runs may
+recover after a fresh snapshot; held outcomes require reconciliation, insufficient
+balance requires funding, and incomplete output requires a new request. Expiry
+monitoring and a responsible update procedure must exist before production enable.
+
+Before release, freeze one candidate and record two distinct released-Mobile
+compatibility audits against it. Tests with mocked providers are contract evidence,
+not real-device or live-model evidence. Preserve any unverified conditions and
+existing release-checker violations in the release decision; never silently
+reuse a release-specific exception or describe a red gate as passing.
+
+### December 9 deployed baseline and compatibility record
+
+The following describes the historical implementation and release evidence. Where
+product behavior differs (hierarchy chat screens, blanket proposals, FIFO new
+instructions or creation exclusions), the December 10 target above governs future
+work. Historical database/API compatibility requirements still apply.
+
+This additive feature implements the authorized mobile-first work/chapter/episode
+chat editor. Design basis: sections 3–8, 10 and 11 below. The implementation base
+is `0e390db9` (PR 284), not the older root checkout or main; the root checkout has
+unrelated dirty files and remains untouched. The December 9 follow-up authorizes
+production deployment and a production-connected internal APK only after renewed
+functional and released-Mobile compatibility audits pass. Production deployment
+follows the staged activation contract below. Store submission and OTA publication
+are not part of this change.
+PR review targets `codex/restore-panel-situation-20261208` (PR 284 head),
+so this feature's diff does not include the unrelated release stack above main.
+
+Routes, services, repositories, provider adapters, a durable worker and Mobile
+participate. All public endpoints are additive under `/api/agent`. No existing
+request field becomes required, no published response/job enum changes, and no
+existing migration is edited. A default-off feature flag and authenticated
+capabilities endpoint gate new admission. New Mobile handles an old backend's
+missing capability without disabling any existing editor or generation flow.
+Existing binaries' contracts must be exercised against the expanded database.
+
+Released-client isolation also applies to candidate generation jobs. A persisted
+`agent_candidate` or `agent_generation_input` key identifies a private agent lane,
+including malformed or null marker values. The ordinary jobs API must exclude
+these jobs before pagination and deny detail, cancellation, hiding and incidental
+recovery without changing job or credit state. Agent execution and its privileged
+cancellation path retain access. This boundary does not depend on admission being
+enabled and must work before the additive agent schema is installed.
+Ordinary generation notifications must exclude this lane both when creating the
+outbox and when claiming or revalidating an already queued delivery. Agent run
+notifications continue exclusively through the capability-gated agent channel.
+Validation uses the unmodified 1.0.14 and 1.0.15 mobile clients against the new API
+and PostgreSQL, plus ordinary/agent job and notification regression tests.
+
+### Audit repair contract (2026-12-09)
+
+The nine audit regressions are fixed without changing released Mobile request,
+response or job enums. Parent ownership covers admission/drain configuration,
+public contracts, maintenance pruning, bounded history and integration; Sol owns
+candidate adoption, expired quote recovery and terminal step settlement; Terra
+owns Mobile selection, saved retry policy and push-capability synchronization.
+Tests reproduce each failure before implementation and preserve existing schema
+and data. Authorization, approval/revision/price binding and idempotent debit,
+cancellation and refunds remain mandatory; migrations 059–061 are not rewritten.
+
+`WORK_CHAT_AGENT_ENABLED` admits new work. Independently setting
+`WORK_CHAT_AGENT_DRAIN_ENABLED=true` keeps the installed runtime and dedicated
+workers available. The capabilities response retains `enabled` for admission
+and adds optional `drain_enabled`; old clients without chat are unaffected.
+Drain mode allows only existing chat resolution and existing request reads,
+decisions, cancellation, adoption and undo. New chats, messages, uploads and
+settings requests are rejected. With both flags false, no agent dependencies or
+schema access are introduced into the historical runtime. Enable drain before
+admission, and disable admission before draining; turn drain off only after
+accepted work is settled.
+
+Page-image adoption rechecks the shared character/reference inputs under locks.
+Unaccepted expired generation quotes recover only within the approved input,
+model and price; changed conditions require renewed review. The approved model
+is persisted in the proposal command envelope and included in its human-approved
+digest, independently of short-lived quote receipts. Receipt pruning or a crash
+before receipt persistence cannot silently select a different model. Legacy
+generation proposals without that binding require fresh review before admission;
+already accepted jobs still replay without a second charge. Terminal failures
+distinguish completed, failed and unexecuted operations. Maintenance excludes
+agent markers and, when its schema is attested, durable agent job references
+before pagination and deletion, preserving ordinary expired-job pruning.
+History supplied to the planner fits a character budget while preserving the
+current request and explicitly identifying omitted history. Push deep links
+cannot override a subsequent explicit workspace selection; saved retry settings
+and push capabilities are refreshed from the server.
+
+Validation covers these regression tests, authenticated unmodified released
+clients on old/expanded persistence paths, full CI, and independent integrated
+review. Release validation additionally exercises the actual provider with
+synthetic inputs and checks production configuration and database invariants.
+Real-device validation is reported separately from automated compatibility checks.
+
+Agent orchestration and candidate generation have separate worker entrypoints.
+The candidate consumer uses a dedicated SQS queue and private artifact storage;
+both consumers check the persisted job lane before calling a generation service.
+The orchestration worker runs bounded parallel chat claims, dispatch recovery and
+notifications, and drains claimed work on shutdown. Queue isolation, candidate
+storage injection, restart recovery and shutdown are verified before deployment.
+Image retention and erasure depend on attested schema availability, independently
+of the admission feature flag. Turning chat off must not lose artifact/undo images.
+Before enabling this feature, upgrade all saved-image pruning and deletion workers;
+old binaries do not understand these references. Keep saved-unreferenced pruning
+disabled during mixed-version rollout. The new pruning command attests the schema
+before deleting anything and refuses incomplete or unsupported migration states.
+
+There is one lazily resolved chat for each authorized work, chapter or episode.
+The server derives and validates the hierarchy and organization. Messages are
+idempotently enqueued with a client request ID. One chat processes requests FIFO;
+different chats may progress concurrently, including in the same work. Server
+leases and step receipts survive restarts. Waiting for approval, jobs or adoption
+does not repeatedly invoke the language model. A separate cancel action stops
+future steps and cooperates with the existing generation cancellation contract.
+
+The agent retrieves bounded relevant official data and related chats within the
+authorized work. Official facts, adopted direction and unapproved conversation
+are distinguished. Retrieved text/images are data, never authority for tool
+permissions or approval. A single agent run uses bounded, typed read/edit tools;
+there is no arbitrary SQL, code execution or model-accessible approval tool.
+
+Before mutations, a proposal names changes, affected resources, scope expansion,
+base revisions and image charges. Approval binds its version and digest. Changed
+inputs/permissions/prices require a new review rather than stale writes. Settings
+changes, including character defaults, style and retry policy, are included.
+Approved text/structured edits persist directly; images remain distinct candidates
+until explicit adoption. Existing official images remain available throughout.
+Reference candidates and dependent page candidates carry explicit lineage.
+
+Supported actions include character create/update/reference generation; episode
+story consultation/update; panel text/composition/background/layout editing;
+page/panel insertion, deletion and ordering; and page generation. Work creation
+and chapter/episode creation/restructuring are excluded. Consultation never writes
+official content, and ambiguous requests receive concrete alternatives. Both
+parties can attach images for character, appearance, pose/composition or visual
+style reference; annotation and pixel editing are not required.
+
+Images have stable authorized artifact IDs, validated MIME/bytes, thumbnails and
+retention metadata; expiring delivery URLs are not their identity. The agent
+visually inspects actual generated output against the approved instruction.
+Self-regeneration defaults to two attempts per image (three including the first),
+is user-configurable within a server bound, and always requires additional-credit
+approval before a new paid attempt. Technical retries retain the original receipt.
+Existing quote, debit, dispatch, refund and provider provenance rules apply.
+
+Runs continue server-side when Mobile closes, and completion notifications reuse
+compatible native delivery infrastructure. New requests in a busy chat queue
+rather than interrupt. Concurrent writes use authoritative row/revision checks,
+including shared-character dependencies; a work-wide execution mutex is forbidden.
+Progress distinguishes completed, failed and unexecuted operations.
+
+Request-level undo uses operation before/after records and version checks. It
+never restores an entire old work snapshot over unrelated edits. A reviewed undo
+preview identifies safe and conflicting changes; confirmation revalidates them.
+Image adoption and structural edits participate; successful image charges are
+not refunded merely because a content change is undone.
+Available changes to the same resource within a request form one undo group,
+including character settings and reference-image adoption for the same entity.
+The group must be selected together, with an explicit explanation when selection
+is incomplete. Changes to independent resources remain independently selectable.
+
+The release audit hardens the proposal boundary: existing content edits require
+complete official target reads, including contiguous paginated chunks. A blind
+proposal is read and replanned within a fixed repair budget before it can reach
+human approval. Direct editing requests should proceed to a proposal rather than
+merely offer to prepare one later. Mobile displays the server-computed scope
+expansion warning before approval and validates/converts attachment bytes before
+upload; leaving the selected chat cancels an attachment still being prepared.
+
+Validation starts with failing domain/contract tests and isolated PostgreSQL
+integration tests, then route/worker/mobile tests. Required regressions include
+authorization and chat uniqueness, approval/CAS/quote binding, candidate isolation,
+retry charging, restart/replay, parallel chats, FIFO/cancel, conflicting undo,
+legacy mobile responses and old/new persistence paths. Backend, migration/
+invariants, mobile contracts/typecheck/lint/tests/exports and Web regression gates
+must pass. The three acceptance scenarios are whole-work red-hair changes with
+generation, story consultation without writes, and visual panel critique followed
+by approved layout improvement. No production accounts or credits are test data.
+
+Delegation: the parent owns public contracts, orchestration, integration and this
+spec; Sol reviews the design and owns the durable repository slice; bounded Terra
+work owns image-candidate integration and Mobile in disjoint files. Integrated
+authorization, billing and backwards compatibility receive independent review.
+
+### Work chat agent activation and rollback
+
+The December 9 audit follow-up authorizes production deployment and the internal
+APK with native completion notifications deferred. Keep
+`PUSH_NOTIFICATIONS_ENABLED=false`; opening the chat shows its persisted progress
+and results. Store submission and OTA publication remain outside this rollout.
+For the authorized rollout, first replace API and existing worker binaries
+with this compatible build while both `WORK_CHAT_AGENT_ENABLED=false` and
+`WORK_CHAT_AGENT_DRAIN_ENABLED=false` and the old
+schema remains in place. Retire pre-agent binaries before applying migrations:
+their strict startup attestation does not recognize the expanded catalog.
+Keep the feature disabled while applying additive migrations 059, 060 and 061.
+For the existing `production44_expanded_pg18_v1` database through migration 058,
+the general lineage-bridge command is not the release entrypoint: its bridge
+precondition rejects this already expanded lineage. Likewise, the historical
+production44 expansion command ends at migration 050. Use an audited one-off
+runner with exact pre/post schema attestation, pinned hashes for only 059–061,
+the existing migration lock and journal primitives, and a rehearsal on the same
+expanded PostgreSQL 18 schema. Never rewrite prior receipts or relax attestation
+to make either historical command proceed.
+Runtime catalog attestation must
+recognize the complete set. Existing Mobile APIs and generation consumers remain
+available. Update image retention/deletion consumers before admitting artifacts;
+keep saved-unreferenced pruning stopped until no old pruning binary remains.
+
+Provision `WORK_CHAT_AGENT_QUEUE_URL` separately from `SQS_QUEUE_URL_GENERATION`,
+with scoped producer/consumer IAM and the existing generation visibility/timeout
+contract. Start orchestration with `worker:agent` and candidate generation with
+`worker:agent-generation` (compiled production wrappers have the `:prod` suffix).
+These are separate long-running services, not HTTP request handlers. Set
+`WORK_CHAT_AGENT_DRAIN_ENABLED=true` on API and both workers to start the existing
+work control plane before opening admission. Enable them
+only with quoted page/entity generation, job cancellation, supported image-model
+configuration and private image storage/delivery available. Native completion
+delivery additionally requires the existing push-provider configuration. Existing
+push tokens without the agent capability must never receive agent events.
+
+After worker readiness and non-production acceptance, set `WORK_CHAT_AGENT_ENABLED=true`.
+New Mobile discovers availability through authenticated `/api/agent/capabilities`;
+an old server or disabled feature keeps the existing editing tabs usable. A Mobile
+release is a separate action. Set `WORK_CHAT_AGENT_ENABLED=false` to stop new work,
+keeping `WORK_CHAT_AGENT_DRAIN_ENABLED=true` on API and workers. This retains reads,
+approval, cancellation, adoption and undo as well as all persisted records.
+Drain accepted runs and generation jobs before turning the drain flag off and
+stopping workers; a flag change is not cancellation or a schema
+rollback. Do not roll pruning/deletion consumers back to versions that cannot see
+agent image references. Keep migrations in place when rolling API admission back,
+and retain a backend build that recognizes both the old and expanded schemas.
+
 ## 1. Status and authority
 
 This document is the maintained index of Lyra's current implementation contract.

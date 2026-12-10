@@ -20,6 +20,10 @@ import { colors, spacing, textStyles } from '@/constants/theme';
 import { extractImprovedFullStory } from '@/domain/storyWorkflow';
 import { storyEditorIsDirty } from '@/domain/editorDirtyPolicy';
 import {
+  evaluateEditorDraftBaseline,
+  type EditorDraftBaseline,
+} from '@/domain/editorDraftSyncPolicy';
+import {
   buildEpisodeMobileUpdatePayload,
   episodeMobileDraft,
   separateProductionNoteLines,
@@ -123,8 +127,8 @@ export function StoryScreen({ onOpenCharacters }: { onOpenCharacters?: () => voi
   const staleActionPendingRef = useRef<'reload' | 'retry' | null>(null);
   const staleActionSaveErrorRef = useRef<Error | null>(null);
   const [dirtySaveError, setDirtySaveError] = useState<Error | null>(null);
-  const lastSyncedEpisodeId = useRef<string | null>(null);
-  const lastSyncedSceneId = useRef<string | null>(null);
+  const [episodeDraftBaseline, setEpisodeDraftBaseline] = useState<EditorDraftBaseline | null>(null);
+  const [sceneDraftBaseline, setSceneDraftBaseline] = useState<EditorDraftBaseline | null>(null);
   const collaborationAbortRef = useRef<AbortController | null>(null);
   const collaborationRequestIdRef = useRef(0);
   const workspaceContext = useWorkspaceContextSelection();
@@ -210,22 +214,54 @@ export function StoryScreen({ onOpenCharacters }: { onOpenCharacters?: () => voi
     productionNotesEnabled !== (selectedEpisode.production_notes_enabled === true)
     || !sameStringArray(separatedProductionNotes.notes, selectedEpisode.production_notes ?? [])
   );
-  const episodeDirty =
-    selectedEpisode === null
-      ? [episodeTitle, episodeDraft, estimatedPages].some((value) => value.trim().length > 0 && value !== '4') || productionNotesPending
-      : episodeTitle !== (selectedEpisode.title ?? '') ||
-        episodeDraft !== episodeMobileDraft(selectedEpisode) ||
-        estimatedPages !== String(selectedEpisode.estimated_pages ?? 4) ||
-        productionNotesPending;
+  const episodeDraftRevision = JSON.stringify([
+    episodeTitle,
+    episodeDraft,
+    productionNotesEnabled,
+    estimatedPages,
+  ]);
+  const serverEpisodeDraftRevision = JSON.stringify([
+    selectedEpisode?.title ?? '',
+    selectedEpisode === null ? '' : episodeMobileDraft(selectedEpisode),
+    selectedEpisode?.production_notes_enabled === true,
+    String(selectedEpisode?.estimated_pages ?? 4),
+  ]);
+  const episodeDraftSync = evaluateEditorDraftBaseline({
+    baseline: episodeDraftBaseline,
+    hasServerSnapshot: selectedEpisode !== null,
+    localDraftRevision: episodeDraftRevision,
+    resourceId: selectedEpisode?.id ?? null,
+    scope: episodeScopeKey,
+    serverDraftRevision: serverEpisodeDraftRevision,
+    serverRevision: selectedEpisode?.updated_at ?? null,
+  });
+  const episodeDirty = episodeDraftSync.hasUnsavedChanges || productionNotesPending;
 
-  const sceneDirty =
-    selectedScene === null
-      ? [sceneLocation, sceneTime, sceneAtmosphere].some((value) => value.trim().length > 0) || sceneEntityIds.length > 0
-      : sceneOrder !== String(selectedScene.order) ||
-        sceneLocation !== (selectedScene.location ?? '') ||
-        sceneTime !== (selectedScene.time ?? '') ||
-        sceneAtmosphere !== (selectedScene.atmosphere ?? '') ||
-        !sameStringArray(sceneEntityIds, selectedScene.involved_entity_ids ?? []);
+  const sceneDraftScope = JSON.stringify([episodeScopeKey, sceneId]);
+  const sceneDraftRevision = JSON.stringify([
+    sceneOrder,
+    sceneLocation,
+    sceneTime,
+    sceneAtmosphere,
+    sceneEntityIds,
+  ]);
+  const serverSceneDraftRevision = JSON.stringify([
+    String(selectedScene?.order ?? (scenesQuery.data?.scenes.length ?? 0) + 1),
+    selectedScene?.location ?? '',
+    selectedScene?.time ?? '',
+    selectedScene?.atmosphere ?? '',
+    selectedScene?.involved_entity_ids ?? [],
+  ]);
+  const sceneDraftSync = evaluateEditorDraftBaseline({
+    baseline: sceneDraftBaseline,
+    hasServerSnapshot: scenesQuery.data !== undefined,
+    localDraftRevision: sceneDraftRevision,
+    resourceId: selectedScene?.id ?? null,
+    scope: sceneDraftScope,
+    serverDraftRevision: serverSceneDraftRevision,
+    serverRevision: selectedScene?.updated_at ?? null,
+  });
+  const sceneDirty = sceneDraftSync.hasUnsavedChanges;
   const storyDirty = storyEditorIsDirty({
     work: false,
     chapter: false,
@@ -264,11 +300,15 @@ export function StoryScreen({ onOpenCharacters }: { onOpenCharacters?: () => voi
   const estimatedPagesInvalid = parseIntInRange(estimatedPages, 1, maxEstimatedPages) === null;
   const sceneOrderInvalid = parseIntInRange(sceneOrder, 1, MAX_STORY_ORDER) === null;
   useEffect(() => {
-    const nextId = selectedEpisode?.id ?? null;
-    if (lastSyncedEpisodeId.current === nextId && episodeDirty) {
-      return;
-    }
-    lastSyncedEpisodeId.current = nextId;
+    if (!episodeDraftSync.shouldHydrate) return;
+    // External query snapshots intentionally replace only a clean local draft.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setEpisodeDraftBaseline({
+      draftRevision: serverEpisodeDraftRevision,
+      resourceId: selectedEpisode?.id ?? null,
+      scope: episodeScopeKey,
+      serverRevision: selectedEpisode?.updated_at ?? null,
+    });
     setEpisodeTitle(selectedEpisode?.title ?? '');
     setEpisodeDraft(selectedEpisode === null ? '' : episodeMobileDraft(selectedEpisode));
     setProductionNotesEnabled(selectedEpisode?.production_notes_enabled === true);
@@ -279,7 +319,7 @@ export function StoryScreen({ onOpenCharacters }: { onOpenCharacters?: () => voi
     collaborationRequestIdRef.current += 1;
     setCollaborationProposal('');
     setCollaborationError(null);
-  }, [episodeDirty, episodeScopeKey, selectedEpisode]);
+  }, [episodeDraftSync.shouldHydrate, episodeScopeKey, selectedEpisode, serverEpisodeDraftRevision]);
 
   useEffect(() => () => collaborationAbortRef.current?.abort(), []);
 
@@ -346,17 +386,21 @@ export function StoryScreen({ onOpenCharacters }: { onOpenCharacters?: () => voi
   };
 
   useEffect(() => {
-    const nextId = selectedScene?.id ?? null;
-    if (lastSyncedSceneId.current === nextId && sceneDirty) {
-      return;
-    }
-    lastSyncedSceneId.current = nextId;
+    if (!sceneDraftSync.shouldHydrate) return;
+    // External query snapshots intentionally replace only a clean local draft.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setSceneDraftBaseline({
+      draftRevision: serverSceneDraftRevision,
+      resourceId: selectedScene?.id ?? null,
+      scope: sceneDraftScope,
+      serverRevision: selectedScene?.updated_at ?? null,
+    });
     setSceneOrder(String(selectedScene?.order ?? (scenesQuery.data?.scenes.length ?? 0) + 1));
     setSceneLocation(selectedScene?.location ?? '');
     setSceneTime(selectedScene?.time ?? '');
     setSceneAtmosphere(selectedScene?.atmosphere ?? '');
     setSceneEntityIds(selectedScene?.involved_entity_ids ?? []);
-  }, [sceneDirty, scenesQuery.data?.scenes.length, selectedScene]);
+  }, [sceneDraftScope, sceneDraftSync.shouldHydrate, scenesQuery.data?.scenes.length, selectedScene, serverSceneDraftRevision]);
 
   const activeStaleResource =
     staleResource?.id === selectedEpisode?.id ? 'episode' : null;
@@ -393,7 +437,14 @@ export function StoryScreen({ onOpenCharacters }: { onOpenCharacters?: () => voi
       }
       const payload = buildEpisodeMobileUpdatePayload({
         draft: separatedProductionNotes.body,
-        episode: selectedEpisode,
+        episode: {
+          ...selectedEpisode,
+          updated_at: episodeDraftBaseline?.scope === episodeScopeKey &&
+            episodeDraftBaseline.resourceId === selectedEpisode.id &&
+            episodeDraftBaseline.serverRevision !== null
+            ? episodeDraftBaseline.serverRevision
+            : selectedEpisode.updated_at,
+        },
         estimatedPages: parsedEstimatedPages,
         title: episodeTitle,
       });
@@ -455,8 +506,11 @@ export function StoryScreen({ onOpenCharacters }: { onOpenCharacters?: () => voi
   });
 
   const updateSceneMutation = useMutation({
-    mutationFn: () =>
-      api.updateScene(
+    mutationFn: () => {
+      if (sceneDraftSync.hasServerConflict) {
+        throw new Error(t(language, 'generated.screens.StoryScreen.your.draft.is.preserved.reloading.the.la.613ed976'));
+      }
+      return api.updateScene(
         selectedScene?.id ?? '',
         {
           order: parseIntInRange(sceneOrder, 1, MAX_STORY_ORDER) ?? (selectedScene?.order ?? 1),
@@ -467,7 +521,8 @@ export function StoryScreen({ onOpenCharacters }: { onOpenCharacters?: () => voi
           status: selectedScene?.status ?? 'draft'
         },
         organizationId
-      ),
+      );
+    },
     onSuccess: async (updatedScene) => {
       queryClient.setQueryData<{ scenes: SceneRecord[] }>(
         scenesQueryKey(sessionKey, selectedEpisode?.id ?? null, organizationId),

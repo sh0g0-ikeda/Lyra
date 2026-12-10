@@ -7,6 +7,10 @@ import {
   type RepositorySchemaProfile,
 } from '../../repositories/RepositorySchemaProfile.js';
 import { PushNotificationDeliveryService } from '../../services/notification/PushNotificationDeliveryService.js';
+import { AgentNotificationService } from '../../services/agent/AgentNotificationService.js';
+import { PostgresAgentNotificationRepository } from '../../repositories/AgentNotificationRepository.js';
+import type { PushTokenCipherPort } from '../../services/notification/PushTokenCipher.js';
+import type { NativePushProviderPort } from '../../services/notification/NativePushProvider.js';
 import {
   ApnsPushProvider,
   JoseApnsProviderToken,
@@ -133,6 +137,39 @@ export function createPushNotificationDeliveryRuntime(
   if (config === null) {
     return null;
   }
+  const dependencies = createPushDeliveryDependencies(config);
+  return {
+    deliveryService: new PushNotificationDeliveryService(
+      new PostgresPushNotificationDeliveryRepository(
+        database,
+        database,
+        environment.LYRA_PERSISTENCE_PROFILE ?? CANONICAL_REPOSITORY_SCHEMA_PROFILE,
+      ),
+      dependencies.cipher,
+      dependencies.provider,
+    ),
+    intervalMs: config.deliveryIntervalMs,
+  };
+}
+
+/** Agent notification rows are still captured when push is disabled; this
+ * factory only controls external delivery provider construction. */
+export function createAgentNotificationRuntime(
+  environment: PushNotificationEnvironment,
+  database: DatabaseClient & TransactionRunner,
+): AgentNotificationService | null {
+  const config = resolvePushNotificationRuntimeConfig(environment);
+  if (config === null) return null;
+  const dependencies = createPushDeliveryDependencies(config);
+  return new AgentNotificationService(
+    new PostgresAgentNotificationRepository(database), dependencies.cipher, dependencies.provider,
+  );
+}
+
+function createPushDeliveryDependencies(config: ResolvedPushNotificationRuntimeConfig): {
+  cipher: PushTokenCipherPort;
+  provider: NativePushProviderPort;
+} {
   const cipher = new AesGcmPushTokenCipher({
     encryptionKeyBase64: config.encryptionKeyBase64,
     hashKeyBase64: config.hashKeyBase64,
@@ -162,18 +199,7 @@ export function createPushNotificationDeliveryRuntime(
       config.fcm.privateKey,
     ),
   );
-  return {
-    deliveryService: new PushNotificationDeliveryService(
-      new PostgresPushNotificationDeliveryRepository(
-        database,
-        database,
-        environment.LYRA_PERSISTENCE_PROFILE ?? CANONICAL_REPOSITORY_SCHEMA_PROFILE,
-      ),
-      cipher,
-      new PlatformNativePushProvider(apns, fcm),
-    ),
-    intervalMs: config.deliveryIntervalMs,
-  };
+  return { cipher, provider: new PlatformNativePushProvider(apns, fcm) };
 }
 
 function requireConfig(value: string | undefined, key: string): string {

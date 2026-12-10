@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { GenerationJob } from '../../../../src/domain/types/job.js';
 import type { AppLanguage } from '../../../../src/domain/types/language.js';
 import type { CreateGenerationJobInput } from '../../../../src/repositories/GenerationJobRepository.js';
@@ -40,6 +40,10 @@ class FakeEpisodeStoryAutofillRepository {
   public async attachQueueMessageId(jobId: string, messageId: string): Promise<boolean> {
     this.attachedMessages.push({ jobId, messageId });
     return true;
+  }
+
+  public async findByIdAndUserId(jobId: string): Promise<GenerationJob | null> {
+    return this.activeJob?.id === jobId ? this.activeJob : null;
   }
 
   public async markFailed(jobId: string, errorMessage: string): Promise<boolean> {
@@ -85,6 +89,10 @@ class FakeEpisodePageSkeletonRepository {
   public async attachQueueMessageId(jobId: string, messageId: string): Promise<boolean> {
     this.attachedMessages.push({ jobId, messageId });
     return true;
+  }
+
+  public async findByIdAndUserId(jobId: string): Promise<GenerationJob | null> {
+    return this.activeJob?.id === jobId ? this.activeJob : null;
   }
 
   public async markFailed(jobId: string, errorMessage: string): Promise<boolean> {
@@ -515,6 +523,76 @@ describe('Episode long job enqueue services', () => {
     expect(repository.cancelledJobIds).toEqual(['cancelled-skeleton-job']);
     expect(repository.failedJobs).toEqual([]);
     expect(repository.createdJobs).toHaveLength(1);
+  });
+
+  it('通常editorのqueue失敗ではstoryとskeletonを従来どおりfailedにする', async () => {
+    const storyRepository=new FakeEpisodeStoryAutofillRepository(); const storyQueue=new FakeStoryQueue();
+    const skeletonRepository=new FakeEpisodePageSkeletonRepository(); const skeletonQueue=new FakeSkeletonQueue();
+    storyQueue.enqueue=async()=>{throw new Error('queue unavailable');};skeletonQueue.enqueue=async()=>{throw new Error('queue unavailable');};
+    await expect(new EpisodeStoryAutofillService(storyRepository,storyQueue).enqueueEpisodeStoryAutofill('user-1','episode-1','ja')).rejects.toThrow();
+    await expect(new EpisodePageSkeletonService(skeletonRepository,skeletonQueue).enqueueEpisodePageSkeleton('user-1','episode-1',
+      {overwriteExisting:false,applyStoryPlan:false,language:'ja'})).rejects.toThrow();
+    expect(storyRepository.failedJobs).toHaveLength(1);expect(skeletonRepository.failedJobs).toHaveLength(1);
+  });
+
+  it('agent storyはlink成功後のqueue失敗をqueuedのまま保持して回復対象に残す', async () => {
+    const repository = new FakeEpisodeStoryAutofillRepository();
+    const queue = new FakeStoryQueue(); queue.enqueue=async()=>{throw new Error('queue unavailable');};
+    const service = new EpisodeStoryAutofillService(repository,queue);
+    await expect(service.enqueueEpisodeStoryAutofill('user-1','episode-1','ja',null,undefined,
+      {reservedJobId:'linked-story',onJobPersisted:async()=>{}})).resolves.toEqual({jobId:'linked-story'});
+    expect(repository.failedJobs).toEqual([]);
+  });
+
+  it('agent skeletonはlink成功後のqueue失敗をqueuedのまま保持して回復対象に残す', async () => {
+    const repository = new FakeEpisodePageSkeletonRepository();
+    const queue = new FakeSkeletonQueue(); queue.enqueue=async()=>{throw new Error('queue unavailable');};
+    const service = new EpisodePageSkeletonService(repository,queue);
+    await expect(service.enqueueEpisodePageSkeleton('user-1','episode-1',{overwriteExisting:false,applyStoryPlan:false,language:'ja'},null,
+      {reservedJobId:'linked-skeleton',onJobPersisted:async()=>{}})).resolves.toEqual({jobId:'linked-skeleton'});
+    expect(repository.failedJobs).toEqual([]);
+  });
+
+  it('agent link失敗時はqueue送信せず作成したjobをfailedにする', async () => {
+    const repository = new FakeEpisodeStoryAutofillRepository();
+    const queue = new FakeStoryQueue(); const enqueue=vi.spyOn(queue,'enqueue');
+    const service=new EpisodeStoryAutofillService(repository,queue);
+    await expect(service.enqueueEpisodeStoryAutofill('user-1','episode-1','ja',null,undefined,
+      {reservedJobId:'unlinked-story',onJobPersisted:async()=>{throw new Error('link rejected');}})).rejects.toThrow();
+    expect(enqueue).not.toHaveBeenCalled();expect(repository.failedJobs).toHaveLength(1);
+  });
+
+  it('agent story retryは予約IDでstepを永続化してからqueueへdispatchする', async () => {
+    const repository = new FakeEpisodeStoryAutofillRepository();
+    const order: string[] = [];
+    const queue = new FakeStoryQueue();
+    const originalEnqueue = queue.enqueue.bind(queue);
+    queue.enqueue = async (payload) => { order.push('queue'); return originalEnqueue(payload); };
+    const service = new EpisodeStoryAutofillService(repository, queue);
+    const source = buildJob({ status:'failed', errorMessage:'provider timeout', params:{episode_id:'episode-1',language:'ja'} });
+    await service.retryEpisodeStoryAutofill('user-1', source, {reservedJobId:'retry-step-job',onJobPersisted:async(jobId)=>{
+      expect(jobId).toBe('retry-step-job');order.push('link');
+    }});
+    expect(order).toEqual(['link','queue']);
+    expect(repository.createdJobs[0]?.id).toBe('retry-step-job');
+  });
+
+  it('agent page skeletonはstep linkを永続化してからqueueへdispatchする', async () => {
+    const repository = new FakeEpisodePageSkeletonRepository();
+    const queue = new FakeSkeletonQueue();
+    const service = new EpisodePageSkeletonService(repository, queue);
+    const order: string[] = [];
+    const originalEnqueue = queue.enqueue.bind(queue);
+    queue.enqueue = async (payload): Promise<EnqueueEpisodePageSkeletonResult> => {
+      order.push('queue');
+      return originalEnqueue(payload);
+    };
+    await service.enqueueEpisodePageSkeleton('user-1', 'episode-1', {
+      overwriteExisting: false, applyStoryPlan: false, language: 'ja',
+    }, null, { reservedJobId: 'agent-step-job', onJobPersisted: async (jobId) => {
+      expect(jobId).toBe('agent-step-job'); order.push('link');
+    } });
+    expect(order).toEqual(['link', 'queue']);
   });
 });
 

@@ -222,12 +222,25 @@ const DEFAULT_CAPACITY_JOB_TYPES: readonly GenerationJobType[] = [
 // its seven-day expiry. Only missing/null/empty arrays are safe to prune; retain
 // malformed non-null values too, rather than losing a possible checkpoint.
 const NO_RETAINED_IMAGE_CHECKPOINTS_SQL = `
+  NOT (params ? 'agent_candidate' OR params ? 'agent_generation_input')
+  AND
   COALESCE(result->'input_snapshot'->'references', 'null'::jsonb) IN ('null'::jsonb, '[]'::jsonb)
   AND COALESCE(result->'retained_input_references', 'null'::jsonb) IN ('null'::jsonb, '[]'::jsonb)
   AND COALESCE(result->'state_reference_copies', 'null'::jsonb) IN ('null'::jsonb, '[]'::jsonb)
   AND COALESCE(result->'import_copy_intent', 'null'::jsonb) = 'null'::jsonb
   AND NOT EXISTS (SELECT 1 FROM state_reference_copy_attempts retained_attempt
     WHERE retained_attempt.job_id = generation_jobs.id)
+`;
+
+// Use only after schema attestation. Pre-agent installations must never query
+// these tables; expanded installations also retain references without markers.
+const NO_AGENT_JOB_REFERENCES_SQL = `
+  NOT EXISTS (SELECT 1 FROM agent_step_generation_jobs retained_step
+    WHERE retained_step.job_id = generation_jobs.id)
+  AND NOT EXISTS (SELECT 1 FROM agent_generation_quote_receipts retained_quote
+    WHERE retained_quote.accepted_job_id = generation_jobs.id)
+  AND NOT EXISTS (SELECT 1 FROM agent_image_artifacts retained_artifact
+    WHERE retained_artifact.generation_job_id = generation_jobs.id)
 `;
 
 export class PostgresGenerationJobRepository
@@ -241,6 +254,7 @@ export class PostgresGenerationJobRepository
   public constructor(
     private readonly client: DatabaseClient & Partial<TransactionRunner>,
     private readonly schemaProfile: RepositorySchemaProfile = CANONICAL_REPOSITORY_SCHEMA_PROFILE,
+    private readonly options: { agentSchemaAvailable?: boolean } = {},
   ) {}
 
   public async create(input: CreateGenerationJobInput): Promise<GenerationJob> {
@@ -427,6 +441,10 @@ export class PostgresGenerationJobRepository
                 AND organization_members.status = 'active'
             )
           )
+        )
+        AND NOT (
+          generation_jobs.params ? 'agent_candidate'
+          OR generation_jobs.params ? 'agent_generation_input'
         )
         AND (cardinality($7::text[]) = 0 OR generation_jobs.status = ANY($7::text[]))
         AND (cardinality($8::text[]) = 0 OR generation_jobs.job_type = ANY($8::text[]))
@@ -753,6 +771,74 @@ export class PostgresGenerationJobRepository
       );
       return cancelledJob;
     });
+  }
+
+  /** Server-only cancellation after an agent run/job link has been locked and
+   * validated by AgentCancellationRecoveryService. This deliberately checks
+   * immutable job ownership/tenant identity but not current membership. */
+  public async cancelAgentGenerationJob(
+    jobId:string,
+    actorUserId:string,
+    organizationId:string|null,
+  ):Promise<GenerationJob|null>{
+    const candidate=await this.findAgentCancellationCandidate(jobId,actorUserId,organizationId);
+    if(candidate===null)return null;
+    if(candidate.status!=='queued'&&candidate.status!=='processing')return candidate;
+    let requested:GenerationJob|null;
+    if(candidate.status==='processing'){
+      requested=await this.requestAgentProcessingCancellation(this.client,jobId,actorUserId,organizationId);
+    }else{
+      const transactionRunner=this.requireTransactionRunnerForCancellation();
+      requested=await transactionRunner.transaction(async(transactionClient)=>{
+        const lockedBalance=await this.lockCancellationBalance(transactionClient,candidate);
+        const lockedResult=await transactionClient.query<GenerationJobRow>(
+          `SELECT * FROM generation_jobs WHERE id=$1::uuid AND user_id=$2::uuid
+             AND organization_id IS NOT DISTINCT FROM $3::uuid FOR UPDATE`,
+          [jobId,actorUserId,organizationId],
+        );
+        const row=lockedResult.rows[0];
+        if(row===undefined)return null;
+        const locked=mapGenerationJobRow(row);
+        if(locked.status==='processing')return this.requestAgentProcessingCancellation(transactionClient,jobId,actorUserId,organizationId);
+        if(locked.status!=='queued'||locked.commitStartedAt!==null)return locked.status==='cancelled'?locked:null;
+        const result=await transactionClient.query<GenerationJobRow>(
+          `UPDATE generation_jobs SET cancel_requested_at=COALESCE(cancel_requested_at,NOW()),
+             cancel_requested_by=COALESCE(cancel_requested_by,$2::uuid),status='cancelled',
+             cancelled_at=COALESCE(cancelled_at,NOW()),completed_at=COALESCE(completed_at,NOW()),error_message=NULL,
+             result=COALESCE(result,'{}'::jsonb)||jsonb_build_object('progress_stage','cancelled','progress_message','Generation was stopped.','progress_updated_at',NOW())
+           WHERE id=$1::uuid AND user_id=$2::uuid AND organization_id IS NOT DISTINCT FROM $3::uuid
+             AND status='queued' AND commit_started_at IS NULL RETURNING *`,
+          [jobId,actorUserId,organizationId],
+        );
+        const cancelledRow=result.rows[0];
+        if(cancelledRow===undefined)return null;
+        const cancelled=mapGenerationJobRow(cancelledRow);
+        await this.settleCancelledJob(transactionClient,cancelled,actorUserId,lockedBalance);
+        return cancelled;
+      });
+    }
+    if(requested?.status==='processing')await this.finalizeCancellation(jobId);
+    return this.findAgentCancellationCandidate(jobId,actorUserId,organizationId);
+  }
+
+  private async findAgentCancellationCandidate(jobId:string,userId:string,organizationId:string|null):Promise<GenerationJob|null>{
+    const result=await this.client.query<GenerationJobRow>(
+      `SELECT * FROM generation_jobs WHERE id=$1::uuid AND user_id=$2::uuid
+         AND organization_id IS NOT DISTINCT FROM $3::uuid`,[jobId,userId,organizationId]);
+    return result.rows[0]===undefined?null:mapGenerationJobRow(result.rows[0]);
+  }
+
+  private async requestAgentProcessingCancellation(
+    client:DatabaseClient,jobId:string,userId:string,organizationId:string|null,
+  ):Promise<GenerationJob|null>{
+    const result=await client.query<GenerationJobRow>(
+      `UPDATE generation_jobs SET cancel_requested_at=COALESCE(cancel_requested_at,NOW()),
+         cancel_requested_by=COALESCE(cancel_requested_by,$2::uuid),
+         result=COALESCE(result,'{}'::jsonb)||jsonb_build_object('progress_stage','cancellation_requested',
+           'progress_message','Stop requested. The current safe step will finish before stopping.','progress_updated_at',NOW())
+       WHERE id=$1::uuid AND user_id=$2::uuid AND organization_id IS NOT DISTINCT FROM $3::uuid
+         AND status='processing' AND commit_started_at IS NULL RETURNING *`,[jobId,userId,organizationId]);
+    return result.rows[0]===undefined?null:mapGenerationJobRow(result.rows[0]);
   }
 
   private async findCancellationCandidate(
@@ -1677,7 +1763,7 @@ export class PostgresGenerationJobRepository
         AND expires_at IS NOT NULL
         AND expires_at < NOW()
         AND status IN ('completed', 'failed', 'cancelled')
-        AND (${NO_RETAINED_IMAGE_CHECKPOINTS_SQL})
+        AND (${this.prunableJobReferencesSql()})
       RETURNING id
       `,
       [idsToDelete],
@@ -1700,7 +1786,7 @@ export class PostgresGenerationJobRepository
       WHERE expires_at IS NOT NULL
         AND expires_at < NOW()
         AND status IN ('completed', 'failed', 'cancelled')
-        AND (${NO_RETAINED_IMAGE_CHECKPOINTS_SQL})
+        AND (${this.prunableJobReferencesSql()})
       ORDER BY expires_at ASC, created_at ASC
       LIMIT $1
       `,
@@ -1708,6 +1794,12 @@ export class PostgresGenerationJobRepository
     );
 
     return result.rows.map((row) => row.id);
+  }
+
+  private prunableJobReferencesSql(): string {
+    return this.options.agentSchemaAvailable === true
+      ? `${NO_RETAINED_IMAGE_CHECKPOINTS_SQL} AND ${NO_AGENT_JOB_REFERENCES_SQL}`
+      : NO_RETAINED_IMAGE_CHECKPOINTS_SQL;
   }
 
   private async findActiveResourceJob(

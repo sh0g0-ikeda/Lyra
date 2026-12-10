@@ -192,6 +192,21 @@ describe('S3EntityImageStorage', () => {
     expect(client.commands).toHaveLength(0);
   });
 
+  it('認可済みagent artifactだけを正式entity参照へコピーする', async () => {
+    const client=new FakeS3Client();
+    const storage=new S3EntityImageStorage(client,{bucketName:'bucket',cdnBaseUrl:'https://cdn.lyra.test'});
+    const userId='00000000-0000-4000-8000-000000000001';
+    const workId='00000000-0000-4000-8000-000000000002';
+    const artifactId='00000000-0000-4000-8000-000000000003';
+    const sourceS3Key=`saved/${userId}/agent/${workId}/${artifactId}/reference.png`;
+    await expect(storage.finalizeReferenceImage({userId,entityId:'entity-1',refId:'ref-1',sourceS3Key,
+      agentArtifactSource:{artifactId,workId}})).resolves.toMatchObject({s3Key:`saved/${userId}/entities/entity-1/ref-1.png`});
+    await expect(storage.finalizeReferenceImage({userId,entityId:'entity-1',refId:'ref-2',sourceS3Key,
+      agentArtifactSource:{artifactId:'00000000-0000-4000-8000-000000000099',workId}}))
+      .rejects.toMatchObject({code:'CONFIGURATION_ERROR'});
+    expect(client.commands).toHaveLength(1);
+  });
+
   it('S3 保存失敗時の外部エラー文は機密値を伏せる', async () => {
     const client = new FakeS3Client();
     const fakeApiKey = ['sk', 'test-secret'].join('-');

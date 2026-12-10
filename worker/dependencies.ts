@@ -3,6 +3,13 @@ import { resolveOpenAIImageRuntimeModel } from '../src/domain/constants/openAIIm
 import { resolveEpisodeExportWorkerDependencies } from './episodeExportDependencies.js';
 import type { EpisodeExportWorkerPort } from './episodeExport.js';
 import { db } from '../src/lib/db.js';
+import { PostgresOrihimeBudgetRepository } from '../src/repositories/OrihimeBudgetRepository.js';
+import { PostgresOrihimeCreativeJobRepository } from '../src/repositories/OrihimeCreativeJobRepository.js';
+import { PostgresOrihimeJobProviderResultRepository } from '../src/repositories/OrihimeJobProviderResultRepository.js';
+import { OrihimeBudgetService } from '../src/services/agent/OrihimeBudgetService.js';
+import { OrihimeCreativeJobExecution } from '../src/services/agent/OrihimeCreativeJobExecution.js';
+import { OrihimeCreativeJobRuntime } from '../src/infrastructure/agent/OrihimeCreativeJobRuntime.js';
+import { createOrihimeRuntimeConfig } from '../src/infrastructure/agent/OrihimeExecutionContext.js';
 import { QuotedGenerationInputs } from '../src/services/generation/QuotedGenerationInputs.js';
 import { QuotedImportWorkerService } from '../src/services/generation/QuotedImportWorkerService.js';
 import { OpenAIEntityImportAnalyzer } from '../src/infrastructure/openai/OpenAIEntityImportAnalyzer.js';
@@ -16,6 +23,8 @@ import { PostgresEpisodeStoryAutofillExecutionRepository } from '../src/reposito
 import { PostgresEpisodePlanPersistenceRepository } from '../src/repositories/EpisodePlanPersistenceRepository.js';
 import { PostgresPageGenerationExecutionRepository } from '../src/repositories/PageGenerationExecutionRepository.js';
 import { PostgresGenerationJobRepository } from '../src/repositories/GenerationJobRepository.js';
+import { GenerationWorkerLaneRepository } from '../src/repositories/GenerationWorkerLaneRepository.js';
+import type { AgentImageStoragePort } from '../src/services/agent/AgentArtifactService.js';
 import { PostgresOrganizationRepository } from '../src/repositories/OrganizationRepository.js';
 import { CreditService, type CreditServicePort } from '../src/services/credit/CreditService.js';
 import {
@@ -138,6 +147,7 @@ export interface StoryPageSkeletonWorkerPort {
 }
 
 export interface WorkerDependencies {
+  assertJobLane?: (jobId: string, jobType: string) => Promise<void>;
   episodeExportWorkerService?: EpisodeExportWorkerPort;
   quotedImportWorkerService?: Pick<QuotedImportWorkerService, 'processJob'>;
   pageGenerationWorkerService: PageGenerationWorkerPort;
@@ -147,6 +157,7 @@ export interface WorkerDependencies {
 }
 
 export interface WorkerDependencyOverrides {
+  agentGeneration?: { storage: AgentImageStoragePort; imageLoader: StoredImageLoaderPort };
   episodeExportWorkerService?: EpisodeExportWorkerPort;
   quotedImportWorkerService?: Pick<QuotedImportWorkerService, 'processJob'>;
   creditService?: CreditServicePort;
@@ -192,10 +203,17 @@ export function resolveWorkerDependencies(
   assertProductionRuntimeConfig(env);
   if (attestedRuntime !== undefined) assertAttestedRuntimeCapabilities(attestedRuntime, env);
   const persistenceProfile = attestedRuntime?.repositoryProfile ?? env.LYRA_PERSISTENCE_PROFILE;
+  if (overrides.agentGeneration !== undefined && ((!env.WORK_CHAT_AGENT_ENABLED && !env.WORK_CHAT_AGENT_DRAIN_ENABLED) || attestedRuntime?.capabilities.workChatAgent !== true)) {
+    throw new ConfigurationError('Agent generation requires the attested agent runtime');
+  }
+  const laneRepository = new GenerationWorkerLaneRepository(db);
+  const assertJobLane = (jobId: string, jobType: string): Promise<void> =>
+    laneRepository.assertLane(jobId, jobType, overrides.agentGeneration === undefined ? 'standard' : 'agent');
   const episodeExportWorkerService = overrides.episodeExportWorkerService ?? resolveConfiguredExportWorker();
 
   if (overrides.pageGenerationWorkerService !== undefined || overrides.episodeExportWorkerService !== undefined || overrides.quotedImportWorkerService !== undefined) {
     return {
+      assertJobLane,
       episodeExportWorkerService,
       quotedImportWorkerService: overrides.quotedImportWorkerService,
       pageGenerationWorkerService: overrides.pageGenerationWorkerService ?? new UnconfiguredPageGenerationWorker(),
@@ -210,6 +228,7 @@ export function resolveWorkerDependencies(
 
   if (overrides.entityGenerationWorkerService !== undefined) {
     return {
+      assertJobLane,
       episodeExportWorkerService,
       quotedImportWorkerService: overrides.quotedImportWorkerService,
       pageGenerationWorkerService:
@@ -224,6 +243,7 @@ export function resolveWorkerDependencies(
 
   if (overrides.episodeStoryAutofillWorkerService !== undefined) {
     return {
+      assertJobLane,
       episodeExportWorkerService,
       quotedImportWorkerService: overrides.quotedImportWorkerService,
       pageGenerationWorkerService:
@@ -238,6 +258,7 @@ export function resolveWorkerDependencies(
 
   if (overrides.episodePageSkeletonWorkerService !== undefined) {
     return {
+      assertJobLane,
       episodeExportWorkerService,
       quotedImportWorkerService: overrides.quotedImportWorkerService,
       pageGenerationWorkerService:
@@ -333,8 +354,23 @@ export function resolveWorkerDependencies(
       env.ENTITY_IMPORT_ANALYSIS_ENABLED,
       persistenceProfile,
     ) : undefined);
+  const orihimeConfig = createOrihimeRuntimeConfig(env);
+  const orihimeBudget = orihimeConfig === undefined
+    ? undefined
+    : new OrihimeBudgetService(new PostgresOrihimeBudgetRepository(db), orihimeConfig.budget);
+  const orihimeCreativeExecution = orihimeConfig === undefined || orihimeBudget === undefined
+    ? undefined
+    : new OrihimeCreativeJobExecution(
+      new PostgresOrihimeCreativeJobRepository(db),
+      new OrihimeCreativeJobRuntime(
+        orihimeBudget,
+        orihimeConfig.provider,
+        new PostgresOrihimeJobProviderResultRepository(db),
+      ),
+    );
 
   return {
+    assertJobLane,
     episodeExportWorkerService,
     quotedImportWorkerService,
     pageGenerationWorkerService: new PageGenerationWorkerService(
@@ -352,6 +388,8 @@ export function resolveWorkerDependencies(
       quotedInputs,
       env.OPENAI_API_KEY !== undefined && (!env.LOCAL_IMAGE_FALLBACK_ENABLED || env.OPENAI_IMAGE_SUNBURST_ENABLED) ? runtimeImageModel : undefined,
       overrides.pagePreRenderSceneAuditor ?? resolvePagePreRenderSceneAuditor(),
+      overrides.agentGeneration?.imageLoader,
+      overrides.agentGeneration?.storage,
     ),
     entityGenerationWorkerService: new EntityGenerationWorkerService(
       entityGenerationExecutionRepository,
@@ -369,12 +407,14 @@ export function resolveWorkerDependencies(
       new PostgresEntityStateReferenceRepository(db),
       quotedInputs,
       generationJobCancellationControl,
+      overrides.agentGeneration?.storage,
     ),
     episodeStoryAutofillWorkerService: new EpisodeStoryAutofillWorkerService(
       episodeStoryAutofillExecutionRepository,
       pageService,
       env.EPISODE_STORY_AUTOFILL_CANCELLATION_ENABLED,
       persistenceProfile === 'legacy_2debe_v1' ? episodeStoryAutofillExecutionRepository : undefined,
+      orihimeCreativeExecution,
     ),
     episodePageSkeletonWorkerService: new EpisodePageSkeletonWorkerService(
       episodePageSkeletonExecutionRepository,
@@ -382,6 +422,7 @@ export function resolveWorkerDependencies(
       pageService,
       generationJobCancellationControl,
       persistenceProfile === 'legacy_2debe_v1' ? episodePageSkeletonExecutionRepository : undefined,
+      orihimeCreativeExecution,
     ),
   };
 }

@@ -24,10 +24,13 @@ COPY apps/web ./
 # Web consumes canonical schemas outside apps/web; match the reviewed local
 # dependency resolution without copying backend code into the browser bundle.
 COPY packages /app/packages
+# The Web TypeScript project checks its decoder regression tests during build.
+COPY tests/fixtures/image-import /app/tests/fixtures/image-import
 COPY --from=deps /app/node_modules /app/node_modules
 ARG VITE_API_BASE_URL=
 ARG VITE_COGNITO_DOMAIN=https://ap-northeast-1wizlzlgmm.auth.ap-northeast-1.amazoncognito.com
-ARG VITE_COGNITO_CLIENT_ID=6b2h941o888u2l7ejhv5jog94
+# Browser-only client; installed Mobile clients keep their original audience.
+ARG VITE_COGNITO_CLIENT_ID=3m70i21ohh9nfg00oo36g2albl
 ARG VITE_COGNITO_REDIRECT_URI=https://app.lyra-editor.com/auth/callback
 ARG VITE_COGNITO_LOGOUT_URI=https://app.lyra-editor.com
 ARG VITE_COGNITO_SCOPES="openid email"

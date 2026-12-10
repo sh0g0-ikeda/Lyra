@@ -1,12 +1,21 @@
 import type { MobilePushPlatform as PushPlatform } from '../../domain/constants/mobilePush.js';
 import type { PushNavigationPayload } from '../../domain/pushNotification.js';
 
+export interface AgentPushNavigationPayload {
+  target_tab: 'AgentChat';
+  organization_id: string | null;
+  work_id: string;
+  agent_chat_id: string;
+  agent_run_id: string;
+  event: 'terminal' | 'action_required';
+}
+
 export interface NativePushMessage {
   platform: PushPlatform;
   deviceToken: string;
   title: string;
   body: string;
-  data: PushNavigationPayload;
+  data: PushNavigationPayload | AgentPushNavigationPayload;
 }
 
 export type NativePushSendResult =

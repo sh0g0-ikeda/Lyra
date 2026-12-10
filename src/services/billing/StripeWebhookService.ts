@@ -203,6 +203,10 @@ export class StripeWebhookService implements StripeWebhookServicePort {
             },
             client,
           );
+          await this.billingRepository.recordStripeCreditGrantEvidence?.({
+            stripeEventId: event.id, externalId: { type: 'checkout', id: session.id },
+            userId, organizationId: null,
+          }, client);
         }
       });
 
@@ -269,6 +273,10 @@ export class StripeWebhookService implements StripeWebhookServicePort {
             },
             client,
           );
+          await this.billingRepository.recordStripeCreditGrantEvidence?.({
+            stripeEventId: event.id, externalId: { type: 'checkout', id: session.id },
+            userId, organizationId: null,
+          }, client);
         }
         await this.billingCreditAdjustmentService.settleScopeForPaymentIntent(stripePaymentIntentId, client);
       });
@@ -379,6 +387,10 @@ export class StripeWebhookService implements StripeWebhookServicePort {
             },
             client,
           );
+          await this.billingRepository.recordStripeCreditGrantEvidence?.({
+            stripeEventId: event.id, externalId: { type: 'checkout', id: session.id },
+            userId: actorUserId, organizationId,
+          }, client);
         }
       });
 
@@ -448,6 +460,10 @@ export class StripeWebhookService implements StripeWebhookServicePort {
             },
             client,
           );
+          await this.billingRepository.recordStripeCreditGrantEvidence?.({
+            stripeEventId: event.id, externalId: { type: 'checkout', id: session.id },
+            userId: actorUserId, organizationId,
+          }, client);
         }
         await this.billingCreditAdjustmentService.settleScopeForPaymentIntent(stripePaymentIntentId, client);
       });
@@ -877,6 +893,10 @@ export class StripeWebhookService implements StripeWebhookServicePort {
           },
           client,
         );
+        await this.billingRepository.recordStripeCreditGrantEvidence?.({
+          stripeEventId: event.id, externalId: { type: 'invoice', id: invoice.id },
+          userId: billingUser.userId, organizationId: null,
+        }, client);
       }
     });
   }
@@ -977,6 +997,10 @@ export class StripeWebhookService implements StripeWebhookServicePort {
           },
           client,
         );
+        await this.billingRepository.recordStripeCreditGrantEvidence?.({
+          stripeEventId: event.id, externalId: { type: 'invoice', id: invoice.id },
+          userId: actorUserId, organizationId,
+        }, client);
       }
     });
   }

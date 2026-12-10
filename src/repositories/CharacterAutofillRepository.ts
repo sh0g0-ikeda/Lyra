@@ -32,7 +32,7 @@ export interface SaveCharacterAutofillCandidatesInput {
 }
 
 export interface CharacterAutofillRepository {
-  saveCandidates(input: SaveCharacterAutofillCandidatesInput): Promise<CharacterAutofillResult>;
+  saveCandidates(input: SaveCharacterAutofillCandidatesInput, client?: DatabaseClient): Promise<CharacterAutofillResult>;
 }
 
 interface AuthorizedEpisodeRow extends QueryResultRow {
@@ -82,13 +82,13 @@ export class PostgresCharacterAutofillRepository implements CharacterAutofillRep
     private readonly schemaProfile: RepositorySchemaProfile = CANONICAL_REPOSITORY_SCHEMA_PROFILE,
   ) {}
 
-  public async saveCandidates(input: SaveCharacterAutofillCandidatesInput): Promise<CharacterAutofillResult> {
+  public async saveCandidates(input: SaveCharacterAutofillCandidatesInput, client?: DatabaseClient): Promise<CharacterAutofillResult> {
     if (hasPreVariantEntitySchema(this.schemaProfile)) {
       throw new ConfigurationError('Character autofill requires entity state variants');
     }
     const candidates = normalizeCandidates(input.candidates);
     if (input.review !== undefined) assertReview(input.review.unresolved);
-    return this.transactionRunner.transaction(async (transactionClient) => {
+    const save = async (transactionClient: DatabaseClient): Promise<CharacterAutofillResult> => {
       await this.lockOrganizationEditor(transactionClient, input);
       const episode = await this.lockAuthorizedEpisode(transactionClient, input);
       if (episode.version !== input.version) throw new ResourceStaleError();
@@ -197,7 +197,8 @@ export class PostgresCharacterAutofillRepository implements CharacterAutofillRep
           },
         }),
       };
-    });
+    };
+    return client === undefined ? this.transactionRunner.transaction(save) : save(client);
   }
 
   private async lockOrganizationEditor(

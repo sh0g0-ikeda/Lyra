@@ -19,13 +19,18 @@ import type {
   EpisodeStateAutofillOptions,
   PageServicePort,
 } from '../page/PageService.js';
+import {
+  isOrihimeCreativeBudgetPauseError,
+  type OrihimeCreativeJobExecution,
+} from '../agent/OrihimeCreativeJobExecution.js';
 
 const EPISODE_STORY_AUTOFILL_PROGRESS_PERSISTENCE_ERROR =
   'Episode story autofill progress could not be persisted';
 
 export interface ProcessEpisodeStoryAutofillJobResult {
-  status: 'processed' | 'skipped';
+  status: 'processed' | 'skipped' | 'retry';
   jobStatus?: 'completed' | 'failed' | 'cancelled';
+  reason?: string;
 }
 
 export interface EpisodeStoryAutofillWorkerPort {
@@ -43,6 +48,7 @@ export class EpisodeStoryAutofillWorkerService implements EpisodeStoryAutofillWo
     private readonly pageService: PageServicePort,
     private readonly cancellationEnabled = true,
     private readonly legacyAttempt?: LegacyEpisodeStoryAutofillAttemptPort,
+    private readonly orihimeExecution?: Pick<OrihimeCreativeJobExecution, 'run'>,
   ) {}
 
   public async processJob(jobId: string): Promise<ProcessEpisodeStoryAutofillJobResult> {
@@ -97,7 +103,8 @@ export class EpisodeStoryAutofillWorkerService implements EpisodeStoryAutofillWo
       return { status: 'processed', jobStatus: 'failed' };
     }
 
-    try {
+    const execute = async (): Promise<ProcessEpisodeStoryAutofillJobResult> => {
+      try {
       await this.recordProgress(job, {
         stage: 'started',
         message: 'Applying story plan to pages and panels. This process can take around 20 minutes.',
@@ -150,7 +157,8 @@ export class EpisodeStoryAutofillWorkerService implements EpisodeStoryAutofillWo
         filledFieldCount: result.filledFieldCount,
       });
       return { status: 'processed', jobStatus: 'completed' };
-    } catch (error) {
+      } catch (error) {
+      if (isOrihimeCreativeBudgetPauseError(error)) throw error;
       if (this.legacyAttempt !== undefined) {
         return this.settleLegacyFailure(
           job,
@@ -207,7 +215,13 @@ export class EpisodeStoryAutofillWorkerService implements EpisodeStoryAutofillWo
           : {}),
       });
       return { status: 'processed', jobStatus: 'failed' };
-    }
+      }
+    };
+    if (this.orihimeExecution === undefined) return execute();
+    const outcome = await this.orihimeExecution.run(job, execute);
+    return outcome.status === 'deferred'
+      ? { status: 'retry', reason: 'Orihime creative job is waiting for budget' }
+      : outcome.value;
   }
 
   private createExecutionControl(job: GenerationJob): EpisodePagePlanExecutionControl {

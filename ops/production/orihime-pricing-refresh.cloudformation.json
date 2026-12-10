@@ -1,0 +1,84 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Orihime agent verified pricing refresh; no direct application-secret, database or payment access. Schedule remains disabled until release attestation.",
+  "Parameters": {
+    "ControllerImage": {"Type":"String","AllowedPattern":"452284481392[.]dkr[.]ecr[.]ap-northeast-1[.]amazonaws[.]com/lyra-prod-api@sha256:[a-f0-9]{64}"},
+    "ApplicationImage": {"Type":"String","AllowedPattern":"452284481392[.]dkr[.]ecr[.]ap-northeast-1[.]amazonaws[.]com/lyra-prod-api@sha256:[a-f0-9]{64}"},
+    "SeedSha256": {"Type":"String","AllowedPattern":"[a-f0-9]{64}"}
+  },
+  "Resources": {
+    "EvidenceBucket": {
+      "Type":"AWS::S3::Bucket","DeletionPolicy":"Retain","UpdateReplacePolicy":"Retain",
+      "Properties": {
+        "BucketName":"lyra-prod-orihime-pricing-452284481392",
+        "VersioningConfiguration":{"Status":"Enabled"},
+        "BucketEncryption":{"ServerSideEncryptionConfiguration":[{"ServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]},
+        "PublicAccessBlockConfiguration":{"BlockPublicAcls":true,"BlockPublicPolicy":true,"IgnorePublicAcls":true,"RestrictPublicBuckets":true},
+        "OwnershipControls":{"Rules":[{"ObjectOwnership":"BucketOwnerEnforced"}]},
+        "LifecycleConfiguration":{"Rules":[{"Id":"IncompleteUploads","Status":"Enabled","AbortIncompleteMultipartUpload":{"DaysAfterInitiation":1}}]}
+      }
+    },
+    "EvidenceBucketPolicy": {"Type":"AWS::S3::BucketPolicy","Properties":{
+      "Bucket":{"Ref":"EvidenceBucket"},"PolicyDocument":{"Version":"2012-10-17","Statement":[
+        {"Effect":"Deny","Principal":"*","Action":"s3:*","Resource":[{"Fn::GetAtt":["EvidenceBucket","Arn"]},{"Fn::Sub":"${EvidenceBucket.Arn}/*"}],"Condition":{"Bool":{"aws:SecureTransport":"false"}}},
+        {"Sid":"RequireCreateOnlyHistory","Effect":"Deny","Principal":"*","Action":"s3:PutObject","Resource":{"Fn::Sub":"${EvidenceBucket.Arn}/history/*"},"Condition":{"StringNotEquals":{"s3:if-none-match":"*"}}},
+        {"Sid":"RetainManifestHistory","Effect":"Deny","Principal":"*","Action":["s3:DeleteObject","s3:DeleteObjectVersion"],"Resource":{"Fn::Sub":"${EvidenceBucket.Arn}/history/*"}}
+      ]}
+    }},
+    "LogGroup": {"Type":"AWS::Logs::LogGroup","Properties":{"LogGroupName":"/lyra/production/orihime-pricing-refresh","RetentionInDays":30}},
+    "ExecutionRole": {"Type":"AWS::IAM::Role","Properties":{
+      "RoleName":"lyra-prod-orihime-pricing-execution",
+      "AssumeRolePolicyDocument":{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ecs-tasks.amazonaws.com"},"Action":"sts:AssumeRole"}]},
+      "Policies":[{"PolicyName":"PullAndLogOnly","PolicyDocument":{"Version":"2012-10-17","Statement":[
+        {"Effect":"Allow","Action":"ecr:GetAuthorizationToken","Resource":"*"},
+        {"Effect":"Allow","Action":["ecr:BatchGetImage","ecr:GetDownloadUrlForLayer","ecr:BatchCheckLayerAvailability"],"Resource":"arn:aws:ecr:ap-northeast-1:452284481392:repository/lyra-prod-api"},
+        {"Effect":"Allow","Action":["logs:CreateLogStream","logs:PutLogEvents"],"Resource":{"Fn::GetAtt":["LogGroup","Arn"]}}
+      ]}}]
+    }},
+    "ControllerRole": {"Type":"AWS::IAM::Role","Properties":{
+      "RoleName":"lyra-prod-orihime-pricing-refresh",
+      "AssumeRolePolicyDocument":{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ecs-tasks.amazonaws.com"},"Action":"sts:AssumeRole"}]},
+      "Policies":[{"PolicyName":"PricingFourServicesOnly","PolicyDocument":{"Version":"2012-10-17","Statement":[
+        {"Effect":"Allow","Action":["ecs:DescribeServices","ecs:UpdateService"],"Resource":["arn:aws:ecs:ap-northeast-1:452284481392:service/lyra-prod/lyra-prod-api","arn:aws:ecs:ap-northeast-1:452284481392:service/lyra-prod/lyra-prod-worker","arn:aws:ecs:ap-northeast-1:452284481392:service/lyra-prod/lyra-prod-agent-generation","arn:aws:ecs:ap-northeast-1:452284481392:service/lyra-prod/lyra-prod-agent"]},
+        {"Effect":"Allow","Action":"ecs:ListTasks","Resource":"*","Condition":{"ArnEquals":{"ecs:cluster":"arn:aws:ecs:ap-northeast-1:452284481392:cluster/lyra-prod"}}},
+        {"Effect":"Allow","Action":"ecs:DescribeTasks","Resource":"arn:aws:ecs:ap-northeast-1:452284481392:task/lyra-prod/*"},
+        {"Effect":"Allow","Action":"ecs:DescribeTaskDefinition","Resource":"*"},
+        {"Effect":"Allow","Action":"ecs:RegisterTaskDefinition","Resource":["arn:aws:ecs:ap-northeast-1:452284481392:task-definition/lyra-prod-api:*","arn:aws:ecs:ap-northeast-1:452284481392:task-definition/lyra-prod-worker:*","arn:aws:ecs:ap-northeast-1:452284481392:task-definition/lyra-prod-agent-generation:*","arn:aws:ecs:ap-northeast-1:452284481392:task-definition/lyra-prod-agent:*"],"Condition":{"BoolIfExists":{"ecs:privileged":"false"}}},
+        {"Effect":"Allow","Action":"iam:PassRole","Resource":["arn:aws:iam::452284481392:role/lyra-prod-api-task-role","arn:aws:iam::452284481392:role/lyra-prod-worker-task-role","arn:aws:iam::452284481392:role/lyra-prod-agent-generation-task-role","arn:aws:iam::452284481392:role/lyra-prod-agent-task-role","arn:aws:iam::452284481392:role/lyra-prod-ecs-task-execution-role"],"Condition":{"StringEquals":{"iam:PassedToService":"ecs-tasks.amazonaws.com"}}},
+        {"Effect":"Allow","Action":"s3:GetObject","Resource":[{"Fn::Sub":"${EvidenceBucket.Arn}/seed.json"},{"Fn::Sub":"${EvidenceBucket.Arn}/active.json"},{"Fn::Sub":"${EvidenceBucket.Arn}/refresh.lock"}]},
+        {"Effect":"Allow","Action":"s3:PutObject","Resource":[{"Fn::Sub":"${EvidenceBucket.Arn}/active.json"},{"Fn::Sub":"${EvidenceBucket.Arn}/history/*"},{"Fn::Sub":"${EvidenceBucket.Arn}/refresh.lock"}]},
+        {"Effect":"Allow","Action":"s3:DeleteObject","Resource":{"Fn::Sub":"${EvidenceBucket.Arn}/refresh.lock"}},
+        {"Effect":"Allow","Action":"cloudwatch:PutMetricData","Resource":"*","Condition":{"StringEquals":{"cloudwatch:namespace":"Lyra/OrihimePricing"}}}
+      ]}}]
+    }},
+    "ControllerTask": {"Type":"AWS::ECS::TaskDefinition","Properties":{
+      "Family":"lyra-prod-orihime-pricing-refresh","Cpu":"256","Memory":"512","NetworkMode":"awsvpc","RequiresCompatibilities":["FARGATE"],
+      "RuntimePlatform":{"CpuArchitecture":"ARM64","OperatingSystemFamily":"LINUX"},
+      "ExecutionRoleArn":{"Fn::GetAtt":["ExecutionRole","Arn"]},"TaskRoleArn":{"Fn::GetAtt":["ControllerRole","Arn"]},
+      "ContainerDefinitions":[{"Name":"pricing","Image":{"Ref":"ControllerImage"},"Essential":true,"ReadonlyRootFilesystem":false,"StopTimeout":120,
+        "Environment":[{"Name":"AWS_REGION","Value":"ap-northeast-1"},{"Name":"ORIHIME_PRICING_BUCKET","Value":{"Ref":"EvidenceBucket"}},{"Name":"ORIHIME_PINNED_IMAGE","Value":{"Ref":"ApplicationImage"}},{"Name":"ORIHIME_PRICING_SEED_SHA256","Value":{"Ref":"SeedSha256"}}],
+        "LogConfiguration":{"LogDriver":"awslogs","Options":{"awslogs-group":{"Ref":"LogGroup"},"awslogs-region":"ap-northeast-1","awslogs-stream-prefix":"refresh"}}}]
+    }},
+    "ScheduleRole": {"Type":"AWS::IAM::Role","Properties":{
+      "RoleName":"lyra-prod-orihime-pricing-scheduler",
+      "AssumeRolePolicyDocument":{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"scheduler.amazonaws.com"},"Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"452284481392"},"ArnEquals":{"aws:SourceArn":"arn:aws:scheduler:ap-northeast-1:452284481392:schedule-group/default"}}}]},
+      "Policies":[{"PolicyName":"RunPricingTaskOnly","PolicyDocument":{"Version":"2012-10-17","Statement":[
+        {"Effect":"Allow","Action":"ecs:RunTask","Resource":{"Ref":"ControllerTask"},"Condition":{"ArnEquals":{"ecs:cluster":"arn:aws:ecs:ap-northeast-1:452284481392:cluster/lyra-prod"}}},
+        {"Effect":"Allow","Action":"iam:PassRole","Resource":[{"Fn::GetAtt":["ExecutionRole","Arn"]},{"Fn::GetAtt":["ControllerRole","Arn"]}],"Condition":{"StringEquals":{"iam:PassedToService":"ecs-tasks.amazonaws.com"}}}
+      ]}}]
+    }},
+    "Schedule": {"Type":"AWS::Scheduler::Schedule","Properties":{
+      "Name":"lyra-prod-orihime-pricing-refresh","Description":"Recheck official agent pricing every six hours; renew only within 24 hours of expiry.",
+      "State":"DISABLED","ScheduleExpression":"rate(6 hours)","FlexibleTimeWindow":{"Mode":"OFF"},
+      "Target":{"Arn":"arn:aws:ecs:ap-northeast-1:452284481392:cluster/lyra-prod","RoleArn":{"Fn::GetAtt":["ScheduleRole","Arn"]},"RetryPolicy":{"MaximumEventAgeInSeconds":3600,"MaximumRetryAttempts":0},
+        "EcsParameters":{"TaskDefinitionArn":{"Ref":"ControllerTask"},"LaunchType":"FARGATE","TaskCount":1,"NetworkConfiguration":{"AwsvpcConfiguration":{"AssignPublicIp":"ENABLED","Subnets":["subnet-0549f87b78073766c","subnet-0e6758ba74ad41dd4","subnet-03f5fcde46009af90"],"SecurityGroups":["sg-008747b40bd31fa2c"]}}}}
+    }},
+    "CheckAlarm": {"Type":"AWS::CloudWatch::Alarm","Properties":{
+      "AlarmName":"lyra-prod-orihime-pricing-check","AlarmDescription":"Inspect pricing task logs; no external notification is configured.","Namespace":"Lyra/OrihimePricing","MetricName":"CheckSucceeded","Statistic":"Maximum","Period":21600,"EvaluationPeriods":2,"DatapointsToAlarm":1,"Threshold":1,"ComparisonOperator":"LessThanThreshold","TreatMissingData":"breaching"
+    }},
+    "ExpiryAlarm": {"Type":"AWS::CloudWatch::Alarm","Properties":{
+      "AlarmName":"lyra-prod-orihime-pricing-expiry","Namespace":"Lyra/OrihimePricing","MetricName":"SecondsUntilExpiry","Statistic":"Minimum","Period":21600,"EvaluationPeriods":1,"Threshold":28800,"ComparisonOperator":"LessThanThreshold","TreatMissingData":"breaching"
+    }}
+  },
+  "Outputs": {"Bucket":{"Value":{"Ref":"EvidenceBucket"}},"TaskDefinition":{"Value":{"Ref":"ControllerTask"}},"Schedule":{"Value":{"Ref":"Schedule"}}}
+}

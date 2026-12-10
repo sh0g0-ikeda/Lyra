@@ -32,6 +32,11 @@ export interface AccountDeletionFlight {
   personalCreditRecoveryRequired: boolean;
 }
 
+export interface AccountDeletionRepositoryOptions {
+  /** True only after the 059/060 agent image schema has been attested. */
+  agentImageStorageSchemaAvailable?: boolean;
+}
+
 export type AccountDeletionRequestStatus =
   | 'blocked'
   | 'processing'
@@ -160,6 +165,7 @@ implements AccountDeletionRepository, AccountDeletionIdentityLookupRepository {
     private readonly client: DatabaseClient,
     private readonly transactionRunner: TransactionRunner,
     private readonly schemaProfile: RepositorySchemaProfile = CANONICAL_REPOSITORY_SCHEMA_PROFILE,
+    private readonly options: AccountDeletionRepositoryOptions = {},
   ) {}
 
   public async getFlight(userId: string): Promise<AccountDeletionFlight> {
@@ -263,6 +269,14 @@ implements AccountDeletionRepository, AccountDeletionIdentityLookupRepository {
       }
 
       await this.lockMemberOrganizations(client, input.userId);
+      if(this.options.agentImageStorageSchemaAvailable===true){
+        await client.query(
+          `UPDATE work_storage_operations operation SET status='unresolved',updated_at=NOW()
+           FROM agent_image_artifacts artifact,works work
+           WHERE work.user_id=$1::uuid AND work.organization_id IS NULL AND operation.work_id=work.id
+             AND artifact.id=operation.id AND artifact.work_id=work.id AND artifact.upload_state='pending'
+             AND operation.status='executing' AND operation.updated_at<NOW()-INTERVAL '10 minutes'`,[input.userId]);
+      }
       const flight = await this.readFlight(client, input.userId);
       if (hasClaimBlocker(flight, input)) {
         return { kind: 'blocked', flight };
@@ -752,6 +766,14 @@ implements AccountDeletionRepository, AccountDeletionIdentityLookupRepository {
         `,
         [userId],
       );
+    const agentUploads = this.options.agentImageStorageSchemaAvailable === true
+      ? await client.query<CountRow>(
+        `SELECT COUNT(*)::text AS count FROM work_storage_operations operation
+         JOIN works work ON work.id=operation.work_id
+         JOIN agent_image_artifacts artifact ON artifact.id=operation.id AND artifact.work_id=work.id
+         WHERE work.user_id=$1::uuid AND work.organization_id IS NULL AND artifact.upload_state='pending'
+           AND operation.status='executing' AND operation.updated_at>=NOW()-INTERVAL '10 minutes'`, [userId])
+      : { rows: [] as CountRow[] };
     const exportJobs = await client.query<CountRow>(
         `
         SELECT COUNT(*)::text AS count
@@ -783,7 +805,7 @@ implements AccountDeletionRepository, AccountDeletionIdentityLookupRepository {
       throw new ConflictError('Personal state reference source inventory requires verified recovery');
     }
     const assetKeys = await client.query<AssetKeyRow>(
-      PERSONAL_ASSET_KEYS_SQL,
+      personalAssetKeysSql(this.options.agentImageStorageSchemaAvailable === true),
       [userId],
     );
 
@@ -802,7 +824,8 @@ implements AccountDeletionRepository, AccountDeletionIdentityLookupRepository {
       })),
       personalAssetKeys: assetKeys.rows.map((row) => row.s3_key),
       personalStateReferenceCount: parseCount(stateReferences.rows[0]),
-      activePersonalGenerationJobCount: parseCount(generationJobs.rows[0]),
+      activePersonalGenerationJobCount:
+        parseCount(generationJobs.rows[0]) + parseCount(agentUploads.rows[0]),
       activePersonalExportJobCount: parseCount(exportJobs.rows[0]),
       personalCreditRecoveryRequired:
         creditRecovery.rows[0]?.personal_credit_recovery_required ?? false,
@@ -993,7 +1016,7 @@ function personalFencedSourceIsOwnedSql(alias: string): string {
         OR source_work.user_id <> $1 OR source_work.organization_id IS NOT NULL)), FALSE)`;
 }
 
-const PERSONAL_ASSET_KEYS_SQL = `
+function personalAssetKeysSql(agentImageStorageSchemaAvailable: boolean): string { return `
   WITH personal_works AS (
     SELECT id
     FROM works
@@ -1158,7 +1181,48 @@ const PERSONAL_ASSET_KEYS_SQL = `
       AND organization_id IS NULL
       AND artifact_s3_key IS NOT NULL
       AND artifact_deleted_at IS NULL
-  )
+  )${agentImageStorageSchemaAvailable ? `,
+  personal_agent_artifacts AS (
+    SELECT artifact_key AS s3_key
+    FROM agent_image_artifacts artifacts
+    INNER JOIN personal_works ON personal_works.id=artifacts.work_id
+    CROSS JOIN LATERAL unnest(ARRAY[artifacts.s3_key,artifacts.thumbnail_s3_key]) artifact_key
+    WHERE artifacts.owner_user_id=$1 AND artifacts.organization_id IS NULL
+      AND artifact_key ~ ('^saved/'||$1::text||'/agent/'||artifacts.work_id::text||'/'||artifacts.id::text||
+        '/(reference[.](png|jpg|jpeg|webp)|thumbnail[.]webp)$')
+    UNION ALL
+    SELECT 'saved/'||artifacts.owner_user_id::text||'/agent/'||artifacts.work_id::text||'/'||artifacts.id::text||
+      '/reference.'||CASE artifacts.mime_type WHEN 'image/jpeg' THEN 'jpeg' WHEN 'image/png' THEN 'png' ELSE 'webp' END
+    FROM agent_image_artifacts artifacts INNER JOIN personal_works ON personal_works.id=artifacts.work_id
+    WHERE artifacts.owner_user_id=$1 AND artifacts.organization_id IS NULL AND artifacts.upload_state='pending'
+    UNION ALL
+    SELECT 'saved/'||artifacts.owner_user_id::text||'/agent/'||artifacts.work_id::text||'/'||artifacts.id::text||'/thumbnail.webp'
+    FROM agent_image_artifacts artifacts INNER JOIN personal_works ON personal_works.id=artifacts.work_id
+    WHERE artifacts.owner_user_id=$1 AND artifacts.organization_id IS NULL AND artifacts.upload_state='pending'
+  ),
+  personal_agent_undo_images AS (
+    SELECT image_key #>> '{}' AS s3_key
+    FROM agent_change_items changes
+    INNER JOIN agent_run_steps steps ON steps.id=changes.step_id
+    INNER JOIN agent_runs runs ON runs.id=steps.run_id
+    INNER JOIN agent_chats chats ON chats.id=runs.chat_id
+    INNER JOIN personal_works ON personal_works.id=chats.work_id
+    CROSS JOIN LATERAL jsonb_path_query(
+      jsonb_build_array(changes.before_snapshot,changes.after_snapshot),'lax $.**."s3_key"'
+    ) image_key
+    WHERE image_key #>> '{}' ~ ('^saved/'||$1::text||'/([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+[.](png|jpg|jpeg|webp)$')
+    UNION ALL
+    SELECT image_key #>> '{}' AS s3_key
+    FROM agent_change_items changes
+    INNER JOIN agent_run_steps steps ON steps.id=changes.step_id
+    INNER JOIN agent_runs runs ON runs.id=steps.run_id
+    INNER JOIN agent_chats chats ON chats.id=runs.chat_id
+    INNER JOIN personal_works ON personal_works.id=chats.work_id
+    CROSS JOIN LATERAL jsonb_path_query(
+      jsonb_build_array(changes.before_snapshot,changes.after_snapshot),'lax $.**."s3Key"'
+    ) image_key
+    WHERE image_key #>> '{}' ~ ('^saved/'||$1::text||'/([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+[.](png|jpg|jpeg|webp)$')
+  )` : ''}
   SELECT DISTINCT s3_key
   FROM (
     SELECT s3_key FROM personal_page_images
@@ -1182,12 +1246,17 @@ const PERSONAL_ASSET_KEYS_SQL = `
     SELECT s3_key FROM personal_import_copy_intents
     UNION ALL
     SELECT s3_key FROM personal_exports
+    ${agentImageStorageSchemaAvailable ? `UNION ALL
+    SELECT s3_key FROM personal_agent_artifacts
+    UNION ALL
+    SELECT s3_key FROM personal_agent_undo_images` : ''}
   ) AS keys
   WHERE s3_key IS NOT NULL
     AND s3_key <> ''
     AND s3_key NOT LIKE 'state-reference-v2/%'
   ORDER BY s3_key ASC
 `;
+}
 
 function mapRequest(row: RequestRow): AccountDeletionRequestRecord {
   if (row.processing_token === null && row.status === 'processing') {

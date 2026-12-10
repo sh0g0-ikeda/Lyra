@@ -17,7 +17,10 @@ import type { CreditBalanceSnapshot } from '../../../../src/domain/types/credit.
 import { ValidationError } from '../../../../src/domain/errors/index.js';
 import type { StripeBillingClientPort } from '../../../../src/infrastructure/stripe/StripeBillingClient.js';
 import type { DatabaseClient } from '../../../../src/lib/db.js';
-import type { BillingRepository } from '../../../../src/repositories/BillingRepository.js';
+import type {
+  BillingRepository,
+  StripeCreditGrantEvidenceInput,
+} from '../../../../src/repositories/BillingRepository.js';
 import type { OrganizationRepository } from '../../../../src/repositories/OrganizationRepository.js';
 import type {
   BillingCreditGrantServicePort,
@@ -47,6 +50,7 @@ class InMemoryBillingRepository implements BillingRepository {
   public subscriptions: SubscriptionRecord[] = [];
   public deletedSubscriptions: string[] = [];
   public paymentRecords: PaymentRecordInput[] = [];
+  public stripeCreditGrantEvidence: StripeCreditGrantEvidenceInput[] = [];
   public insertedCustomerIds: Array<{ userId: string; stripeCustomerId: string }> = [];
   public activeSubscriptionsByUser = new Map<string, Map<string, SubscriptionPlanCode>>();
 
@@ -205,6 +209,10 @@ class InMemoryBillingRepository implements BillingRepository {
 
     this.paymentRecords.push(record);
     return true;
+  }
+
+  public async recordStripeCreditGrantEvidence(input: StripeCreditGrantEvidenceInput): Promise<void> {
+    this.stripeCreditGrantEvidence.push(input);
   }
 
   public async findLatestSubscriptionForOrganization(): Promise<null> {
@@ -486,6 +494,10 @@ describe('StripeWebhookService', () => {
       amountJpy: 1000,
       status: 'paid',
     });
+    expect(repository.stripeCreditGrantEvidence).toEqual([{
+      stripeEventId: 'evt_checkout_sub', externalId: { type: 'checkout', id: 'cs_sub_123' },
+      userId: 'user-1', organizationId: null,
+    }]);
   });
 
   it('削除済みaccountのpaid checkoutはeventを完了扱いにして権利を復活させない', async () => {
@@ -558,6 +570,10 @@ describe('StripeWebhookService', () => {
       amountJpy: 10000,
       status: 'paid',
     });
+    expect(repository.stripeCreditGrantEvidence).toEqual([{
+      stripeEventId: 'evt_checkout_enterprise_a', externalId: { type: 'checkout', id: 'cs_sub_123' },
+      userId: 'user-1', organizationId: 'org-1',
+    }]);
   });
 
   it('checkout.session.completed accepts lyra_organization_id metadata for organization subscriptions', async () => {
@@ -628,6 +644,10 @@ describe('StripeWebhookService', () => {
       amountJpy: 100000,
       status: 'paid',
     });
+    expect(repository.stripeCreditGrantEvidence).toEqual([{
+      stripeEventId: 'evt_invoice_enterprise_c', externalId: { type: 'invoice', id: 'in_123' },
+      userId: 'user-1', organizationId: 'org-1',
+    }]);
   });
 
   it('checkout.session.completed の credit purchase で purchased grant を反映する', async () => {
@@ -649,6 +669,35 @@ describe('StripeWebhookService', () => {
       amountJpy: 1100,
       status: 'paid',
     });
+    expect(repository.stripeCreditGrantEvidence).toEqual([{
+      stripeEventId: 'evt_checkout_credit', externalId: { type: 'checkout', id: 'cs_pay_123' },
+      userId: 'user-1', organizationId: null,
+    }]);
+  });
+
+  it('organization credit checkoutをworkspace purchased grantと同じ証跡へ結ぶ', async () => {
+    const repository = seedRepository();
+    const creditGrantService = new FakeBillingCreditGrantService();
+    const organizationService = new FakeOrganizationService();
+    const organizationRepository = new FakeOrganizationRepository();
+    const stripeClient = new FakeStripeBillingClient();
+    stripeClient.event = buildCheckoutCreditPurchaseEvent({
+      id: 'evt_checkout_org_credit', organizationId: 'org-1',
+    });
+    const service = buildService(repository, creditGrantService, stripeClient,
+      organizationService as unknown as OrganizationServicePort,
+      organizationRepository as unknown as OrganizationRepository);
+
+    await service.handleWebhook(Buffer.from('{}'), 'sig');
+
+    expect(organizationService.purchasedGrants[0]).toMatchObject({
+      organizationId: 'org-1', actorUserId: 'user-1', amount: 50,
+      stripeEventId: 'evt_checkout_org_credit',
+    });
+    expect(repository.stripeCreditGrantEvidence).toEqual([{
+      stripeEventId: 'evt_checkout_org_credit', externalId: { type: 'checkout', id: 'cs_pay_123' },
+      userId: 'user-1', organizationId: 'org-1',
+    }]);
   });
 
   it('rejects paid checkout events whose customer differs from the billing user', async () => {
@@ -774,6 +823,10 @@ describe('StripeWebhookService', () => {
       stripeInvoiceId: 'in_123',
       status: 'paid',
     });
+    expect(repository.stripeCreditGrantEvidence).toEqual([{
+      stripeEventId: 'evt_invoice_paid', externalId: { type: 'invoice', id: 'in_123' },
+      userId: 'user-1', organizationId: null,
+    }]);
   });
 
   it('invoice.payment_failed で plan を free に降格する', async () => {
@@ -954,6 +1007,7 @@ describe('StripeWebhookService', () => {
     expect(repository.processedEvents.has('evt_checkout_credit_async_success')).toBe(true);
     expect(repository.paymentRecords).toHaveLength(1);
     expect(creditGrantService.purchasedGrants).toHaveLength(1);
+    expect(repository.stripeCreditGrantEvidence).toHaveLength(1);
   });
 
   it('同じ invoice の paid event が別event idで来ても月次クレジットを二重付与しない', async () => {
@@ -971,6 +1025,7 @@ describe('StripeWebhookService', () => {
     expect(repository.processedEvents.has('evt_invoice_paid_second')).toBe(true);
     expect(repository.paymentRecords).toHaveLength(1);
     expect(creditGrantService.monthlyGrants).toHaveLength(1);
+    expect(repository.stripeCreditGrantEvidence).toHaveLength(1);
   });
   it('processed subscription checkout event returns before retrieving Stripe subscription', async () => {
     const repository = seedRepository();
@@ -1374,6 +1429,7 @@ function buildCheckoutCreditPurchaseEvent(options: {
   amountTotal?: number;
   paymentIntentId?: string;
   currency?: string;
+  organizationId?: string;
 } = {}): Stripe.Event {
   return {
     id: options.id ?? 'evt_checkout_credit',
@@ -1393,6 +1449,7 @@ function buildCheckoutCreditPurchaseEvent(options: {
           kind: 'credit_purchase',
           user_id: 'user-1',
           package_code: 'credits_1000',
+          ...(options.organizationId === undefined ? {} : { organization_id: options.organizationId }),
         },
         payment_status: options.paymentStatus ?? 'paid',
         amount_total: options.amountTotal ?? 1100,

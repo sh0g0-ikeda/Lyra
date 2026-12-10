@@ -52,6 +52,20 @@ describe('StoredImageKeyPolicy', () => {
         'page-1',
       ),
     ).not.toThrow();
+    expect(() =>
+      ensureOwnedPageImageKey(
+        `saved/user-1/pages/page-1_final/${'a'.repeat(64)}.webp`,
+        'user-1',
+        'page-1',
+      ),
+    ).not.toThrow();
+    expect(() =>
+      ensureOwnedPageImageKey(
+        `saved/user-2/pages/page-1_final/${'a'.repeat(64)}.webp`,
+        'user-1',
+        'page-1',
+      ),
+    ).toThrow(/outside the owner scope/);
   });
 
   it('rejects nested keys under a saved final page image name', () => {

@@ -92,12 +92,14 @@ async function main(): Promise<void> {
     { env },
     { PostgresImageStorageReferenceRepository },
     { ImageStoragePruningService },
+    { attestRuntimeSchema },
   ] = await Promise.all([
     import('../src/infrastructure/aws/S3ImageStorageMaintenance.js'),
     import('../src/lib/db.js'),
     import('../src/lib/env.js'),
     import('../src/repositories/ImageStorageReferenceRepository.js'),
     import('../src/services/storage/ImageStoragePruningService.js'),
+    import('../src/lib/runtimeSchemaAttestation.js'),
   ]);
 
   try {
@@ -105,12 +107,13 @@ async function main(): Promise<void> {
       throw new Error('S3_BUCKET_IMAGES is required');
     }
 
+    const runtime = await attestRuntimeSchema(db);
     const service = new ImageStoragePruningService(
       new S3ImageStorageMaintenance(
         createImageStorageMaintenanceClient(env.AWS_REGION),
         env.S3_BUCKET_IMAGES,
       ),
-      new PostgresImageStorageReferenceRepository(db),
+      new PostgresImageStorageReferenceRepository(db, { agentImageStorageSchemaAvailable: runtime.capabilities.workChatAgent }),
     );
 
     const result = await service.prune({

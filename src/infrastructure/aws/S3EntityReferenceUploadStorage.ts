@@ -46,6 +46,15 @@ export class S3EntityReferenceUploadStorage implements EntityReferenceUploadStor
     private readonly presignPutUrl: EntityReferenceUploadPresigner = defaultPresignPutUrl,
   ) {}
 
+  public async storeTrustedUpload(input:{s3Key:string;imageData:Buffer;mimeType:EntityReferenceUploadMimeType}):Promise<{eTag:string}>{
+    validateTemporaryUploadKey(input.s3Key,input.mimeType);
+    if(!isEntityReferenceUploadSize(input.imageData.length))throw new ConfigurationError('Entity reference upload size is invalid');
+    const result=await this.client.send(new PutObjectCommand({Bucket:this.options.bucketName,Key:input.s3Key,Body:input.imageData,
+      ContentType:input.mimeType,ContentLength:input.imageData.length,CacheControl:SESSION_IMAGE_CACHE_CONTROL,ServerSideEncryption:'AES256'}));
+    if(!isSafeETag(result.ETag))throw new ConfigurationError('Unable to store trusted reference upload');
+    return{eTag:result.ETag};
+  }
+
   public async createPresignedPutUrl(input: {
     s3Key: string;
     mimeType: EntityReferenceUploadMimeType;

@@ -11,6 +11,10 @@ interface RequestRow extends QueryResultRow {
 interface WorkRow extends QueryResultRow { id: string; user_id: string; organization_id: string | null }
 interface ResourceRow extends QueryResultRow { kind: string; resource_id: string }
 interface KeyRow extends QueryResultRow { s3_key: string; kind: 'object' | 'fenced_state' }
+export interface WorkDeletionRepositoryOptions {
+  /** True only after the 059/060 agent image schema has been attested. */
+  agentImageStorageSchemaAvailable?: boolean;
+}
 const CLAIM_SECONDS = 120;
 
 /** Storage ownership is established before the work is hidden. Database guards
@@ -18,7 +22,11 @@ const CLAIM_SECONDS = 120;
  * happen after this transaction and before the final fenced graph cascade. */
 export class PostgresWorkDeletionRepository implements WorkDeletionRepository {
   private readonly database:DatabaseClient & TransactionRunner;
-  public constructor(database:DatabaseClient & TransactionRunner, profile:'canonical'|'legacy_2debe_v1'|'production44_expanded_pg18_v1'='canonical') {
+  public constructor(
+    database:DatabaseClient & TransactionRunner,
+    profile:'canonical'|'legacy_2debe_v1'|'production44_expanded_pg18_v1'='canonical',
+    private readonly options:WorkDeletionRepositoryOptions={},
+  ) {
     const adapt=(client:DatabaseClient):DatabaseClient=>({query:(sql,values)=>client.query(profile==='legacy_2debe_v1'?sql.replace(/\bepisode_export_jobs\b/gu,'export_jobs'):sql,values)});
     this.database={...adapt(database),transaction:work=>database.transaction(client=>work(adapt(client)))};
   }
@@ -118,12 +126,20 @@ export class PostgresWorkDeletionRepository implements WorkDeletionRepository {
     });
   }
   private async createPrefixes(client:DatabaseClient,requestId:string,work:WorkRow):Promise<void>{
+    const agentPrefixes=this.options.agentImageStorageSchemaAvailable===true ? `
+      UNION SELECT 'saved/'||a.owner_user_id::text||'/agent/'||$4::text||'/'
+        FROM agent_image_artifacts a WHERE a.work_id=$4::uuid
+      UNION SELECT 'saved/'||$2::text||'/agent/'||$4::text||'/'` : '';
     await client.query(`WITH resources AS (SELECT kind,resource_id FROM work_deletion_resources WHERE request_id=$1::uuid),
     prefixes AS (
       SELECT root AS prefix FROM unnest(ARRAY['saved/','session/']) root
       UNION SELECT 'exports/'||COALESCE($3::text,$2::text)||'/episodes/'||x.episode_id::text||'/'||x.id::text||'.'
         FROM episode_export_jobs x JOIN resources r ON r.kind='export' AND r.resource_id=x.id
-    ) INSERT INTO work_deletion_prefixes(request_id,prefix) SELECT $1::uuid,prefix FROM prefixes ON CONFLICT DO NOTHING`,[requestId,work.user_id,work.organization_id]);
+      ${agentPrefixes}
+    ) INSERT INTO work_deletion_prefixes(request_id,prefix) SELECT $1::uuid,prefix FROM prefixes ON CONFLICT DO NOTHING`,
+    this.options.agentImageStorageSchemaAvailable===true
+      ? [requestId,work.user_id,work.organization_id,work.id]
+      : [requestId,work.user_id,work.organization_id]);
   }
   private async selectOwnedDiscoveredKeys(client:DatabaseClient,requestId:string,keys:string[]):Promise<string[]>{
     const resources=await client.query<ResourceRow>("SELECT kind,resource_id FROM work_deletion_resources WHERE request_id=$1::uuid AND kind IN ('page','entity')",[requestId]);
@@ -263,6 +279,21 @@ export class PostgresWorkDeletionRepository implements WorkDeletionRepository {
     if(row.organization_id!==organizationId || (organizationId===null && row.owner_user_id!==userId)) throw new NotFoundError('Work deletion not found');
   }
   private async assertNoUnsettledWrites(client:DatabaseClient,workId:string):Promise<void>{
+    if(this.options.agentImageStorageSchemaAvailable===true){
+      await client.query(
+        `UPDATE work_storage_operations operation SET status='unresolved',updated_at=NOW()
+         FROM agent_image_artifacts artifact WHERE operation.work_id=$1::uuid
+           AND artifact.id=operation.id AND artifact.work_id=operation.work_id AND artifact.upload_state='pending'
+           AND operation.status='executing' AND operation.updated_at<NOW()-INTERVAL '10 minutes'`,[workId]);
+    }
+    const unsettledStorage=this.options.agentImageStorageSchemaAvailable===true
+      ? `EXISTS(SELECT 1 FROM work_storage_operations operation WHERE operation.work_id=$1::uuid
+          AND operation.status<>'settled' AND NOT EXISTS(
+            SELECT 1 FROM agent_image_artifacts artifact WHERE artifact.id=operation.id
+              AND artifact.work_id=operation.work_id AND artifact.upload_state='pending'
+              AND (operation.status='unresolved' OR operation.updated_at<NOW()-INTERVAL '10 minutes')
+          ))`
+      : "EXISTS(SELECT 1 FROM work_storage_operations WHERE work_id=$1::uuid AND status<>'settled')";
     const result=await client.query<{active:boolean;uncertain:boolean}>(
       `SELECT
         EXISTS(SELECT 1 FROM generation_jobs j WHERE lyra_resource_work_id('generation_jobs',to_jsonb(j))=$1::uuid AND status IN ('queued','processing'))
@@ -270,7 +301,7 @@ export class PostgresWorkDeletionRepository implements WorkDeletionRepository {
         EXISTS(SELECT 1 FROM generation_jobs j WHERE lyra_resource_work_id('generation_jobs',to_jsonb(j))=$1::uuid AND job_type IN ('page_generate','entity_generate','entity_import_analysis') AND (retry_count>0 OR (status<>'completed' AND (commit_started_at IS NOT NULL OR result ? 'import_copy_intent'))))
         OR EXISTS(SELECT 1 FROM episode_export_jobs j WHERE lyra_resource_work_id('episode_export_jobs',to_jsonb(j))=$1::uuid AND (COALESCE((to_jsonb(j)->>'attempt_count')::int,1)>1 OR (started_at IS NOT NULL AND status<>'completed')))
         OR EXISTS(SELECT 1 FROM entity_reference_upload_tokens t JOIN entities e ON e.id=t.entity_id WHERE e.work_id=$1::uuid)
-        OR EXISTS(SELECT 1 FROM work_storage_operations WHERE work_id=$1::uuid AND status<>'settled')
+        OR ${unsettledStorage}
         OR EXISTS(SELECT 1 FROM generation_jobs j WHERE lyra_resource_work_id('generation_jobs',to_jsonb(j))=$1::uuid
           AND j.status IN ('failed','cancelled','canceled') AND j.credit_cost>0 AND
           COALESCE((SELECT SUM(l.amount) FROM credit_ledger l WHERE l.job_id=j.id AND l.type IN ('consume','refund')
@@ -284,7 +315,7 @@ export class PostgresWorkDeletionRepository implements WorkDeletionRepository {
     if(result.rows[0]?.uncertain) throw new ConflictError('A previous storage write is unresolved. Contact support before permanently deleting this work.');
   }
   private async inventory(client:DatabaseClient,requestId:string):Promise<KeyRow[]>{
-    const result=await client.query<KeyRow>(INVENTORY_SQL,[requestId]);
+    const result=await client.query<KeyRow>(inventorySql(this.options.agentImageStorageSchemaAvailable===true),[requestId]);
     return result.rows.filter(row=>row.s3_key!==null);
   }
   private async validateOwnership(client:DatabaseClient,requestId:string,work:WorkRow,keys:KeyRow[]):Promise<void>{
@@ -305,9 +336,25 @@ export class PostgresWorkDeletionRepository implements WorkDeletionRepository {
         const journal=await client.query('SELECT 1 FROM state_reference_copy_attempts WHERE s3_key=$1 AND entity_id=ANY($2::uuid[]) AND organization_id IS NOT DISTINCT FROM $3::uuid',[key,[...entities],work.organization_id]);
         if(journal.rows.length===1) continue;
       }
+      if(this.options.agentImageStorageSchemaAvailable===true){
+        const artifact=await client.query(
+          `SELECT 1 FROM agent_image_artifacts a WHERE a.work_id=$1::uuid
+            AND (a.s3_key=$2 OR a.thumbnail_s3_key=$2 OR (a.upload_state='pending' AND $2 IN (
+              'saved/'||a.owner_user_id::text||'/agent/'||a.work_id::text||'/'||a.id::text||'/reference.'||
+                CASE a.mime_type WHEN 'image/jpeg' THEN 'jpeg' WHEN 'image/png' THEN 'png' ELSE 'webp' END,
+              'saved/'||a.owner_user_id::text||'/agent/'||a.work_id::text||'/'||a.id::text||'/thumbnail.webp'
+            )))
+            AND $2 ~ ('^saved/'||a.owner_user_id::text||'/agent/'||a.work_id::text||'/'||a.id::text||
+              '/(reference[.](png|jpg|jpeg|webp)|thumbnail[.]webp)$') LIMIT 1`,[work.id,key]);
+        if(artifact.rows.length===1)continue;
+      }
       if(p[0]==='exports' && p[1]===(work.organization_id??work.user_id) && p[2]==='episodes' && exports.has((p[4]??'').replace(/\.(pdf|zip)$/u,''))) continue;
       if(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(p[1]??'') && ['saved','session'].includes(p[0]??'')){
-        if(p[2]==='pages' && ((p[0]==='session'&&p.length===5&&pages.has(p[3]??'')&&/^[a-zA-Z0-9_-]+\.(png|jpeg|jpg|webp)$/u.test(p[4]??'')) || (p[0]==='saved'&&p.length===4&&/_final\.(png|jpeg|jpg|webp)$/u.test(p[3]??'')&&pages.has((p[3]??'').replace(/_final\.(png|jpeg|jpg|webp)$/u,''))))) continue;
+        const legacyFinalPage=p[0]==='saved'&&p.length===4&&/_final\.(png|jpeg|jpg|webp)$/u.test(p[3]??'')
+          && pages.has((p[3]??'').replace(/_final\.(png|jpeg|jpg|webp)$/u,''));
+        const immutableFinalPage=p[0]==='saved'&&p.length===5&&/^[0-9a-f]{64}\.(png|jpeg|webp)$/u.test(p[4]??'')
+          && (p[3]??'').endsWith('_final')&&pages.has((p[3]??'').slice(0,-'_final'.length));
+        if(p[2]==='pages' && ((p[0]==='session'&&p.length===5&&pages.has(p[3]??'')&&/^[a-zA-Z0-9_-]+\.(png|jpeg|jpg|webp)$/u.test(p[4]??'')) || legacyFinalPage || immutableFinalPage)) continue;
         if(p[2]==='entities' && entities.has(p[3]??'') && /^(?:states\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/)?[a-zA-Z0-9_-]+\.(png|jpeg|jpg|webp)$/u.test(p.slice(4).join('/'))) continue;
       }
       if(p[0]==='tmp' && ownerIds.has(p[1]??'') && p[2]==='entities' && p[3]==='imports'){
@@ -322,6 +369,23 @@ export class PostgresWorkDeletionRepository implements WorkDeletionRepository {
   }
   private async assertNoSharedReferences(client:DatabaseClient,requestId:string,keys:KeyRow[]):Promise<void>{
     if(keys.length===0)return;
+    const agentShared=this.options.agentImageStorageSchemaAvailable===true ? `
+         OR EXISTS(SELECT 1 FROM agent_image_artifacts a WHERE (a.s3_key=key.value OR a.thumbnail_s3_key=key.value)
+           AND a.work_id IS DISTINCT FROM (SELECT work_id FROM work_deletion_requests WHERE id=$1::uuid))
+         OR EXISTS(SELECT 1 FROM agent_change_items changes
+           JOIN agent_run_steps steps ON steps.id=changes.step_id JOIN agent_runs runs ON runs.id=steps.run_id
+           JOIN agent_chats chats ON chats.id=runs.chat_id
+           CROSS JOIN LATERAL jsonb_path_query(jsonb_build_array(changes.before_snapshot,changes.after_snapshot),
+             'lax $.**."s3_key"') image_key
+           WHERE image_key #>> '{}'=key.value
+             AND chats.work_id IS DISTINCT FROM (SELECT work_id FROM work_deletion_requests WHERE id=$1::uuid))
+         OR EXISTS(SELECT 1 FROM agent_change_items changes
+           JOIN agent_run_steps steps ON steps.id=changes.step_id JOIN agent_runs runs ON runs.id=steps.run_id
+           JOIN agent_chats chats ON chats.id=runs.chat_id
+           CROSS JOIN LATERAL jsonb_path_query(jsonb_build_array(changes.before_snapshot,changes.after_snapshot),
+             'lax $.**."s3Key"') image_key
+           WHERE image_key #>> '{}'=key.value
+             AND chats.work_id IS DISTINCT FROM (SELECT work_id FROM work_deletion_requests WHERE id=$1::uuid))` : '';
     const shared=await client.query(
       `SELECT 1 FROM unnest($2::text[]) AS key(value) WHERE
          EXISTS(SELECT 1 FROM pages p WHERE p.generated_image->>'s3_key'=key.value AND NOT EXISTS(SELECT 1 FROM work_deletion_resources r WHERE r.request_id=$1::uuid AND r.kind='page' AND r.resource_id=p.id))
@@ -334,6 +398,7 @@ export class PostgresWorkDeletionRepository implements WorkDeletionRepository {
            AND lyra_work_resource_uuid(q.plan->>'workId') IS DISTINCT FROM (SELECT work_id FROM work_deletion_requests WHERE id=$1::uuid))
          OR EXISTS(SELECT 1 FROM state_reference_copy_attempts a WHERE a.candidate_s3_key=key.value
            AND NOT EXISTS(SELECT 1 FROM work_deletion_resources r WHERE r.request_id=$1::uuid AND r.kind='entity' AND r.resource_id=a.entity_id))
+         ${agentShared}
        LIMIT 1`,[requestId,keys.map(key=>key.s3_key)]);
     if(shared.rows.length)throw new ConflictError('An image is referenced by another work. Contact support before permanently deleting this work.');
   }
@@ -341,7 +406,7 @@ export class PostgresWorkDeletionRepository implements WorkDeletionRepository {
 function mapRequest(row:RequestRow):WorkDeletionRecord{
   return {id:row.id,workId:row.work_id,ownerUserId:row.owner_user_id,organizationId:row.organization_id,status:row.status,processingToken:row.processing_token,blockerCode:row.blocker_code};
 }
-const INVENTORY_SQL=`
+function inventorySql(agentImageStorageSchemaAvailable:boolean):string{return `
 WITH owned_entities AS (SELECT resource_id AS id FROM work_deletion_resources WHERE request_id=$1::uuid AND kind='entity'),
 owned_jobs AS (SELECT j.* FROM generation_jobs j JOIN work_deletion_resources r ON r.kind='job' AND r.resource_id=j.id WHERE r.request_id=$1::uuid),
 keys AS (
@@ -356,4 +421,20 @@ keys AS (
  UNION ALL SELECT x.artifact_s3_key,'object' FROM episode_export_jobs x JOIN work_deletion_resources r ON r.kind='export' AND r.resource_id=x.id WHERE r.request_id=$1::uuid AND x.artifact_deleted_at IS NULL
  UNION ALL SELECT a.s3_key,'fenced_state' FROM state_reference_copy_attempts a JOIN owned_entities e ON e.id=a.entity_id WHERE a.scrubbed_at IS NULL
  UNION ALL SELECT a.candidate_s3_key,'object' FROM state_reference_copy_attempts a JOIN owned_entities e ON e.id=a.entity_id WHERE a.scrubbed_at IS NULL
+ ${agentImageStorageSchemaAvailable ? `UNION ALL SELECT a.s3_key,'object' FROM agent_image_artifacts a JOIN work_deletion_requests r ON r.work_id=a.work_id WHERE r.id=$1::uuid
+ UNION ALL SELECT a.thumbnail_s3_key,'object' FROM agent_image_artifacts a JOIN work_deletion_requests r ON r.work_id=a.work_id WHERE r.id=$1::uuid
+ UNION ALL SELECT 'saved/'||a.owner_user_id::text||'/agent/'||a.work_id::text||'/'||a.id::text||'/reference.'||
+   CASE a.mime_type WHEN 'image/jpeg' THEN 'jpeg' WHEN 'image/png' THEN 'png' ELSE 'webp' END,'object'
+   FROM agent_image_artifacts a JOIN work_deletion_requests r ON r.work_id=a.work_id WHERE r.id=$1::uuid AND a.upload_state='pending'
+ UNION ALL SELECT 'saved/'||a.owner_user_id::text||'/agent/'||a.work_id::text||'/'||a.id::text||'/thumbnail.webp','object'
+   FROM agent_image_artifacts a JOIN work_deletion_requests r ON r.work_id=a.work_id WHERE r.id=$1::uuid AND a.upload_state='pending'
+ UNION ALL SELECT image_key #>> '{}','object' FROM agent_change_items changes
+   JOIN agent_run_steps steps ON steps.id=changes.step_id JOIN agent_runs runs ON runs.id=steps.run_id
+   JOIN agent_chats chats ON chats.id=runs.chat_id JOIN work_deletion_requests r ON r.work_id=chats.work_id
+   CROSS JOIN LATERAL jsonb_path_query(jsonb_build_array(changes.before_snapshot,changes.after_snapshot),'lax $.**."s3_key"') image_key WHERE r.id=$1::uuid
+ UNION ALL SELECT image_key #>> '{}','object' FROM agent_change_items changes
+   JOIN agent_run_steps steps ON steps.id=changes.step_id JOIN agent_runs runs ON runs.id=steps.run_id
+   JOIN agent_chats chats ON chats.id=runs.chat_id JOIN work_deletion_requests r ON r.work_id=chats.work_id
+   CROSS JOIN LATERAL jsonb_path_query(jsonb_build_array(changes.before_snapshot,changes.after_snapshot),'lax $.**."s3Key"') image_key WHERE r.id=$1::uuid` : ''}
 ) SELECT DISTINCT s3_key,kind FROM keys WHERE s3_key IS NOT NULL AND s3_key<>'' ORDER BY s3_key`;
+}

@@ -4,6 +4,7 @@ import type { EntityReferenceContext } from './entityReference.js';
 import type { EntityStateReferenceContext } from './entityStateReference.js';
 import type { EntityReferenceUploadMimeType } from '../constants/entityReferenceUpload.js';
 import type { PageGenerationInputSnapshot, PageGenerationMode, PageRenderStyle } from './pageGeneration.js';
+import type { AgentGenerationInput } from '../agent/AgentGenerationInput.js';
 
 export type GenerationQuoteOperation = 'page_generate' | 'page_regenerate'
   | 'entity_preview' | 'entity_state_preview' | 'entity_import_analysis';
@@ -45,10 +46,11 @@ export interface QuotedImportSource {
   entityId: string | null;
 }
 
-export type GenerationQuoteSnapshot =
+export type GenerationQuoteSnapshot = (
   | { kind: 'page'; prompt: { layoutControl?: PageGenerationLayoutControl | null; workId: string; draftPrompt: string; compilerBrief: string; inputSnapshot: PageGenerationInputSnapshot }; layoutConfig: Record<string, unknown> }
   | { kind: 'entity'; entity: EntityReferenceContext; state: EntityStateReferenceContext | null; sourceS3Key: string | null; sourceImage?: QuotedCandidateSource }
-  | { kind: 'import'; source: QuotedImportSource; entityType: EntityType };
+  | { kind: 'import'; source: QuotedImportSource; entityType: EntityType }
+) & { agentInput?: AgentGenerationInput };
 
 export interface GenerationQuotePlan {
   operation: GenerationQuoteOperation;

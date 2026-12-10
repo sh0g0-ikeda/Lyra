@@ -88,6 +88,15 @@ export class JobService implements JobServicePort {
     jobId: string,
     organizationId: string | null = null,
   ): Promise<void> {
+    const job = await this.generationJobRepository.findByIdAndUserId(
+      jobId,
+      userId,
+      organizationId,
+    );
+    if (job === null || isAgentGenerationJob(job)) {
+      throw new NotFoundError('Job not found');
+    }
+
     const historyRepository = requireGenerationJobHistoryRepository(
       this.generationJobRepository,
     );
@@ -110,7 +119,7 @@ export class JobService implements JobServicePort {
     organizationId: string | null = null,
   ): Promise<GenerationJob> {
     const job = await this.generationJobRepository.findByIdAndUserId(jobId, userId, organizationId);
-    if (job === null) {
+    if (job === null || isAgentGenerationJob(job)) {
       throw new NotFoundError('Job not found');
     }
 
@@ -123,9 +132,15 @@ export class JobService implements JobServicePort {
       return job;
     }
 
-    return (
-      await this.generationJobRepository.findByIdAndUserId(jobId, userId, organizationId)
-    ) ?? job;
+    const refreshed = await this.generationJobRepository.findByIdAndUserId(
+      jobId,
+      userId,
+      organizationId,
+    );
+    if (refreshed !== null && isAgentGenerationJob(refreshed)) {
+      throw new NotFoundError('Job not found');
+    }
+    return refreshed ?? job;
   }
 
   public async cancelJob(
@@ -134,7 +149,7 @@ export class JobService implements JobServicePort {
     organizationId: string | null = null,
   ): Promise<GenerationJob> {
     const job = await this.generationJobRepository.findByIdAndUserId(jobId, userId, organizationId);
-    if (job === null) {
+    if (job === null || isAgentGenerationJob(job)) {
       throw new NotFoundError('Job not found');
     }
     if (job.jobType === 'episode_story_autofill' && !this.storyCancellationEnabled) {
@@ -238,6 +253,11 @@ export class JobService implements JobServicePort {
 function readStringParam(params: Record<string, unknown>, key: string): string | null {
   const value = params[key];
   return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function isAgentGenerationJob(job: GenerationJob): boolean {
+  return Object.prototype.hasOwnProperty.call(job.params, 'agent_candidate')
+    || Object.prototype.hasOwnProperty.call(job.params, 'agent_generation_input');
 }
 
 function requireGenerationJobHistoryRepository(

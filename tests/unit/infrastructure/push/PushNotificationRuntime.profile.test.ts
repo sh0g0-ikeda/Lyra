@@ -2,6 +2,7 @@ import type { QueryResult, QueryResultRow } from 'pg';
 import { describe, expect, it } from 'vitest';
 import type { DatabaseClient, TransactionRunner } from '../../../../src/lib/db.js';
 import {
+  createAgentNotificationRuntime,
   createPushNotificationDeliveryRuntime,
   type PushNotificationEnvironment,
 } from '../../../../src/infrastructure/push/PushNotificationRuntime.js';
@@ -28,6 +29,18 @@ class CapturingDatabase implements DatabaseClient, TransactionRunner {
 }
 
 describe('createPushNotificationDeliveryRuntime persistence profile', () => {
+  it('push無効時はagent providerを構築せずnullを返す', () => {
+    const database = new CapturingDatabase();
+    expect(createAgentNotificationRuntime({ PUSH_NOTIFICATIONS_ENABLED:false },database)).toBeNull();
+    expect(database.queries).toEqual([]);
+  });
+
+  it('push有効時は共通provider設定からagent notification serviceを構築する', () => {
+    const database = new CapturingDatabase();
+    expect(createAgentNotificationRuntime(pushEnvironment(),database)).not.toBeNull();
+    expect(database.queries).toEqual([]);
+  });
+
   it('profile omitted runtime は canonical outbox authorization query を実行する', async () => {
     const database = new CapturingDatabase();
     const runtime = createPushNotificationDeliveryRuntime(pushEnvironment(), database);

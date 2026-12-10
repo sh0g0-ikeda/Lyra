@@ -5,6 +5,7 @@ import { resolveAccountDeletionConfig } from './AccountDeletionConfig.js';
 import type { Env } from '../../lib/env.js';
 import type { DatabaseClient, TransactionRunner } from '../../lib/db.js';
 import { PostgresAccountDeletionRepository } from '../../repositories/AccountDeletionRepository.js';
+import type { RepositorySchemaProfile } from '../../repositories/RepositorySchemaProfile.js';
 import type { PersonalStateReferenceFencingPort } from '../../services/entity/FencedStateReferenceConfirmationService.js';
 import { AccountDeletionService } from '../../services/account/AccountDeletionService.js';
 export interface AccountDeletionRecoveryRuntime {
@@ -14,11 +15,12 @@ export interface AccountDeletionRecoveryRuntime {
 }
 /** Reuses the existing API execution environment. It only resumes durable,
  * previously user-confirmed deletion requests; it never creates new requests. */
-export function createAccountDeletionRecoveryRuntime(environment: Env, database: DatabaseClient & TransactionRunner, stateReferenceFencing?: PersonalStateReferenceFencingPort): AccountDeletionRecoveryRuntime | null {
+export function createAccountDeletionRecoveryRuntime(environment: Env, database: DatabaseClient & TransactionRunner, stateReferenceFencing?: PersonalStateReferenceFencingPort,
+  storage: { profile?: RepositorySchemaProfile; agentImageStorageSchemaAvailable?: boolean } = {}): AccountDeletionRecoveryRuntime | null {
   const config = resolveAccountDeletionConfig(environment);
   if (config === null) return null;
   return { intervalMs: config.recoveryIntervalMs, batchSize: config.recoveryBatchSize,
-    service: new AccountDeletionService(new PostgresAccountDeletionRepository(database, database),
+    service: new AccountDeletionService(new PostgresAccountDeletionRepository(database, database, storage.profile, storage),
       createStripeAccountSubscriptionCancellation(config.stripeSecretKey),
       createCognitoAccountIdentityDeletion({ region: config.region, userPoolId: config.userPoolId }),
       createS3AccountAssetDeletion({ region: config.region, bucket: config.bucket }), config.identityHashSecret, { stateReferenceFencing }),

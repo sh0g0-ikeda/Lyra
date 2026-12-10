@@ -27,6 +27,45 @@ const jobId = '00000000-0000-4000-8000-000000000006';
 const stateRevision = '2026-09-30T00:00:00.000Z';
 
 describe('EntityStateReferenceService', () => {
+  it('agent admissionは承認済みjob ID・金額・state revisionを固定してlink後にqueueする', async () => {
+    const fixture = createFixture({ generationEnabled: true });
+    const onJobPersisted = vi.fn(async () => undefined);
+    await expect(fixture.service.enqueueReferenceGeneration(userId, entityId, stateId, null, {
+      reservedJobId: jobId, approvedCredits: 1, expectedStateRevision: stateRevision, onJobPersisted,
+    })).resolves.toEqual({ jobId, stateRevision });
+    expect(fixture.jobs.create).toHaveBeenCalledWith(expect.objectContaining({ id: jobId, creditCost: 1 }));
+    expect(onJobPersisted).toHaveBeenCalledWith(jobId);
+    expect(onJobPersisted.mock.invocationCallOrder[0]).toBeLessThan(fixture.queue.enqueue.mock.invocationCallOrder[0] ?? 0);
+  });
+
+  it('agent admissionの金額またはstate revision不一致はjob作成前に拒否する', async () => {
+    const fixture = createFixture({ generationEnabled: true });
+    await expect(fixture.service.enqueueReferenceGeneration(userId, entityId, stateId, null, {
+      reservedJobId: jobId, approvedCredits: 2, expectedStateRevision: stateRevision,
+      onJobPersisted: vi.fn(),
+    })).rejects.toMatchObject({ code: 'CONFLICT' });
+    await expect(fixture.service.enqueueReferenceGeneration(userId, entityId, stateId, null, {
+      reservedJobId: jobId, approvedCredits: 1, expectedStateRevision: 'stale',
+      onJobPersisted: vi.fn(),
+    })).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(fixture.jobs.create).not.toHaveBeenCalled();
+  });
+
+  it('link後queue前に停止したagent jobは再課金せず同じjobを再dispatchする', async () => {
+    const context = buildContext();
+    const priorJob = { ...buildJob(buildStateJobParams(context), 'queued'),
+      creditSettlement: { chargedCredits: 1, refundedCredits: 0, netCredits: 1, status: 'charged' as const } };
+    const fixture = createFixture({ generationEnabled: true, priorJob });
+    const onJobPersisted = vi.fn(async () => undefined);
+    await fixture.service.enqueueReferenceGeneration(userId, entityId, stateId, organizationId, {
+      reservedJobId: jobId, approvedCredits: 1, expectedStateRevision: stateRevision, onJobPersisted,
+    });
+    expect(fixture.jobs.create).not.toHaveBeenCalled();
+    expect(fixture.organization.consumeCredits).not.toHaveBeenCalled();
+    expect(onJobPersisted).toHaveBeenCalledWith(jobId);
+    expect(fixture.queue.enqueue).toHaveBeenCalledWith({ jobId, userId, entityId });
+  });
+
   it('Hy4 primaryをstate baseに使う場合はjob作成と課金前に409を返す', async () => {
     const fixture = createFixture({ generationEnabled: true, baseImageModel: 'hy4-preview' });
 
@@ -215,6 +254,7 @@ function createFixture(options: {
   baseImageModel?: string;
   imageModel?: string;
   providerModelId?: string;
+  priorJob?: GenerationJob;
 }) {
   const context = buildContext();
   if (context.baseReference !== null && options.baseImageModel !== undefined) {
@@ -233,7 +273,7 @@ function createFixture(options: {
   const completedJob = buildJob(buildStateJobParams(context), 'completed');
   const jobs = {
     create,
-    findByIdAndUserId: vi.fn(async () => options.completedJob === true ? completedJob : null),
+    findByIdAndUserId: vi.fn(async () => options.priorJob ?? (options.completedJob === true ? completedJob : null)),
     findActiveEntityGenerationJob: vi.fn(async () => null),
     attachQueueMessageId: vi.fn(async () => true),
     markFailed: vi.fn(async () => true),
@@ -273,6 +313,7 @@ function createFixture(options: {
     credit,
     organization,
     storage,
+    queue,
     service: new EntityStateReferenceService({
       stateRepository,
       generationJobRepository: jobs as unknown as GenerationJobRepository,

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import sharp from 'sharp';
 import { ConfigurationError } from '../../../../src/domain/errors/index.js';
 import type { CreditBalanceSnapshot } from '../../../../src/domain/types/credit.js';
 import type { EntityReferenceContext } from '../../../../src/domain/types/entityReference.js';
@@ -362,6 +363,41 @@ class FakeOrganizationService {
 }
 
 describe('EntityGenerationWorkerService', () => {
+  it('agentの20MB保存referenceはprovider投入時だけ5MB以下のMIME一致画像へ正規化する',async()=>{
+    const targetId='00000000-0000-4000-8000-000000000001';
+    const referenceId='00000000-0000-4000-8000-000000000002';
+    const executionRepository=new FakeExecutionRepository();
+    const raster=await sharp({create:{width:64,height:64,channels:3,background:'#0f0'}}).png().toBuffer();
+    const original=Buffer.concat([raster,Buffer.alloc(OPENAI_INPUT_IMAGE_MAX_BYTES)]);
+    executionRepository.job=buildJob({params:{...buildJob().params,entity_id:targetId,
+      agent_candidate:{artifact_id:'00000000-0000-4000-8000-000000000003',chat_id:'00000000-0000-4000-8000-000000000004',
+        run_id:'00000000-0000-4000-8000-000000000005',step_id:'00000000-0000-4000-8000-000000000006',
+        work_id:'00000000-0000-4000-8000-000000000007',target_type:'entity',target_id:targetId,target_revision:'1',
+        source_artifact_ids:[referenceId],regeneration_count:0},
+      agent_generation_input:{version:1,instructions:'approved',references:[{artifact_id:referenceId,purpose:'result',
+        s3_key:'saved/reference.png',mime_type:'image/png',size_bytes:original.length,subject_entity_id:null,
+        image_model:null,provider_model_id:null,provider:null}]}}});
+    const referenceGenerator=new FakeReferenceGenerator();
+    const storedImageLoader=new FakeStoredImageLoader();storedImageLoader.imageData=original;
+    const service=buildService({executionRepository,referenceGenerator,storedImageLoader});
+
+    await expect(service.processJob('job-1')).resolves.toEqual({status:'processed',jobStatus:'failed'});
+    const dataUrl=referenceGenerator.input?.inputImages[0]?.dataUrl;
+    expect(dataUrl).toMatch(/^data:image\/webp;base64,/);
+    expect(Buffer.from(dataUrl!.split(',')[1]!,'base64').length).toBeLessThanOrEqual(OPENAI_INPUT_IMAGE_MAX_BYTES);
+    expect(storedImageLoader.imageData).toBe(original);
+  });
+
+  it('agent markerが壊れている場合は画像providerを呼ばない',async()=>{
+    const executionRepository=new FakeExecutionRepository();
+    executionRepository.job=buildJob({params:{...buildJob().params,agent_candidate:{target_type:'entity'},
+      agent_generation_input:{version:1,instructions:'approved',references:[]}}});
+    const referenceGenerator=new FakeReferenceGenerator();
+    const service=buildService({executionRepository,referenceGenerator});
+    await expect(service.processJob('job-1')).resolves.toEqual({status:'processed',jobStatus:'failed'});
+    expect(referenceGenerator.input).toBeNull();
+  });
+
   it('明示Hy4 jobはOpenAI generatorを呼ばずfailedにして一度返金する', async () => {
     const executionRepository = new FakeExecutionRepository();
     executionRepository.job = buildJob({ params: {

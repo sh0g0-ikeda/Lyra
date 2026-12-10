@@ -1,7 +1,6 @@
 import { connect, constants, type ClientHttp2Stream } from 'node:http2';
 import { importPKCS8, SignJWT } from 'jose';
 
-import type { PushNavigationPayload } from '../../domain/pushNotification.js';
 import {
   PushProviderError,
   type NativePushMessage,
@@ -207,7 +206,7 @@ export class NodeHttp2ApnsTransport implements ApnsTransportPort {
 }
 
 function toProviderData(
-  data: PushNavigationPayload,
+  data: NativePushMessage['data'],
 ): Record<string, string> {
   const result: Record<string, string> = {};
   for (const [key, value] of Object.entries(data)) {

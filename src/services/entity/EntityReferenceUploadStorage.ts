@@ -13,6 +13,8 @@ export interface StabilizedEntityReferenceUploadImage {
 }
 
 export interface EntityReferenceUploadStoragePort {
+  /** Server-only copy-in for an already authenticated chat artifact. */
+  storeTrustedUpload?(input:{s3Key:string;imageData:Buffer;mimeType:EntityReferenceUploadMimeType}):Promise<{eTag:string}>;
   createPresignedPutUrl(input: {
     s3Key: string;
     mimeType: EntityReferenceUploadMimeType;

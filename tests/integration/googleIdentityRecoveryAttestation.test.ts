@@ -10,13 +10,14 @@ import { createTerminalGenerationNotificationRecoveryRepository } from '../../sr
 import { checkReleaseCompatibility } from '../../scripts/checkReleaseCompatibility.js';
 import { attestRuntimeSchema } from '../../src/lib/runtimeSchemaAttestation.js';
 import { withPostgresTestMigrationLock } from './postgresTestMigrationLock.js';
+import { runCanonicalMigrationsThrough } from './postgresHistoricalMigrations.js';
 const url = process.env.DATABASE_URL;
 function isSyntheticTarget(): boolean {
     if (process.env.APP_ENV !== 'test' || url === undefined) return false;
     const address = new URL(url);
     return ['postgres:', 'postgresql:'].includes(address.protocol) && ['127.0.0.1', 'localhost', '::1'].includes(address.hostname)
         && address.pathname === '/lyra_test' && address.search === '' && address.hash === ''
-        && (['15432', '15433', '15435'].includes(address.port) || (process.env.CI === 'true' && process.env.GITHUB_ACTIONS === 'true' && ['5432', '5433'].includes(address.port)));
+        && (['15432', '15433', '15435', '15436'].includes(address.port) || (process.env.CI === 'true' && process.env.GITHUB_ACTIONS === 'true' && ['5432', '5433'].includes(address.port)));
 }
 const suite = isSyntheticTarget() ? describe : describe.skip;
 for (const profile of ['canonical', 'expanded'] as const) suite(`Google recovery PostgreSQL ${profile}`, () => {
@@ -34,28 +35,10 @@ for (const profile of ['canonical', 'expanded'] as const) suite(`Google recovery
             finally { client.release(); }
         } };
         await withPostgresTestMigrationLock(admin, async () => {
-            await runPendingMigrations(database, profile === 'canonical' ? undefined : { migrationsDir: join(process.cwd(), 'tests/fixtures/production44-pg18') });
             // This suite rehearses the historical 050 -> 051 boundary.
-            if (profile === 'canonical') await database.transaction(async client => {
-                await client.query('ALTER TABLE episodes DROP COLUMN production_notes, DROP COLUMN production_notes_enabled');
-                await client.query('DROP TABLE generation_worker_warm_controls');
-                // Later additive artifacts and their receipts must be removed
-                // together or strict attestation correctly rejects the fixture.
-                await client.query('DROP TABLE work_creation_metadata, work_bootstrap_request_ledger');
-                await client.query('DROP TABLE generation_batch_items, generation_batches');
-                await client.query('DELETE FROM schema_migrations WHERE filename = ANY($1::text[])', [
-                    [
-                        '052_add_generation_worker_warm_control.sql',
-                        '053_add_episode_production_notes.sql',
-                        '054_add_episode_production_note_list.sql',
-                        '055_add_generation_batches.sql',
-                        '056_add_work_creation_metadata.sql',
-                        '057_add_work_bootstrap_request_ledger.sql',
-                        '058_preserve_work_bootstrap_request_scope.sql',
-                    ],
-                ]);
-            });
+            if (profile === 'canonical') await runCanonicalMigrationsThrough(database, '051_add_google_link_recovery.sql');
             if (profile === 'expanded') {
+                await runPendingMigrations(database, { migrationsDir: join(process.cwd(), 'tests/fixtures/production44-pg18') });
                 await runProduction44Expansion(pool);
                 await database.transaction(async client => {
                     await client.query(await readFile(join(process.cwd(), 'migrations/051_add_google_link_recovery.sql'), 'utf8'));

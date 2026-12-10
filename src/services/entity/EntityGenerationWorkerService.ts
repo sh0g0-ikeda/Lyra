@@ -46,6 +46,10 @@ import { resolveEntityImageProvenance } from './EntityImageProvenance.js';
 import { runImageProviderAttempts } from '../generation/ImageProviderAttempts.js';
 import { assertRasterImageInput } from '../../domain/generation/RasterImageInput.js';
 import { generationFailureDiagnostic } from '../generation/GenerationFailureDiagnostic.js';
+import { parseAgentGenerationInput, type AgentGenerationInput } from '../../domain/agent/AgentGenerationInput.js';
+import type { AgentImageStoragePort } from '../agent/AgentArtifactService.js';
+import { normalizeAgentProviderImage } from '../../infrastructure/image/AgentProviderImageNormalizer.js';
+import { randomUUID } from 'node:crypto';
 
 export interface ProcessEntityGenerationJobResult {
   status: 'processed' | 'skipped';
@@ -71,6 +75,7 @@ export class EntityGenerationWorkerService {
     private readonly stateRepository?: EntityStateReferenceRepository,
     private readonly quotedInputs?: QuotedGenerationInputsPort,
     private readonly sourceProvenanceJobs?: Pick<GenerationJobRepository, 'findByIdAndUserId'>,
+    private readonly agentCandidateStorage?:AgentImageStoragePort,
   ) {}
 
   public async processJob(jobId: string): Promise<ProcessEntityGenerationJobResult> {
@@ -93,10 +98,11 @@ export class EntityGenerationWorkerService {
         await this.failJob(job, 'Entity generation job params are invalid', null);
         return { status: 'processed', jobStatus: 'failed' };
       }
-
       let workIdForAudit: string | null = null;
       let currentStage = 'prepare_inputs';
       try {
+        const sealedAgentInput=agentGenerationInput(job.params);
+        const agentMarker=agentEntityCandidate(job.params);
         const providerModelId = resolveQuotedOpenAIImageModel(job.params, this.imageModel);
         requireOpenAIEntityJobCompatible(job.params, providerModelId);
         if (hasGenerationQuote(job) && this.quotedInputs === undefined) {
@@ -160,6 +166,10 @@ export class EntityGenerationWorkerService {
             entity.entityType,
           );
         }
+        if(sealedAgentInput!==null){
+          inputImages=await loadAgentEntityInputImages(sealedAgentInput,this.storedImageLoader);
+          generationPrompt=appendAgentEntityInstructions(generationPrompt,sealedAgentInput);
+        }
       currentStage = 'rendering';
       const generationAttempt = await runImageProviderAttempts({
         jobId: job.id,
@@ -194,20 +204,17 @@ export class EntityGenerationWorkerService {
 
       for (let index = 0; index < generated.candidates.length; index += 1) {
         const candidate = generated.candidates[index];
-        const storedImage = await this.imageStorage.storeGeneratedCandidate({
-          userId: job.userId,
-          entityId: entity.entityId,
-          jobId: job.id,
-          candidateIndex: index + 1,
-          imageData: candidate.imageData,
-          mimeType: candidate.mimeType,
-        });
-
-        storedCandidates.push({
-          refId: `${job.id}-${index + 1}`,
-          s3Key: storedImage.s3Key,
-          cdnUrl: storedImage.cdnUrl,
-        });
+        const artifactId=index===0?agentMarker?.artifactId??randomUUID():randomUUID();
+        if(agentMarker===null){
+          const storedImage=await this.imageStorage.storeGeneratedCandidate({userId:job.userId,entityId:entity.entityId,
+            jobId:job.id,candidateIndex:index+1,imageData:candidate.imageData,mimeType:candidate.mimeType});
+          storedCandidates.push({refId:`${job.id}-${index+1}`,s3Key:storedImage.s3Key,cdnUrl:storedImage.cdnUrl,
+            mimeType:artifactMimeType(candidate.mimeType),sizeBytes:candidate.imageData.length});
+        }else{
+          const storedImage=await storeAgentEntityCandidate(this.agentCandidateStorage,agentMarker,artifactId,job.userId,candidate.imageData,candidate.mimeType);
+          storedCandidates.push({refId:`${job.id}-${index+1}`,artifactId,thumbnailS3Key:storedImage.thumbnailS3Key,
+            s3Key:storedImage.s3Key,cdnUrl:storedImage.cdnUrl,mimeType:artifactMimeType(candidate.mimeType),sizeBytes:candidate.imageData.length});
+        }
       }
 
       currentStage = 'persist_result';
@@ -454,6 +461,11 @@ function assertGeneratedCandidates(
   for (const candidate of candidates) {
     assertRasterImageInput(candidate.imageData, candidate.mimeType);
   }
+}
+
+function artifactMimeType(value:string):'image/jpeg'|'image/png'|'image/webp' {
+  if(value==='image/jpeg'||value==='image/png'||value==='image/webp')return value;
+  throw new ConfigurationError('Generated entity image type is not supported for an agent artifact');
 }
 
 function parsePersistedParams(value: Record<string, unknown>): PersistedEntityGenerationJobParams | null {
@@ -745,4 +757,53 @@ function ensureInputImageWithinLimit(imageData: Buffer): void {
       `Entity generation input image is too large. Maximum size is ${OPENAI_INPUT_IMAGE_MAX_BYTES} bytes.`,
     );
   }
+}
+
+function agentGenerationInput(params:Record<string,unknown>):AgentGenerationInput|null{
+  if(params.agent_candidate===undefined){if(params.agent_generation_input!==undefined)throw new ValidationError('Agent input has no candidate fence');return null;}
+  return parseAgentGenerationInput(params.agent_generation_input);
+}
+function appendAgentEntityInstructions(prompt:string,input:AgentGenerationInput):string{
+  return input.instructions.trim().length===0?prompt:`${prompt}\n\nUser-approved image instructions:\n${input.instructions.trim()}`;
+}
+async function loadAgentEntityInputImages(input:AgentGenerationInput,loader:StoredImageLoaderPort):Promise<Array<{dataUrl:string}>>{
+  return Promise.all(input.references.map(async(reference)=>{
+    requireOpenAIEntityInputCompatible({imageModel:reference.image_model,providerModelId:reference.provider_model_id,provider:reference.provider});
+    const loaded=await loader.loadByS3Key(reference.s3_key);
+    if(loaded.mimeType!==reference.mime_type||loaded.imageData.length!==reference.size_bytes){
+      throw new ValidationError('Agent entity reference changed after admission');
+    }
+    const providerImage=await normalizeAgentProviderImage(loaded);
+    return {dataUrl:`data:${providerImage.mimeType};base64,${providerImage.imageData.toString('base64')}`};
+  }));
+}
+
+interface AgentEntityCandidateMarker{artifactId:string;workId:string}
+function agentEntityCandidate(value:Record<string,unknown>):AgentEntityCandidateMarker|null{
+  if(!Object.hasOwn(value,'agent_candidate'))return null;
+  const raw=value.agent_candidate;
+  if(typeof raw!=='object'||raw===null||Array.isArray(raw))throw new ConfigurationError('Invalid agent entity candidate marker');
+  const marker=raw as Record<string,unknown>;
+  const ids=['artifact_id','chat_id','run_id','step_id','work_id','target_id'] as const;
+  if(marker.target_type!=='entity'||ids.some((key)=>typeof marker[key]!=='string'||!isUuid(marker[key] as string))
+    ||marker.target_id!==value.entity_id||typeof marker.target_revision!=='string'||marker.target_revision.length===0
+    ||!Array.isArray(marker.source_artifact_ids)||!marker.source_artifact_ids.every((id)=>typeof id==='string'&&isUuid(id))
+    ||!Number.isInteger(marker.regeneration_count)||(marker.regeneration_count as number)<0||(marker.regeneration_count as number)>5){
+    throw new ConfigurationError('Invalid agent entity candidate marker');
+  }
+  return {artifactId:marker.artifact_id as string,workId:marker.work_id as string};
+}
+function isUuid(value:string):boolean{return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value)}
+async function storeAgentEntityCandidate(
+  storage:AgentImageStoragePort|undefined,
+  marker:AgentEntityCandidateMarker,
+  artifactId:string,
+  userId:string,
+  data:Buffer,
+  mimeType:string,
+):Promise<{s3Key:string;cdnUrl:string;thumbnailS3Key:string}>{
+  if(storage===undefined)throw new ConfigurationError('Agent candidate image storage is not configured');
+  const stored=await storage.store({artifactId,userId,workId:marker.workId,data,mimeType:artifactMimeType(mimeType),ingestTrust:'trusted_saved'});
+  if(stored.thumbnailS3Key===null)throw new ConfigurationError('Agent candidate thumbnail was not stored');
+  return {s3Key:stored.s3Key,thumbnailS3Key:stored.thumbnailS3Key,cdnUrl:await storage.signedUrl(stored.s3Key)};
 }

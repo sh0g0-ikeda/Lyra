@@ -17,6 +17,7 @@ export interface RegisterPushTokenInput {
   platform: MobilePushPlatform;
   locale: MobilePushLocale;
   deviceToken: string;
+  workChatAgentV1?: boolean;
 }
 
 export interface PushTokenRegistrationResult {

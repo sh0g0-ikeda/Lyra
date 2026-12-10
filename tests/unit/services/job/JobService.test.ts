@@ -19,6 +19,9 @@ class FakeGenerationJobRepository
 {
   public job: GenerationJob | null = null;
   public reads = 0;
+  public findOrganizationIds: Array<string | null | undefined> = [];
+  public cancellations = 0;
+  public hides = 0;
   public finalizedCancellations: string[] = [];
   public historyPage: GenerationJobHistoryPage = {
     jobs: [],
@@ -31,8 +34,13 @@ class FakeGenerationJobRepository
     throw new Error('not used');
   }
 
-  public async findByIdAndUserId(): Promise<GenerationJob | null> {
+  public async findByIdAndUserId(
+    _jobId: string,
+    _userId: string,
+    organizationId?: string | null,
+  ): Promise<GenerationJob | null> {
     this.reads += 1;
+    this.findOrganizationIds.push(organizationId);
     return this.job;
   }
 
@@ -82,11 +90,13 @@ class FakeGenerationJobRepository
   }
 
   public async hideFromHistory(): Promise<HideGenerationJobHistoryResult> {
+    this.hides += 1;
     return this.hideResult;
   }
 
   public async requestCancellation(): Promise<GenerationJob | null> {
-    throw new Error('not used');
+    this.cancellations += 1;
+    return this.job;
   }
 
   public async finalizeCancellation(jobId: string): Promise<boolean> {
@@ -181,6 +191,7 @@ describe('JobService', () => {
 
   it('terminal jobの非表示を成功・active競合・scope外で区別する', async () => {
     const repository = new FakeGenerationJobRepository();
+    repository.job = buildJob({ status: 'completed' });
     const service = new JobService(repository);
 
     await expect(
@@ -196,6 +207,54 @@ describe('JobService', () => {
     await expect(
       service.hideJobFromHistory('user-1', 'job-1'),
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it.each([
+    { marker: 'agent_candidate', value: null, status: 'processing', organizationId: null },
+    {
+      marker: 'agent_generation_input',
+      value: '不正な形式',
+      status: 'completed',
+      organizationId: '44444444-4444-4444-8444-444444444444',
+    },
+  ] as const)('$markerが存在するjobは詳細・取消・非表示・回復から隔離する', async ({
+    marker,
+    value,
+    status,
+    organizationId,
+  }) => {
+    const repository = new FakeGenerationJobRepository();
+    repository.job = buildJob({
+      status,
+      jobType: 'page_generate',
+      params: {
+        page_id: 'page-1',
+        [marker]: value,
+      },
+    });
+    const pageRecovery = new FakePageGenerationRecoveryService();
+    const service = new JobService(
+      repository,
+      pageRecovery,
+      new FakeEntityGenerationRecoveryService(),
+      undefined,
+      undefined,
+      true,
+      false,
+    );
+
+    await expect(service.getJob('user-1', 'job-1', organizationId)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(service.cancelJob('user-1', 'job-1', organizationId)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(service.hideJobFromHistory('user-1', 'job-1', organizationId)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    expect(repository.cancellations).toBe(0);
+    expect(repository.hides).toBe(0);
+    expect(pageRecovery.recoveredPages).toEqual([]);
+    expect(repository.findOrganizationIds).toEqual([
+      organizationId,
+      organizationId,
+      organizationId,
+    ]);
   });
 
   it('processing entity job は stale recovery 後の再読込結果を返す', async () => {

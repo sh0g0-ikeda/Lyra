@@ -22,10 +22,15 @@ export interface PushTokenRegistryServicePort {
   remove(userId: string, installationId: string): Promise<void>;
 }
 
+export interface WorkChatAgentPushCapabilityPort {
+  setWorkChatAgentV1(userId: string, installationId: string, enabled: boolean): Promise<void>;
+}
+
 export class PushTokenRegistryService implements PushTokenRegistryServicePort {
   public constructor(
     private readonly repository: PushTokenRepository,
     private readonly cipher: PushTokenCipherPort,
+    private readonly workChatAgentCapability?: WorkChatAgentPushCapabilityPort,
   ) {}
 
   public async register(
@@ -53,6 +58,13 @@ export class PushTokenRegistryService implements PushTokenRegistryServicePort {
       tokenCiphertext: encrypted.ciphertext,
       encryptionKeyId: encrypted.keyId,
     });
+
+    if (input.workChatAgentV1 === true && this.workChatAgentCapability === undefined) {
+      throw new ConfigurationError('Work chat agent push capability is unavailable');
+    }
+    if (this.workChatAgentCapability !== undefined) {
+      await this.workChatAgentCapability.setWorkChatAgentV1(userId, input.installationId, input.workChatAgentV1 === true);
+    }
 
     return {
       installationId: registration.installationId,

@@ -6,6 +6,7 @@ import {
 } from '../../../src/domain/release/ReleaseCompatibilityPolicy.js';
 import { parseEnv } from '../../../src/lib/env.js';
 import type { DatabaseClient, TransactionRunner } from '../../../src/lib/db.js';
+import { STRIPE_CREDIT_GRANT_EVIDENCE_RUNTIME_MIGRATIONS } from '../../../src/lib/runtimeSchemaAttestation.js';
 import {
   checkReleaseCompatibility,
   parseReleaseCompatibilityArgs,
@@ -39,6 +40,9 @@ function codes(input: Parameters<typeof evaluateReleaseCompatibility>[0]): strin
 }
 
 describe('release compatibility policy', () => {
+  it('現行release migration allowlistは063 Stripe grant evidenceまでを含む', () => {
+    expect(STRIPE_CREDIT_GRANT_EVIDENCE_RUNTIME_MIGRATIONS.at(-1)).toBe('063_add_stripe_credit_grant_evidence.sql');
+  });
   it('一括生成が有効で停止が無効なら公開前検査で拒否する', () => {
     const environment = parseEnv({
       APP_ENV: 'test', DATABASE_URL: 'postgres://localhost/lyra',

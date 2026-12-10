@@ -9,14 +9,15 @@ export interface WorkDeletionRuntime {service:WorkDeletionService;intervalMs:num
 /** Admission is independent of recovery. Turning the feature off never abandons
  * a previously accepted durable request. An unconfigured store fails closed. */
 export function createWorkDeletionRuntime(environment:Env,database:DatabaseClient&TransactionRunner,
- stateReferences?:Partial<WorkStateReferenceErasurePort>,profile:'canonical'|'legacy_2debe_v1'|'production44_expanded_pg18_v1'=environment.LYRA_PERSISTENCE_PROFILE):WorkDeletionRuntime{
+ stateReferences?:Partial<WorkStateReferenceErasurePort>,profile:'canonical'|'legacy_2debe_v1'|'production44_expanded_pg18_v1'=environment.LYRA_PERSISTENCE_PROFILE,
+ agentImageStorageSchemaAvailable=false):WorkDeletionRuntime{
  const bucket=environment.S3_BUCKET_IMAGES;
  const storage=bucket===undefined||environment.LOCAL_IMAGE_FALLBACK_ENABLED
   ?{erase:async():Promise<void>=>{throw new ConfigurationError('Work deletion storage unavailable');}}
   :new S3WorkAssetErasure(new S3Client({region:environment.AWS_REGION,maxAttempts:2}),bucket);
  if(environment.WORK_DELETION_ENABLED&&(bucket===undefined||environment.LOCAL_IMAGE_FALLBACK_ENABLED))
   throw new ConfigurationError('Permanent work deletion requires durable S3 storage');
- return {service:new WorkDeletionService(new PostgresWorkDeletionRepository(database,profile),storage,
+ return {service:new WorkDeletionService(new PostgresWorkDeletionRepository(database,profile,{agentImageStorageSchemaAvailable}),storage,
   stateReferences?.fenceWorkReferences===undefined?undefined:{fenceWorkReferences:request=>stateReferences.fenceWorkReferences!(request)}),
   intervalMs:environment.WORK_DELETION_RECOVERY_INTERVAL_MS,batchSize:environment.WORK_DELETION_RECOVERY_BATCH_SIZE};
 }

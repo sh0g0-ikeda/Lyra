@@ -7,24 +7,19 @@ import type { DatabaseClient, TransactionRunner } from '../../src/lib/db.js';
 import { runPendingMigrations, runProduction44Expansion } from '../../src/lib/migrations.js';
 import { attestRuntimeSchema, describeRuntimeSchema, readRuntimeSchemaCatalog } from '../../src/lib/runtimeSchemaAttestation.js';
 import { withPostgresTestMigrationLock } from './postgresTestMigrationLock.js';
+import { runCanonicalMigrationsThrough } from './postgresHistoricalMigrations.js';
 
 const url = process.env.DATABASE_URL;
 const migration = '052_add_generation_worker_warm_control.sql';
 const notesMigration = '053_add_episode_production_notes.sql';
 const noteListMigration = '054_add_episode_production_note_list.sql';
-const batchMigration = '055_add_generation_batches.sql';
-const workBootstrapMigrations = [
-  '056_add_work_creation_metadata.sql',
-  '057_add_work_bootstrap_request_ledger.sql',
-  '058_preserve_work_bootstrap_request_scope.sql',
-] as const;
 function isSyntheticTarget(): boolean {
   if (process.env.APP_ENV !== 'test' || url === undefined) return false;
   const address = new URL(url);
   return ['postgres:', 'postgresql:'].includes(address.protocol)
     && ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(address.hostname)
     && address.pathname === '/lyra_test' && address.search === '' && address.hash === ''
-    && (['15432', '15433', '15435'].includes(address.port)
+    && (['15432', '15433', '15435', '15436'].includes(address.port)
       || (process.env.CI === 'true' && process.env.GITHUB_ACTIONS === 'true' && ['5432', '5433'].includes(address.port)));
 }
 
@@ -80,19 +75,11 @@ for (const profile of ['canonical', 'expanded'] as const) suites[profile](`gener
       },
     };
     await withPostgresTestMigrationLock(admin, async () => {
-      await runPendingMigrations(database, profile === 'canonical' ? undefined : { migrationsDir: join(process.cwd(), 'tests/fixtures/production44-pg18') });
       if (profile === 'canonical') {
-        await database.transaction(async client => {
-          // Recreate the historical 054 boundary completely. Keeping any
-          // later bootstrap artifact without 055 must fail closed.
-          await client.query('DROP TABLE work_creation_metadata, work_bootstrap_request_ledger');
-          await client.query('DROP TABLE generation_batch_items, generation_batches');
-          await client.query('DELETE FROM schema_migrations WHERE filename = ANY($1::text[])', [
-            [batchMigration, ...workBootstrapMigrations],
-          ]);
-        });
+        await runCanonicalMigrationsThrough(database, noteListMigration);
       }
       if (profile === 'expanded') {
+        await runPendingMigrations(database, { migrationsDir: join(process.cwd(), 'tests/fixtures/production44-pg18') });
         await runProduction44Expansion(schemaPool);
         for (const filename of ['051_add_google_link_recovery.sql', migration, notesMigration, noteListMigration]) {
           await database.transaction(async client => {

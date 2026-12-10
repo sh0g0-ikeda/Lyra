@@ -20,7 +20,7 @@ import {
 import { toJobPresentation } from '../job/JobPresentation.js';
 
 export interface EpisodeStoryAutofillJobRepository
-  extends Pick<GenerationJobRepository, 'create' | 'attachQueueMessageId' | 'markFailed'> {
+  extends Pick<GenerationJobRepository, 'create' | 'findByIdAndUserId' | 'attachQueueMessageId' | 'markFailed'> {
   finalizeCancellation(jobId: string): Promise<boolean>;
   findActiveEpisodeStoryAutofillJob(
     userId: string,
@@ -31,6 +31,11 @@ export interface EpisodeStoryAutofillJobRepository
 
 export interface EnqueueEpisodeStoryAutofillResult {
   jobId: string;
+}
+
+export interface EpisodeStoryAutofillAgentAdmission {
+  reservedJobId: string;
+  onJobPersisted(jobId: string): Promise<void>;
 }
 
 export interface EpisodeStoryAutofillOptions {
@@ -47,10 +52,12 @@ export interface EpisodeStoryAutofillServicePort {
     language: AppLanguage,
     organizationId?: string | null,
     options?: EpisodeStoryAutofillOptions,
+    agentAdmission?: EpisodeStoryAutofillAgentAdmission,
   ): Promise<EnqueueEpisodeStoryAutofillResult>;
   retryEpisodeStoryAutofill(
     userId: string,
     sourceJob: GenerationJob,
+    agentAdmission?: EpisodeStoryAutofillAgentAdmission,
   ): Promise<EnqueueEpisodeStoryAutofillResult>;
 }
 
@@ -89,6 +96,7 @@ export class EpisodeStoryAutofillService implements EpisodeStoryAutofillServiceP
     language: AppLanguage,
     organizationId: string | null = null,
     options: EpisodeStoryAutofillOptions = {},
+    agentAdmission?: EpisodeStoryAutofillAgentAdmission,
   ): Promise<EnqueueEpisodeStoryAutofillResult> {
     const stateAutofill = normalizeStateAutofillOptions(options, this.stateAutofillDefaultEnabled);
     return this.enqueueNormalized(
@@ -98,12 +106,14 @@ export class EpisodeStoryAutofillService implements EpisodeStoryAutofillServiceP
       organizationId,
       stateAutofill,
       options.productionNotesVersion,
+      agentAdmission,
     );
   }
 
   public async retryEpisodeStoryAutofill(
     userId: string,
     sourceJob: GenerationJob,
+    agentAdmission?: EpisodeStoryAutofillAgentAdmission,
   ): Promise<EnqueueEpisodeStoryAutofillResult> {
     const retryable = toJobPresentation(sourceJob, false).retryable === true;
     if (sourceJob.jobType !== 'episode_story_autofill'
@@ -122,6 +132,7 @@ export class EpisodeStoryAutofillService implements EpisodeStoryAutofillServiceP
       sourceJob.organizationId ?? null,
       stateAutofill,
       productionNotesVersion,
+      agentAdmission,
     );
   }
 
@@ -132,16 +143,34 @@ export class EpisodeStoryAutofillService implements EpisodeStoryAutofillServiceP
     organizationId: string | null,
     stateAutofill: NormalizedStateAutofill | null,
     productionNotesVersion?: 'v1',
+    agentAdmission?: EpisodeStoryAutofillAgentAdmission,
   ): Promise<EnqueueEpisodeStoryAutofillResult> {
     if (stateAutofill !== null && !this.stateAutofillV1Enabled) {
       if (stateAutofill.enabled !== false) {
         throw new ConflictError('Episode state autofill v1 is not enabled');
       }
     }
+    if (agentAdmission !== undefined) {
+      const existing = await this.generationJobRepository.findByIdAndUserId(
+        agentAdmission.reservedJobId, userId, organizationId,
+      );
+      if (existing !== null) {
+        if (existing.jobType !== 'episode_story_autofill' || existing.params.episode_id !== episodeId) {
+          throw new ConflictError('Agent story autofill job ID was reused');
+        }
+        await agentAdmission.onJobPersisted(existing.id);
+        if (existing.status === 'queued' && existing.sqsMessageId === null) {
+          try { await this.enqueuePersistedJob(existing.id, userId, organizationId, episodeId, language); }
+          catch { /* The committed agent link remains eligible for dispatch recovery. */ }
+        }
+        return { jobId: existing.id };
+      }
+    }
     await this.ensureNoActiveJob(userId, episodeId, organizationId);
 
-    const reservedJobId = randomUUID();
+    const reservedJobId = agentAdmission?.reservedJobId ?? randomUUID();
     let createdJobId: string | null = null;
+    let agentLinked = false;
 
     try {
       const job = await this.generationJobRepository.create({
@@ -171,20 +200,15 @@ export class EpisodeStoryAutofillService implements EpisodeStoryAutofillServiceP
         capacityLimits: this.capacityLimits,
       });
       createdJobId = job.id;
-
-      const enqueueResult = await this.queue.enqueue({
-        jobId: job.id,
-        userId,
-        organizationId,
-        episodeId,
-        language,
-      });
-      if (enqueueResult.messageId !== null) {
-        await this.persistQueueMessageId(job.id, enqueueResult.messageId);
-      }
+      await agentAdmission?.onJobPersisted(job.id);
+      agentLinked = agentAdmission !== undefined;
+      await this.enqueuePersistedJob(job.id, userId, organizationId, episodeId, language);
 
       return { jobId: job.id };
     } catch (error) {
+      // A committed agent link owns recovery. Preserve queued state if SQS
+      // acceptance is unknown; recovery resends this same idempotent job ID.
+      if (agentLinked && createdJobId !== null) return { jobId: createdJobId };
       if (createdJobId !== null) {
         await this.generationJobRepository.markFailed(
           createdJobId,
@@ -202,6 +226,13 @@ export class EpisodeStoryAutofillService implements EpisodeStoryAutofillServiceP
 
       throw new ConfigurationError('Failed to enqueue episode story autofill job');
     }
+  }
+
+  private async enqueuePersistedJob(
+    jobId: string, userId: string, organizationId: string | null, episodeId: string, language: AppLanguage,
+  ): Promise<void> {
+    const enqueueResult = await this.queue.enqueue({ jobId, userId, organizationId, episodeId, language });
+    if (enqueueResult.messageId !== null) await this.persistQueueMessageId(jobId, enqueueResult.messageId);
   }
 
   private async ensureNoActiveJob(userId: string, episodeId: string, organizationId: string | null): Promise<void> {

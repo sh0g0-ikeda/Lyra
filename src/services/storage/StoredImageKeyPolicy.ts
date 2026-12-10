@@ -52,12 +52,11 @@ export function ensurePageImageKeyForPage(
 
 function isOwnedFinalPageImageKey(s3Key: string, userId: string, pageId: string): boolean {
   const savedFinalPrefix = `saved/${userId}/pages/${pageId}_final.`;
-  if (!s3Key.startsWith(savedFinalPrefix)) {
-    return false;
+  if (s3Key.startsWith(savedFinalPrefix)) {
+    const extension = s3Key.slice(savedFinalPrefix.length).toLowerCase();
+    return extension === 'png' || extension === 'jpg' || extension === 'jpeg' || extension === 'webp';
   }
-
-  const extension = s3Key.slice(savedFinalPrefix.length).toLowerCase();
-  return extension === 'png' || extension === 'jpg' || extension === 'jpeg' || extension === 'webp';
+  return isImmutableFinalPageImageKey(s3Key, `saved/${userId}/pages/${pageId}_final/`);
 }
 
 function isPageSessionImageKey(s3Key: string, pageId: string): boolean {
@@ -72,12 +71,18 @@ function isPageSessionImageKey(s3Key: string, pageId: string): boolean {
 
 function isFinalPageImageKey(s3Key: string, pageId: string): boolean {
   const savedFinalMarker = `/pages/${pageId}_final.`;
-  if (!s3Key.startsWith('saved/') || !s3Key.includes(savedFinalMarker)) {
-    return false;
+  if (s3Key.startsWith('saved/') && s3Key.includes(savedFinalMarker)) {
+    const extension = s3Key.slice(s3Key.indexOf(savedFinalMarker) + savedFinalMarker.length).toLowerCase();
+    if (extension === 'png' || extension === 'jpg' || extension === 'jpeg' || extension === 'webp') return true;
   }
+  const immutableMarker = `/pages/${pageId}_final/`;
+  if (!s3Key.startsWith('saved/') || !s3Key.includes(immutableMarker)) return false;
+  return isImmutableFinalPageImageKey(s3Key, s3Key.slice(0, s3Key.indexOf(immutableMarker) + immutableMarker.length));
+}
 
-  const extension = s3Key.slice(s3Key.indexOf(savedFinalMarker) + savedFinalMarker.length).toLowerCase();
-  return extension === 'png' || extension === 'jpg' || extension === 'jpeg' || extension === 'webp';
+function isImmutableFinalPageImageKey(s3Key: string, prefix: string): boolean {
+  if (!s3Key.startsWith(prefix)) return false;
+  return /^[0-9a-f]{64}\.(?:png|jpeg|webp)$/u.test(s3Key.slice(prefix.length));
 }
 
 function ensureSafeImageKey(s3Key: string, fieldName: string): void {

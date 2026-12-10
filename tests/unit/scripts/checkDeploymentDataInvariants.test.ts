@@ -138,6 +138,59 @@ class FakeDatabase implements DatabaseClient {
 }
 
 describe('checkDeploymentDataInvariants', () => {
+  it('063導入後に決済証跡と元の付与が不一致ならreleaseを拒否する', async () => {
+    const database: DatabaseClient = {
+      query: async <T extends QueryResultRow>(sql: string): Promise<QueryResult<T>> => {
+        const rows = sql.includes('to_regclass')
+          ? [{ id: sql.includes('stripe_credit_grant_evidence') ? 'stripe_credit_grant_evidence' : null }]
+          : sql.includes('FROM stripe_credit_grant_evidence') ? [{ id: 'mismatched-ledger' }] : [];
+        return { rows: rows as unknown as T[], rowCount: rows.length, command: 'SELECT', oid: 0, fields: [] };
+      },
+    };
+    const report = await checkDeploymentDataInvariants(database);
+    expect(report.ok).toBe(false);
+    expect(report.violations).toContainEqual({
+      name: 'stripe_credit_grant_evidence.verified_sources', sampleIds: ['mismatched-ledger'],
+    });
+  });
+
+  it('062未導入schemaではOrihime budget検査を実行せず既存検査だけを返す', async () => {
+    const queries: string[] = [];
+    const database: DatabaseClient = {
+      query: async <T extends QueryResultRow>(sql: string): Promise<QueryResult<T>> => {
+        queries.push(sql);
+        const rows = sql.includes('to_regclass') ? [{ id: null }] : [];
+        return { rows: rows as unknown as T[], rowCount: rows.length, command: 'SELECT', oid: 0, fields: [] };
+      },
+    };
+
+    const report = await checkDeploymentDataInvariants(database);
+
+    expect(report.ok).toBe(true);
+    expect(queries.some((query) => query.includes('orihime_budget_reservation_allocations'))).toBe(false);
+  });
+
+  it('062導入schemaではreservation allocation不整合をrelease blockerとして報告する', async () => {
+    const database: DatabaseClient = {
+      query: async <T extends QueryResultRow>(sql: string): Promise<QueryResult<T>> => {
+        const rows = sql.includes('to_regclass')
+          ? [{ id: 'orihime_budget_accounts' }]
+          : sql.includes('orihime_budget_reservation_allocations')
+            ? [{ id: 'bad-reservation' }]
+            : [];
+        return { rows: rows as unknown as T[], rowCount: rows.length, command: 'SELECT', oid: 0, fields: [] };
+      },
+    };
+
+    const report = await checkDeploymentDataInvariants(database);
+
+    expect(report.ok).toBe(false);
+    expect(report.violations).toContainEqual({
+      name: 'orihime_budget.reservation_allocations',
+      sampleIds: ['bad-reservation'],
+    });
+  });
+
   it.each(['unresolved', 'scope_key', 'confirmed_evidence', 'completed_personal_scrub'])('reports the fenced journal %s deployment gate', async (check) => {
     const name = `state_reference_copy_attempts.${check}`;
     const report = await checkDeploymentDataInvariants(new FakeDatabase(name));

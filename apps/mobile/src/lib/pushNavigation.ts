@@ -12,7 +12,7 @@ export interface PushNavigationDependencies {
   updateSelection(
     selection: ReturnType<typeof pushNavigationSelection>
   ): Promise<boolean>;
-  navigate(target: PushNavigationData['target_tab']): boolean;
+  navigate(data: PushNavigationData): boolean;
 }
 
 export async function handlePushNavigation(
@@ -24,12 +24,14 @@ export async function handlePushNavigation(
     return false;
   }
   try {
-    const job = await dependencies.getJob(
-      data.job_id,
-      data.organization_id ?? null
-    );
-    if (job.id !== data.job_id) {
-      return false;
+    if (data.target_tab !== 'AgentChat') {
+      const job = await dependencies.getJob(
+        data.job_id,
+        data.organization_id ?? null
+      );
+      if (job.id !== data.job_id) {
+        return false;
+      }
     }
     const selectionChanged = await dependencies.updateSelection(
       pushNavigationSelection(data)
@@ -37,7 +39,7 @@ export async function handlePushNavigation(
     if (!selectionChanged) {
       return false;
     }
-    return dependencies.navigate(data.target_tab);
+    return dependencies.navigate(data);
   } catch {
     return false;
   }

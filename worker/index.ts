@@ -80,6 +80,7 @@ export async function handleGenerationQueue(
     }
 
     try {
+      await resolvedDependencies.assertJobLane?.(parsedMessage.job_id, parsedMessage.job_type);
       if (parsedMessage.job_type === 'episode_export' && resolvedDependencies.episodeExportWorkerService === undefined) {
         addBatchItemFailure(batchItemFailures, record.messageId);
         results.push({ messageId: record.messageId ?? null, jobId: parsedMessage.job_id, status: 'retry', reason: 'Episode export runtime is unavailable' });

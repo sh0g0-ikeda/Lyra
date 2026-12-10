@@ -25,6 +25,8 @@ const routeMethods = new Set([
 ]);
 
 const routeMountPrefixes = new Map([
+  ['agent.ts', '/api/agent'],
+  ['orihime.ts', '/api/agent'],
   ['accountDeletion.ts', '/api'],
   ['workDeletion.ts', '/api'],
   ['workBootstraps.ts', '/api'],
@@ -161,6 +163,7 @@ const explicitResponseClassifications = new Map([
 ]);
 
 const paginationClassifications = new Map([
+  ['GET /api/agent/chats/:id/messages', 'Sequence cursor (1-100 requested, 80 messages per page; max 256 chars)'],
   [
     'GET /api/jobs',
     'Opaque cursor (1-100; max 512 chars)',

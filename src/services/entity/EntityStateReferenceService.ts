@@ -46,11 +46,15 @@ import {
 const STATE_REFERENCE_PRICING_VERSION = 'entity-state-reference-v1';
 
 export interface EntityStateReferenceServicePort {
+  quoteReferenceGeneration?(
+    userId: string, entityId: string, stateId: string, organizationId?: string | null,
+  ): Promise<{ amountCredits: number; stateRevision: string }>;
   enqueueReferenceGeneration(
     userId: string,
     entityId: string,
     stateId: string,
     organizationId?: string | null,
+    admission?: EntityStateReferenceAgentAdmission,
   ): Promise<{ jobId: string; stateRevision: string }>;
   confirmReference(
     userId: string,
@@ -78,6 +82,13 @@ export interface EntityStateReferenceServicePort {
   ): Promise<{ imageData: Buffer; mimeType: 'image/png' | 'image/jpeg' | 'image/webp' }>;
 }
 
+export interface EntityStateReferenceAgentAdmission {
+  reservedJobId: string;
+  approvedCredits: number;
+  expectedStateRevision: string;
+  onJobPersisted(jobId: string): Promise<void>;
+}
+
 export interface EntityStateReferenceServiceDependencies {
   stateRepository: EntityStateReferenceRepository;
   generationJobRepository: GenerationJobRepository;
@@ -97,20 +108,54 @@ export interface EntityStateReferenceServiceDependencies {
 export class EntityStateReferenceService implements EntityStateReferenceServicePort {
   public constructor(private readonly dependencies: EntityStateReferenceServiceDependencies) {}
 
+  public async quoteReferenceGeneration(
+    userId: string, entityId: string, stateId: string, organizationId: string | null = null,
+  ): Promise<{ amountCredits: number; stateRevision: string }> {
+    if (this.dependencies.generationEnabled !== true) {
+      throw new ConflictError('Entity state reference generation is temporarily disabled');
+    }
+    const context = await this.requireReadyContext(userId, entityId, stateId, organizationId);
+    requireOpenAIEntityInputCompatible(context.baseReference);
+    return { amountCredits: CREDIT_COSTS.ENTITY_STATE_GENERATION, stateRevision: context.stateRevision };
+  }
+
   public async enqueueReferenceGeneration(
     userId: string,
     entityId: string,
     stateId: string,
     organizationId: string | null = null,
+    admission?: EntityStateReferenceAgentAdmission,
   ): Promise<{ jobId: string; stateRevision: string }> {
     if (this.dependencies.generationEnabled !== true) {
       throw new ConflictError('Entity state reference generation is temporarily disabled');
     }
 
     const context = await this.requireReadyContext(userId, entityId, stateId, organizationId);
+    if (admission !== undefined && admission.approvedCredits !== CREDIT_COSTS.ENTITY_STATE_GENERATION) {
+      throw new ConflictError('Approved entity state reference cost does not match current pricing');
+    }
+    if (admission !== undefined && admission.expectedStateRevision !== context.stateRevision) {
+      throw new ConflictError('Entity state changed after generation was approved');
+    }
     requireOpenAIEntityInputCompatible(context.baseReference);
     const recoveryService = this.dependencies.recoveryService ?? new NoopEntityGenerationRecoveryService();
     await recoveryService.recoverStaleJobsForEntity(userId, entityId, organizationId);
+    const reservedJobId = admission?.reservedJobId ?? randomUUID();
+    const agentAdmission = admission;
+    const prior = agentAdmission === undefined ? null : await this.dependencies.generationJobRepository.findByIdAndUserId(
+      reservedJobId, userId, organizationId,
+    );
+    if (prior !== null) {
+      if (agentAdmission === undefined) throw new ConflictError('Reserved entity state reference admission is missing');
+      requireMatchingReservedStateJob(prior, context, agentAdmission);
+      if (prior.status !== 'queued') throw new ConflictError('Reserved entity state reference job cannot be resumed');
+      if (prior.creditSettlement?.chargedCredits !== CREDIT_COSTS.ENTITY_STATE_GENERATION) {
+        await this.consumeGenerationCredits(userId, organizationId, context.workId, prior.id);
+      }
+      await agentAdmission.onJobPersisted(prior.id);
+      if (prior.sqsMessageId === null) await this.dispatchJob(prior.id, userId, entityId);
+      return { jobId: prior.id, stateRevision: context.stateRevision };
+    }
     if (
       await this.dependencies.generationJobRepository.findActiveEntityGenerationJob(
         userId,
@@ -122,7 +167,6 @@ export class EntityStateReferenceService implements EntityStateReferenceServiceP
     }
 
     const stateInputFingerprint = computeContextFingerprint(context);
-    const reservedJobId = randomUUID();
     let createdJobId: string | null = null;
     let creditsConsumed = false;
 
@@ -154,38 +198,10 @@ export class EntityStateReferenceService implements EntityStateReferenceServiceP
       });
       createdJobId = job.id;
 
-      if (organizationId === null) {
-        await this.dependencies.creditService.consumeCredits({
-          userId,
-          cost: CREDIT_COSTS.ENTITY_STATE_GENERATION,
-          description: 'Entity state reference generation',
-          jobId: job.id,
-        });
-      } else {
-        await this.requireOrganizationService().consumeCredits({
-          userId,
-          organizationId,
-          workId: context.workId,
-          cost: CREDIT_COSTS.ENTITY_STATE_GENERATION,
-          description: 'Entity state reference generation',
-          jobId: job.id,
-          eventType: 'entity_generation.started',
-        });
-      }
+      await this.consumeGenerationCredits(userId, organizationId, context.workId, job.id);
       creditsConsumed = true;
-
-      const queued = await this.dependencies.generationQueue.enqueue({
-        jobId: job.id,
-        userId,
-        entityId,
-      });
-      if (queued.messageId !== null) {
-        try {
-          await this.dependencies.generationJobRepository.attachQueueMessageId(job.id, queued.messageId);
-        } catch {
-          // The queue already accepted this job. Missing metadata is recoverable.
-        }
-      }
+      await admission?.onJobPersisted(job.id);
+      await this.dispatchJob(job.id, userId, entityId);
       return { jobId: job.id, stateRevision: context.stateRevision };
     } catch (error) {
       let compensationError: unknown = null;
@@ -224,6 +240,29 @@ export class EntityStateReferenceService implements EntityStateReferenceServiceP
       }
       throw new ConfigurationError('Failed to enqueue entity state reference generation job');
     }
+  }
+
+  private async consumeGenerationCredits(
+    userId: string, organizationId: string | null, workId: string, jobId: string,
+  ): Promise<void> {
+    if (organizationId === null) {
+      await this.dependencies.creditService.consumeCredits({
+        userId, cost: CREDIT_COSTS.ENTITY_STATE_GENERATION,
+        description: 'Entity state reference generation', jobId,
+      });
+      return;
+    }
+    await this.requireOrganizationService().consumeCredits({
+      userId, organizationId, workId, cost: CREDIT_COSTS.ENTITY_STATE_GENERATION,
+      description: 'Entity state reference generation', jobId, eventType: 'entity_generation.started',
+    });
+  }
+
+  private async dispatchJob(jobId: string, userId: string, entityId: string): Promise<void> {
+    const queued = await this.dependencies.generationQueue.enqueue({ jobId, userId, entityId });
+    if (queued.messageId === null) return;
+    try { await this.dependencies.generationJobRepository.attachQueueMessageId(jobId, queued.messageId); }
+    catch { /* Queue acceptance is durable; the recovery dispatcher repairs metadata. */ }
   }
 
   public async confirmReference(
@@ -495,4 +534,18 @@ function logStateReferenceCompensationFailure(
     message: error instanceof Error ? error.message : String(error),
     ...metadata,
   }));
+}
+
+function requireMatchingReservedStateJob(
+  job: GenerationJob,
+  context: EntityStateReferenceContext,
+  admission: EntityStateReferenceAgentAdmission,
+): void {
+  const params = job.params;
+  if (job.jobType !== 'entity_generate' || job.creditCost !== admission.approvedCredits
+    || params.target !== 'entity_state' || params.entity_id !== context.entityId
+    || params.entity_state_id !== context.stateId || params.state_revision !== admission.expectedStateRevision
+    || params.state_input_fingerprint !== computeContextFingerprint(context)) {
+    throw new ConflictError('Reserved entity state reference job does not match the approved request');
+  }
 }

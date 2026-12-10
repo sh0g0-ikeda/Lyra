@@ -233,6 +233,28 @@ describe('PostgresGenerationJobRepository', () => {
     ]);
   });
 
+  it('履歴一覧はagent専用markerをcursorとLIMITの適用前に除外する', async () => {
+    const client = new QueryCapturingClient();
+    const repository = new PostgresGenerationJobRepository(client);
+
+    await repository.listHistory({
+      userId: 'user-1',
+      organizationId: null,
+      limit: 20,
+      cursor: null,
+    });
+
+    const query = client.queries[0] ?? '';
+    expect(query).toContain("generation_jobs.params ? 'agent_candidate'");
+    expect(query).toContain("generation_jobs.params ? 'agent_generation_input'");
+    expect(query.indexOf("generation_jobs.params ? 'agent_candidate'"))
+      .toBeLessThan(query.indexOf('SELECT visible_jobs.*'));
+    expect(query.indexOf("generation_jobs.params ? 'agent_generation_input'"))
+      .toBeLessThan(query.indexOf('SELECT visible_jobs.*'));
+    expect(query.indexOf("generation_jobs.params ? 'agent_candidate'"))
+      .toBeLessThan(query.indexOf('LIMIT $6'));
+  });
+
   it('法人ジョブ停止は指定法人の active member に限定する', async () => {
     const client = new QueryCapturingClient();
     const repository = new PostgresGenerationJobRepository(client);
@@ -470,6 +492,15 @@ describe('PostgresGenerationJobRepository', () => {
   it('Postgres unique violation を識別する', () => {
     expect(isUniqueViolation({ code: '23505' })).toBe(true);
     expect(isUniqueViolation({ code: '23503' })).toBe(false);
+  });
+  it('agent schemaなしでもmarker付きjobを保持しagent tableを参照しない', async () => {
+    const client = new QueryCapturingClient();
+    await new PostgresGenerationJobRepository(client).pruneExpiredTerminalJobs({maxDeletes:10,dryRun:false});
+    for (const sql of client.queries) {
+      expect(sql).toContain("params ? 'agent_candidate'");
+      expect(sql).toContain("params ? 'agent_generation_input'");
+      expect(sql).not.toContain('agent_step_generation_jobs');
+    }
   });
 });
 

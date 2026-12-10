@@ -76,6 +76,10 @@ import {
 import { buildEntityReferenceImageSources } from '@/domain/entityImageSources';
 import { entityDirtySaveIntent } from '@/domain/editorDirtyPolicy';
 import {
+  evaluateEditorDraftBaseline,
+  type EditorDraftBaseline,
+} from '@/domain/editorDraftSyncPolicy';
+import {
   deduplicateImageSources,
   imageSourceListIdentity,
   publicHttpsImageSource,
@@ -963,6 +967,27 @@ const toStructuredFieldsPayload = (entityType: EntityType, draft: DraftRecord, e
     ? toCharacterStructuredFieldsPayload(draft, extras)
     : toGenericStructuredFieldsPayload(entityType, draft);
 
+const visibleEntityDraftFromSnapshot = (
+  snapshot: EntityRecord | null,
+  newDraft: boolean,
+): EntityVisibleDraft => {
+  const entityType = snapshot?.entity_type ?? 'character';
+  const structuredFields = snapshot === null && newDraft
+    ? newStructuredDraft('character')
+    : structuredDraftFromRecord(snapshot?.structured_fields ?? {}, entityType);
+  const extras = extrasFromRecord(
+    snapshot?.structured_fields ?? {},
+    entityType === 'character' ? characterFieldKeys : genericFieldKeys,
+  );
+  return {
+    entityType,
+    freeDescription: snapshot?.free_description ?? null,
+    name: snapshot?.name ?? '',
+    promptSupplement: snapshot?.prompt_supplement ?? null,
+    structuredFields: toStructuredFieldsPayload(entityType, structuredFields, extras),
+  };
+};
+
 interface CollapsibleGroupProps {
   title: string;
   defaultCollapsed?: boolean;
@@ -1033,9 +1058,8 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
   const [previewImageSources, setPreviewImageSources] = useState<readonly RemoteImageSource[]>([]);
   const [selectedEntityStateId, setSelectedEntityStateId] = useState<string | null>(null);
   const [entityStateDraft, setEntityStateDraft] = useState<EntityStateDraft>(emptyEntityStateDraft);
-  const lastSyncedEntityId = useRef<string | null>(null);
-  const lastSyncedDraftScope = useRef<string | null>(null);
   const lastSyncedEntityStateId = useRef<string | null>(null);
+  const [entityDraftBaseline, setEntityDraftBaseline] = useState<EditorDraftBaseline | null>(null);
   const [entityStale, setEntityStale] = useState(false);
   const [stateEditorResetVersion, setStateEditorResetVersion] = useState(0);
   const [discardedStateCandidate, setDiscardedStateCandidate] = useState<InitialStateCandidate | undefined>(undefined);
@@ -1058,6 +1082,8 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
   const characterSuggestionScopeRef = useRef(characterSuggestionScope);
   useLayoutEffect(() => { characterSuggestionScopeRef.current = characterSuggestionScope; }, [characterSuggestionScope]);
   const draftScope = JSON.stringify([sessionKey, organizationId, activeWorkId, selection.entityId]);
+  const draftScopeRef = useRef(draftScope);
+  useLayoutEffect(() => { draftScopeRef.current = draftScope; }, [draftScope]);
   const imageImportWorkspaceScope = JSON.stringify([sessionKey, organizationId, activeWorkId]);
   const imageImportWorkspaceScopeRef = useRef(imageImportWorkspaceScope);
   useLayoutEffect(() => { imageImportWorkspaceScopeRef.current = imageImportWorkspaceScope; }, [imageImportWorkspaceScope]);
@@ -1222,6 +1248,19 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
     promptSupplement: nullable(promptSupplement),
     structuredFields: toStructuredFieldsPayload(entityType, structuredDraft, structuredExtras),
   }), [description, entityType, name, promptSupplement, structuredDraft, structuredExtras]);
+  const serverEntityDraft = useMemo(
+    () => visibleEntityDraftFromSnapshot(selectedEntity, selection.entityId === null),
+    [selectedEntity, selection.entityId],
+  );
+  const entityDraftSync = evaluateEditorDraftBaseline({
+    baseline: entityDraftBaseline,
+    hasServerSnapshot: selectedEntity !== null || selection.entityId === null,
+    localDraftRevision: JSON.stringify(visibleEntityDraft),
+    resourceId: selectedEntity?.id ?? null,
+    scope: draftScope,
+    serverDraftRevision: JSON.stringify(serverEntityDraft),
+    serverRevision: selectedEntity?.updated_at ?? null,
+  });
   const quoteCopy = assetQuoteMessages(language);
   const entityDraftRevision = JSON.stringify([
     draftScope, draftResetVersion, visibleEntityDraft, lastImportedCandidateToken,
@@ -1249,25 +1288,17 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
             : genericFieldKeys,
         )
     );
-  const pendingEntityUpdatePayload =
-    selectedEntity === null
-      ? null
-      : buildUpdateEntityPayload(selectedEntity, visibleEntityDraft, {
-          structuredFieldsChanged,
-        });
-  const entityDirty =
-    selectedEntity === null
-      ? selection.entityId === null && (
-          name.trim().length > 0 ||
-          description.trim().length > 0 ||
-          promptSupplement.trim().length > 0 ||
-          structuredExtras.trim().length > 0 ||
-          activeFieldKeys.some((key) =>
-            (structuredDraft[key] ?? '').trim() !==
-            (entityType === 'character' ? newCharacterDefaults[key] ?? '' : ''))
-        )
-      : pendingEntityUpdatePayload !== null &&
-        hasEntityUpdateChanges(pendingEntityUpdatePayload);
+  const entityDirty = selectedEntity === null
+    ? selection.entityId === null && (
+        name.trim().length > 0 ||
+        description.trim().length > 0 ||
+        promptSupplement.trim().length > 0 ||
+        structuredExtras.trim().length > 0 ||
+        activeFieldKeys.some((key) =>
+          (structuredDraft[key] ?? '').trim() !==
+          (entityType === 'character' ? newCharacterDefaults[key] ?? '' : ''))
+      )
+    : entityDraftSync.hasUnsavedChanges;
 
   const referenceQuery = useQuery({
     enabled: selectedEntity !== null,
@@ -1376,7 +1407,12 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
 
   const applyEntitySnapshot = useCallback((snapshot: EntityRecord | null): void => {
     setDraftResetVersion((version) => version + 1);
-    lastSyncedEntityId.current = snapshot?.id ?? null;
+    setEntityDraftBaseline({
+      draftRevision: JSON.stringify(visibleEntityDraftFromSnapshot(snapshot, selection.entityId === null)),
+      resourceId: snapshot?.id ?? null,
+      scope: draftScopeRef.current,
+      serverRevision: snapshot?.updated_at ?? null,
+    });
     setEntityEditorMode(snapshot !== null || selection.entityId !== null ? 'edit' : 'create');
     setEntityType(snapshot?.entity_type ?? 'character');
     setName(snapshot?.name ?? '');
@@ -1402,12 +1438,9 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
   useEffect(() => {
     // A null snapshot in the same scope is an existing local draft, not a new
     // initialization request. In particular, clearing defaults must stay cleared.
-    if (lastSyncedDraftScope.current === draftScope &&
-      lastSyncedEntityId.current === (selectedEntity?.id ?? null) &&
-      (selectedEntity === null || entityDirty)) return;
-    lastSyncedDraftScope.current = draftScope;
+    if (!entityDraftSync.shouldHydrate) return;
     applyEntitySnapshot(selectedEntity);
-  }, [applyEntitySnapshot, draftScope, entityDirty, selectedEntity]);
+  }, [applyEntitySnapshot, draftScope, entityDraftSync.shouldHydrate, selectedEntity]);
 
   const entityReloadScope = JSON.stringify([sessionKey, organizationId, activeWorkId, selectedEntity?.id ?? null]);
   const entityReloadScopeRef = useRef(entityReloadScope);
@@ -1526,7 +1559,14 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
   const toEntityUpdatePayload = () =>
     selectedEntity === null
       ? null
-      : buildUpdateEntityPayload(selectedEntity, visibleEntityDraft, {
+      : buildUpdateEntityPayload({
+          ...selectedEntity,
+          updated_at: entityDraftBaseline?.scope === draftScope &&
+            entityDraftBaseline.resourceId === selectedEntity.id &&
+            entityDraftBaseline.serverRevision !== null
+            ? entityDraftBaseline.serverRevision
+            : selectedEntity.updated_at,
+        }, visibleEntityDraft, {
           structuredFieldsChanged,
         });
 
@@ -1575,7 +1615,7 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
   const saveNewEntityMutation = createEntityMutation.mutateAsync;
   const saveExistingEntityMutation = updateEntityMutation.mutateAsync;
 
-  const requireSavedEntityForImageImport = useCallback(async (): Promise<void> => {
+  const requireSavedEntityForImageImport = async (): Promise<void> => {
     if (selectedEntity !== null) return;
     if (imageImportPreparation.current !== null) {
       await imageImportPreparation.current;
@@ -1620,7 +1660,7 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
     } finally {
       if (imageImportPreparation.current === preparation) imageImportPreparation.current = null;
     }
-  }, [activeWorkId, canEdit, createEntityMutation, draftResetVersion, imageImportWorkspaceScope, invalidateEntities, name, quoteCopy.importFallbackName, selectedEntity, setName, setPendingImageImportTarget, toEntityPayload]);
+  };
 
   const discardEntityDraft = useCallback((): void => {
     setDraftResetVersion((version) => version + 1);
@@ -1906,7 +1946,6 @@ export function CharactersScreen({ initialStateCandidate, onReturnToPages, secon
       setLastImportedCandidateEntityId(null);
       setPendingImageImportTarget(null);
       setLocalJob(null);
-      lastSyncedEntityId.current = null;
     };
     void (async () => {
       if (!(await resolveDirtyEditors(language))) {

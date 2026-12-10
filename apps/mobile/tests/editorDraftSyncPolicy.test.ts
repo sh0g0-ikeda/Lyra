@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  evaluateEditorDraftBaseline,
   editorDraftHasUnsavedChanges,
   shouldHydrateEditorDraft
 } from '@/domain/editorDraftSyncPolicy';
@@ -70,5 +71,91 @@ describe('editor draft synchronization', () => {
         valuesDiffer: true
       })
     ).toBe(true);
+  });
+
+  it.each(['character', 'page', 'story'] as const)(
+    '%s のclean draftはserverだけ更新された場合に再同期する',
+    (scope) => {
+      expect(evaluateEditorDraftBaseline({
+        baseline: {
+          draftRevision: 'old',
+          resourceId: `${scope}-1`,
+          scope,
+          serverRevision: 'server-v1',
+        },
+        hasServerSnapshot: true,
+        localDraftRevision: 'old',
+        resourceId: `${scope}-1`,
+        scope,
+        serverDraftRevision: 'new',
+        serverRevision: 'server-v2',
+      })).toEqual({
+        hasServerConflict: false,
+        hasUnsavedChanges: false,
+        shouldHydrate: true,
+      });
+    },
+  );
+
+  it.each(['character', 'page', 'story'] as const)(
+    '%s の実local編集はserverが更新されても保持する',
+    (scope) => {
+      expect(evaluateEditorDraftBaseline({
+        baseline: {
+          draftRevision: 'old',
+          resourceId: `${scope}-1`,
+          scope,
+          serverRevision: 'server-v1',
+        },
+        hasServerSnapshot: true,
+        localDraftRevision: 'local-edit',
+        resourceId: `${scope}-1`,
+        scope,
+        serverDraftRevision: 'agent-edit',
+        serverRevision: 'server-v2',
+      })).toEqual({
+        hasServerConflict: true,
+        hasUnsavedChanges: true,
+        shouldHydrate: false,
+      });
+    },
+  );
+
+  it('保存結果がlocal draftと一致する場合は新しいbaselineへ進める', () => {
+    expect(evaluateEditorDraftBaseline({
+      baseline: {
+        draftRevision: 'old',
+        resourceId: 'episode-1',
+        scope: 'story',
+        serverRevision: 'server-v1',
+      },
+      hasServerSnapshot: true,
+      localDraftRevision: 'saved-edit',
+      resourceId: 'episode-1',
+      scope: 'story',
+      serverDraftRevision: 'saved-edit',
+      serverRevision: 'server-v2',
+    })).toEqual({
+      hasServerConflict: false,
+      hasUnsavedChanges: false,
+      shouldHydrate: true,
+    });
+  });
+
+  it('server snapshotが変わらないclean draftは再hydrateしない', () => {
+    expect(evaluateEditorDraftBaseline({
+      baseline: {
+        draftRevision: 'same',
+        resourceId: 'state-1',
+        scope: 'state',
+        serverRevision: 'server-v1',
+      },
+      hasServerSnapshot: true,
+      localDraftRevision: 'same',
+      resourceId: 'state-1',
+      scope: 'state',
+      serverDraftRevision: 'same',
+      serverRevision: 'server-v1',
+    }).shouldHydrate).toBe(false);
   });
 });

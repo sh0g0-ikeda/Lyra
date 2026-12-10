@@ -9,6 +9,11 @@ export interface ImageStorageReferenceRepository {
   findProtectedImageS3Keys(input: ProtectedImageS3KeyLookupInput): Promise<Set<string>>;
 }
 
+export interface ImageStorageReferenceRepositoryOptions {
+  /** True only after the 059/060 agent image schema has been attested. */
+  agentImageStorageSchemaAvailable?: boolean;
+}
+
 interface ImageS3KeyRow extends QueryResultRow {
   s3_key: string | null;
 }
@@ -18,11 +23,47 @@ interface ImageS3KeyRow extends QueryResultRow {
  * pruning uses this as the safety list before touching temporary S3 objects.
  */
 export class PostgresImageStorageReferenceRepository implements ImageStorageReferenceRepository {
-  public constructor(private readonly client: DatabaseClient) {}
+  public constructor(
+    private readonly client: DatabaseClient,
+    private readonly options: ImageStorageReferenceRepositoryOptions = {},
+  ) {}
 
   public async findProtectedImageS3Keys(
     input: ProtectedImageS3KeyLookupInput,
   ): Promise<Set<string>> {
+    const agentCtes = this.options.agentImageStorageSchemaAvailable === true ? `,
+      retained_agent_artifact_images AS (
+        SELECT s3_key FROM agent_image_artifacts WHERE s3_key IS NOT NULL
+        UNION ALL
+        SELECT thumbnail_s3_key AS s3_key FROM agent_image_artifacts WHERE thumbnail_s3_key IS NOT NULL
+        UNION ALL
+        SELECT 'saved/'||owner_user_id::text||'/agent/'||work_id::text||'/'||id::text||'/reference.'||
+          CASE mime_type WHEN 'image/jpeg' THEN 'jpeg' WHEN 'image/png' THEN 'png' ELSE 'webp' END
+        FROM agent_image_artifacts WHERE upload_state='pending'
+        UNION ALL
+        SELECT 'saved/'||owner_user_id::text||'/agent/'||work_id::text||'/'||id::text||'/thumbnail.webp'
+        FROM agent_image_artifacts WHERE upload_state='pending'
+      ),
+      retained_agent_undo_images AS (
+        SELECT image_key #>> '{}' AS s3_key
+        FROM agent_change_items changes
+        CROSS JOIN LATERAL jsonb_path_query(
+          jsonb_build_array(changes.before_snapshot,changes.after_snapshot),
+          'lax $.**."s3_key"'
+        ) image_key
+        UNION ALL
+        SELECT image_key #>> '{}' AS s3_key
+        FROM agent_change_items changes
+        CROSS JOIN LATERAL jsonb_path_query(
+          jsonb_build_array(changes.before_snapshot,changes.after_snapshot),
+          'lax $.**."s3Key"'
+        ) image_key
+      )` : '';
+    const agentUnions = this.options.agentImageStorageSchemaAvailable === true ? `
+        UNION ALL
+        SELECT s3_key FROM retained_agent_artifact_images
+        UNION ALL
+        SELECT s3_key FROM retained_agent_undo_images` : '';
     const result = await this.client.query<ImageS3KeyRow>(
       `
       WITH live_page_images AS (
@@ -104,7 +145,7 @@ export class PostgresImageStorageReferenceRepository implements ImageStorageRefe
           || CASE WHEN jsonb_typeof(generation_jobs.result->'retained_input_references') = 'array'
             THEN generation_jobs.result->'retained_input_references' ELSE '[]'::jsonb END
         ) AS reference_image
-      )
+      )${agentCtes}
       SELECT DISTINCT s3_key
       FROM (
         SELECT s3_key FROM live_page_images
@@ -124,6 +165,7 @@ export class PostgresImageStorageReferenceRepository implements ImageStorageRefe
         SELECT s3_key FROM quoted_import_images
         UNION ALL
         SELECT s3_key FROM retained_fenced_state_reference_keys
+        ${agentUnions}
       ) AS protected_keys
       WHERE s3_key IS NOT NULL
         AND s3_key <> ''

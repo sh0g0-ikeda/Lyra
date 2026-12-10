@@ -4,6 +4,7 @@ import type {
   StorePurchaseEnvironment,
   StorePurchaseState,
   VerifiedStorePurchase,
+  VerifiedStorePriceEvidence,
 } from '../../domain/storePurchase.js';
 import type { AppleStorePurchaseVerifierPort } from '../../services/billing/MobileStorePurchaseService.js';
 
@@ -26,6 +27,10 @@ export interface AppleDecodedTransaction {
   expiresDate?: number;
   revocationDate?: number;
   revocationType?: string;
+  price?: number;
+  currency?: string;
+  quantity?: number;
+  offerDiscountType?: string;
 }
 
 export interface AppleDecodedRenewal {
@@ -215,7 +220,24 @@ function toVerifiedPurchase(input: {
         ? 'apple.transaction'
         : `apple.${input.notificationType}${input.notificationSubtype === null ? '' : `.${input.notificationSubtype}`}`,
     providerCompletion: 'none',
+    priceEvidence: applePriceEvidence(input.transaction),
   };
+}
+
+function applePriceEvidence(transaction: AppleDecodedTransaction): VerifiedStorePriceEvidence | undefined {
+  const quantity = transaction.quantity ?? 1;
+  const offer = transaction.offerDiscountType ?? null;
+  if (transaction.currency !== 'JPY' || !Number.isSafeInteger(transaction.price) || transaction.price! < 0
+    || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 1_000_000
+    || (offer !== null && !['FREE_TRIAL', 'PAY_AS_YOU_GO', 'PAY_UP_FRONT'].includes(offer))) {
+    console.warn('STORE_PRICE_EVIDENCE_UNAVAILABLE', { store: 'apple' });
+    return undefined;
+  }
+  // Apple's signed price already includes offers and quantity; multiplying by
+  // quantity again would overstate revenue. Milliunits -> nanounits is exact.
+  return { source: 'apple_signed_transaction', currency: 'JPY', grossAmountNanos: (BigInt(transaction.price!) * 1_000_000n).toString(),
+    taxAmountNanos: null, developerRevenueNanos: null, quantity,
+    offerDiscountType: offer as VerifiedStorePriceEvidence['offerDiscountType'] };
 }
 
 function applePurchaseState(input: {

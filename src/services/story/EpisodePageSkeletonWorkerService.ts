@@ -15,10 +15,15 @@ import type {
   GenerationJobCancellationControlRepository,
 } from '../../repositories/GenerationJobRepository.js';
 import { MAX_NEW_EPISODE_PAGES } from '../../../packages/api-contract/src/episodePageLimits.js';
+import {
+  isOrihimeCreativeBudgetPauseError,
+  type OrihimeCreativeJobExecution,
+} from '../agent/OrihimeCreativeJobExecution.js';
 
 export interface ProcessEpisodePageSkeletonJobResult {
-  status: 'processed' | 'skipped';
+  status: 'processed' | 'skipped' | 'retry';
   jobStatus?: 'completed' | 'failed' | 'cancelled';
+  reason?: string;
 }
 
 export interface EpisodePageSkeletonWorkerPort {
@@ -32,6 +37,7 @@ export class EpisodePageSkeletonWorkerService implements EpisodePageSkeletonWork
     _pageService?: PageServicePort,
     private readonly cancellationControl?: GenerationJobCancellationControlRepository,
     private readonly legacyCommit?: LegacyEpisodePageSkeletonCommitPort,
+    private readonly orihimeExecution?: Pick<OrihimeCreativeJobExecution, 'run'>,
   ) {}
 
   public async processJob(jobId: string): Promise<ProcessEpisodePageSkeletonJobResult> {
@@ -39,7 +45,9 @@ export class EpisodePageSkeletonWorkerService implements EpisodePageSkeletonWork
     if (job === null) {
       return { status: 'skipped' };
     }
-    if (this.legacyCommit !== undefined) return this.processLegacyJob(job, this.legacyCommit);
+    if (this.legacyCommit !== undefined) {
+      return this.runWithOrihimeExecution(job, () => this.processLegacyJob(job, this.legacyCommit!));
+    }
     if (await this.finalizeCancellationIfRequested(job.id)) {
       return { status: 'processed', jobStatus: 'cancelled' };
     }
@@ -63,7 +71,8 @@ export class EpisodePageSkeletonWorkerService implements EpisodePageSkeletonWork
       return { status: 'processed', jobStatus: 'failed' };
     }
 
-    try {
+    return this.runWithOrihimeExecution(job, async () => {
+      try {
       await this.recordProgress(job.id, job.userId, {
         stage: 'started',
         message: 'Generating page skeleton. This process can take around 20 minutes.',
@@ -110,7 +119,8 @@ export class EpisodePageSkeletonWorkerService implements EpisodePageSkeletonWork
         storyPlanApplied: false,
       });
       return { status: 'processed', jobStatus: 'completed' };
-    } catch (error) {
+      } catch (error) {
+      if (isOrihimeCreativeBudgetPauseError(error)) throw error;
       if (await this.finalizeCancellationIfRequested(job.id)) {
         return { status: 'processed', jobStatus: 'cancelled' };
       }
@@ -126,7 +136,8 @@ export class EpisodePageSkeletonWorkerService implements EpisodePageSkeletonWork
         errorMessage: sanitizePersistedErrorMessage(error, 'Episode page skeleton failed'),
       });
       return { status: 'processed', jobStatus: 'failed' };
-    }
+      }
+    });
   }
 
   private async processLegacyJob(
@@ -153,11 +164,23 @@ export class EpisodePageSkeletonWorkerService implements EpisodePageSkeletonWork
       await commit.commitPreparedEpisodePageSkeleton(job, preparation);
       return { status: 'processed', jobStatus: 'completed' };
     } catch (error: unknown) {
+      if (isOrihimeCreativeBudgetPauseError(error)) throw error;
       const settlement = await commit.settleEpisodePageSkeletonAttempt(job,
         sanitizePersistedErrorMessage(error, 'Episode page skeleton failed'));
       if (settlement === 'failed' || settlement === 'cancelled') return { status: 'processed', jobStatus: settlement };
       return { status: 'skipped' };
     }
+  }
+
+  private async runWithOrihimeExecution(
+    job: GenerationJob,
+    operation: () => Promise<ProcessEpisodePageSkeletonJobResult>,
+  ): Promise<ProcessEpisodePageSkeletonJobResult> {
+    if (this.orihimeExecution === undefined) return operation();
+    const outcome = await this.orihimeExecution.run(job, operation);
+    return outcome.status === 'deferred'
+      ? { status: 'retry', reason: 'Orihime creative job is waiting for budget' }
+      : outcome.value;
   }
 
   private async finalizeCancellationIfRequested(jobId: string): Promise<boolean> {

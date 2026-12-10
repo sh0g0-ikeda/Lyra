@@ -58,6 +58,8 @@ export interface PushTokenRegistrationPayload {
   platform: 'ios' | 'android';
   device_token: string;
   locale: 'ja' | 'en';
+  /** Omit until the additive agent capability has been positively attested. */
+  work_chat_agent_v1?: true;
 }
 
 export interface CreateWorkPayload {

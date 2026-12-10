@@ -23,6 +23,13 @@ import { S3StoredImageLoader } from '../aws/S3StoredImageLoader.js';
 import { createPageImageStorageClient } from '../aws/S3PageImageStorage.js';
 import { SqsGenerationQueue } from '../aws/SqsGenerationQueue.js';
 import { resolveGenerationWorkerWarmService } from '../aws/GenerationWorkerWarmRuntime.js';
+import type { GenerationWorkerWarmService } from '../../services/generation/GenerationWorkerWarmService.js';
+
+export interface GenerationBatchRuntimeOverrides {
+  /** Supplying this field, including null, forbids the legacy global env/db
+   * resolver. Transaction-bound agent runtimes must always supply it. */
+  warm?: Pick<GenerationWorkerWarmService, 'requestWarm'> | null;
+}
 import { createFencedStateReferenceRuntime } from '../state/FencedStateReferenceRuntime.js';
 
 /** API and worker construct the same sequencer. Feature-off startup never
@@ -31,6 +38,7 @@ export function createGenerationBatchRuntime(
   environment: Env,
   database: DatabaseClient & TransactionRunner,
   persistenceProfile: RepositorySchemaProfile,
+  overrides: GenerationBatchRuntimeOverrides = {},
 ): GenerationBatchService | undefined {
   if (!environment.GENERATION_BATCHES_ENABLED) return undefined;
   if (!environment.GENERATION_JOB_CANCELLATION_ENABLED) {
@@ -47,7 +55,9 @@ export function createGenerationBatchRuntime(
     cdnBaseUrl: environment.IMAGE_DELIVERY_MODE === 'cloudfront_signed' ? environment.IMAGES_CDN_BASE_URL : undefined,
   });
   const loader = new S3StoredImageLoader(storageClient, environment.S3_BUCKET_IMAGES);
-  const warm = resolveGenerationWorkerWarmService();
+  const warm = Object.prototype.hasOwnProperty.call(overrides, 'warm')
+    ? (overrides.warm ?? null)
+    : resolveGenerationWorkerWarmService();
   const queue = new SqsGenerationQueue(new SQSClient({ region: environment.AWS_REGION }),
     environment.SQS_QUEUE_URL_GENERATION, warm);
   const capacityLimits = { perUser: environment.GENERATION_USER_ACTIVE_JOB_LIMIT, global: environment.GENERATION_GLOBAL_ACTIVE_JOB_LIMIT };

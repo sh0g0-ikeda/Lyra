@@ -150,6 +150,11 @@ import { createPanelEntityAssignmentRoutes } from './routes/panelEntityAssignmen
 import { createPanelFrameRoutes } from './routes/panelFrames.js';
 import { createPagePanelStructureRoutes } from './routes/pagePanelStructure.js';
 import { createGenerationQuoteRoutes, type GenerationQuoteServicePort } from './routes/generationQuotes.js';
+import { createAgentRoutes } from './routes/agent.js';
+import type { AgentApplicationPort } from './services/agent/AgentApplicationPort.js';
+import { createWorkChatAgentRuntime } from './infrastructure/agent/WorkChatAgentRuntime.js';
+import type { OrihimeApplicationPort } from './services/agent/OrihimeApplicationPort.js';
+import { PostgresAgentNotificationRepository } from './repositories/AgentNotificationRepository.js';
 import { GenerationQuoteService } from './services/generation/GenerationQuoteService.js';
 import { createGenerationBatchRoutes, type GenerationBatchServicePort } from './routes/generationBatches.js';
 import { createGenerationBatchRuntime } from './infrastructure/generation/GenerationBatchRuntime.js';
@@ -398,6 +403,8 @@ export interface AppDependencies {
   pagePanelStructureService?: PagePanelStructureServicePort;
   generationQuoteService?: GenerationQuoteServicePort;
   generationBatchService?: GenerationBatchServicePort;
+  agentService?: AgentApplicationPort;
+  orihimeService?: OrihimeApplicationPort;
   pushTokenRegistryService?: PushTokenRegistryServicePort;
   googleIdentityLinkService?: GoogleIdentityLinkServicePort;
   panelService?: PanelServicePort;
@@ -635,6 +642,8 @@ export function createApp(dependencies: AppDependencies = {}): Hono<AppEnv> {
       jobCancellation: resolvedDependencies.jobService,
     }));
   }
+  app.route('/api/agent', createAgentRoutes({authMiddleware,rateLimitMiddleware,
+    service:resolvedDependencies.agentService,orihime:resolvedDependencies.orihimeService,organizationService:resolvedDependencies.organizationService}));
   if (resolvedDependencies.entityReferenceUploadService !== undefined) {
     app.route(
       '/api',
@@ -912,6 +921,8 @@ function resolveDependencies(
       | 'attestedRuntime'
       | 'characterAutofillService'
       | 'generationBatchService'
+      | 'agentService'
+      | 'orihimeService'
     >
   >,
   'storyEpisodeImprovementPlanner'
@@ -929,17 +940,23 @@ function resolveDependencies(
   storyEpisodeImprovementPlanner?: StoryEpisodeImprovementPlannerPort;
   characterAutofillService?: CharacterAutofillServicePort;
   generationBatchService?: GenerationBatchServicePort;
+  agentService?: AgentApplicationPort;
+  orihimeService?: OrihimeApplicationPort;
 } {
   const fencedStateReferenceRuntime = dependencies.fencedStateReferenceRuntime ?? createFencedStateReferenceRuntime(env, db);
   const persistenceProfile = dependencies.attestedRuntime?.repositoryProfile ?? env.LYRA_PERSISTENCE_PROFILE;
   const generationBatchService = dependencies.generationBatchService ?? createGenerationBatchRuntime(env, db, persistenceProfile);
+  const agentRuntime = dependencies.agentService === undefined ? createWorkChatAgentRuntime(env,db,persistenceProfile) : undefined;
+  const agentService = dependencies.agentService ?? agentRuntime?.application;
+  const orihimeService = dependencies.orihimeService ?? agentRuntime?.orihime;
   const creditRepository = new PostgresCreditRepository(db, db);
   const aiContentReportService =
     dependencies.aiContentReportService ?? new AiContentReportService(new StructuredLogAiContentReportSink());
   const organizationSafetyReportService =
     dependencies.organizationSafetyReportService ??
     new OrganizationSafetyReportService(new StructuredLogOrganizationSafetyReportSink());
-  const accountDeletionRepository = new PostgresAccountDeletionRepository(db, db);
+  const agentImageStorageSchemaAvailable = dependencies.attestedRuntime?.capabilities.workChatAgent === true;
+  const accountDeletionRepository = new PostgresAccountDeletionRepository(db, db, persistenceProfile, { agentImageStorageSchemaAvailable });
   const accountDeletionConfig = resolveAccountDeletionConfig(env);
   const accountDeletionService =
     dependencies.accountDeletionService
@@ -1394,7 +1411,7 @@ function resolveDependencies(
     workDeletionAccessGuard: dependencies.workDeletionAccessGuard ?? (process.env.NODE_ENV === 'test' && dependencies.attestedRuntime === undefined
       ? (async (_c, next) => { await next(); }) as MiddlewareHandler<AppEnv>
       : createWorkDeletionAccessGuard(db, persistenceProfile)),
-    workDeletionService: dependencies.workDeletionService ?? createWorkDeletionRuntime(env,db,fencedStateReferenceRuntime,persistenceProfile).service,
+    workDeletionService: dependencies.workDeletionService ?? createWorkDeletionRuntime(env,db,fencedStateReferenceRuntime,persistenceProfile,agentImageStorageSchemaAvailable).service,
     accountDeletionService,
     balloonService,
     billingCreditGrantService,
@@ -1432,6 +1449,8 @@ function resolveDependencies(
     pagePanelStructureService,
     generationQuoteService,
     generationBatchService,
+    agentService,
+    orihimeService,
     googleIdentityLinkService,
     pushTokenRegistryService,
     panelService,
@@ -2011,5 +2030,5 @@ function resolveConfiguredPushTokenRegistryService(): PushTokenRegistryServicePo
   return new PushTokenRegistryService(new PostgresPushTokenRepository(db), new AesGcmPushTokenCipher({
     encryptionKeyBase64: env.PUSH_TOKEN_ENCRYPTION_KEY_BASE64,
     hashKeyBase64: env.PUSH_TOKEN_HASH_KEY_BASE64, keyId: env.PUSH_TOKEN_ENCRYPTION_KEY_ID,
-  }));
+  }), (env.WORK_CHAT_AGENT_ENABLED || env.WORK_CHAT_AGENT_DRAIN_ENABLED) ? new PostgresAgentNotificationRepository(db) : undefined);
 }

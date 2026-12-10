@@ -12,7 +12,7 @@ export class S3WorkAssetErasure implements WorkAssetErasurePort{
  public constructor(private readonly client:WorkErasureS3Client,private readonly bucket:string){}
  public async scanPrefix(input:WorkDeletionPrefix):Promise<WorkDeletionPrefixPage>{
   const uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
-  const pattern=new RegExp(`^(?:(?:saved|session)/${uuid}/entities/${uuid}/|session/${uuid}/pages/${uuid}/|saved/${uuid}/pages/${uuid}_final\\.|exports/${uuid}/episodes/${uuid}/${uuid}\\.)$`,'u');
+  const pattern=new RegExp(`^(?:(?:saved|session)/${uuid}/entities/${uuid}/|session/${uuid}/pages/${uuid}/|saved/${uuid}/pages/${uuid}_final(?:\\.|/)|exports/${uuid}/episodes/${uuid}/${uuid}\\.)$`,'u');
   if(input.prefix!=='saved/'&&input.prefix!=='session/'&&!pattern.test(input.prefix))throw blocked();
   if(input.cursor!==null&&(!input.cursor.key.startsWith(input.prefix)||!input.cursor.version))throw blocked();
   const value=record(await this.send(new ListObjectVersionsCommand({Bucket:this.bucket,Prefix:input.prefix,

@@ -4,6 +4,15 @@ import { parseEnv } from '../../../src/lib/env.js';
 const originalNodeEnv = process.env.NODE_ENV;
 
 describe('parseEnv', () => {
+  it('work chat agentは未設定時に安全側で無効になり、queue URLだけを受理する', () => {
+    expect(parseEnv({}).WORK_CHAT_AGENT_ENABLED).toBe(false);
+    const parsed = parseEnv({
+      WORK_CHAT_AGENT_ENABLED: 'true',
+      WORK_CHAT_AGENT_QUEUE_URL: 'https://sqs.ap-northeast-1.amazonaws.com/123456789012/lyra-agent',
+    });
+    expect(parsed.WORK_CHAT_AGENT_ENABLED).toBe(true);
+    expect(parsed.WORK_CHAT_AGENT_QUEUE_URL).toContain('/lyra-agent');
+  });
   it('生成前の場面監査は既定で有効となり明示的な復旧設定だけで無効化できる', () => {
     expect(parseEnv({}).LLM_PAGE_SCENE_AUDIT_ENABLED).toBe(true);
     expect(parseEnv({ LLM_PAGE_SCENE_AUDIT_ENABLED: 'false' }).LLM_PAGE_SCENE_AUDIT_ENABLED).toBe(false);

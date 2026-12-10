@@ -94,8 +94,8 @@ describe('Local file storage adapters', () => {
       },
     });
 
-    expect(result.s3Key).toBe('saved/user-1/pages/page-1_final.webp');
-    expect(result.cdnUrl).toBe('http://127.0.0.1:3000/local-assets/saved/user-1/pages/page-1_final.webp');
+    expect(result.s3Key).toMatch(/^saved\/user-1\/pages\/page-1_final\/[0-9a-f]{64}\.webp$/u);
+    expect(result.cdnUrl).toMatch(/^http:\/\/127\.0\.0\.1:3000\/local-assets\/saved\/user-1\/pages\/page-1_final\/[0-9a-f]{64}\.webp$/u);
   });
 
   it('local loader は未対応拡張子を画像として読み込まない', async () => {

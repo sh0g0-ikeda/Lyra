@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { Pool, type QueryResultRow } from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { AgentGenerationDispatcher } from '../../src/services/agent/AgentGenerationDispatcher.js';
+import type { AgentCandidateAdmission } from '../../src/services/agent/AgentGenerationService.js';
 import type { DatabaseClient, TransactionRunner } from '../../src/lib/db.js';
 import { runPendingMigrations } from '../../src/lib/migrations.js';
 import { GenerationQuoteService, hashQuoteToken } from '../../src/services/generation/GenerationQuoteService.js';
@@ -38,6 +40,12 @@ describePostgres('atomic generation quotes', () => {
     if (pool) await pool.end();
     if (admin) { await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.end(); }
   });
+  afterEach(async () => {
+    // This suite asserts admission without a real image worker. Release only
+    // these new agent fixtures' capacity after each test; assertions run first.
+    await pool.query(`UPDATE generation_jobs SET status='completed',completed_at=NOW()
+      WHERE status IN ('queued','processing') AND id IN (SELECT generation_job_id FROM agent_image_artifacts)`);
+  });
   function service(client = database, cutover = false): GenerationQuoteService {
     return new GenerationQuoteService({
       database: client,
@@ -63,6 +71,96 @@ describePostgres('atomic generation quotes', () => {
     const result = await pool.query(`SELECT purchased_credits, (SELECT count(*)::int FROM credit_ledger WHERE user_id=$1 AND type='consume') AS debits, (SELECT count(*)::int FROM generation_jobs WHERE user_id=$1) AS jobs FROM credit_balances WHERE user_id=$1`, [userId]);
     return result.rows[0];
   }
+  async function agentFixture(ids: Awaited<ReturnType<typeof fixture>>, quoteId: string, quoteToken: string, revision: string, approvedCredits = 3, commandTarget = ids.pageId, sourceIds: string[] = [], existingChatId?: string): Promise<{ agentCandidate: AgentCandidateAdmission; leaseToken: string }> {
+    const chatId = existingChatId ?? randomUUID(); const runId = randomUUID(); const messageId = randomUUID(); const proposalId = randomUUID();
+    const stepId = randomUUID(); const artifactId = randomUUID(); const leaseToken = randomUUID();
+    if (existingChatId === undefined) await pool.query("INSERT INTO agent_chats(id,work_id,scope_type,created_by_user_id) VALUES($1,$2,'work',$3)", [chatId, ids.workId, ids.userId]);
+    await pool.query("INSERT INTO agent_chat_messages(id,chat_id,sequence,role,actor_user_id,text,client_request_id,request_hash) VALUES($1,$2,1,'user',$3,'生成',$4,$5)", [messageId, chatId, ids.userId, randomUUID(), 'a'.repeat(64)]);
+    await pool.query("INSERT INTO agent_runs(id,chat_id,request_message_id,actor_user_id,status,processing_token,lease_expires_at,worker_id) VALUES($1,$2,$3,$4,'running',$5,NOW()+INTERVAL '3 minutes','test-worker')", [runId,chatId,messageId,ids.userId,leaseToken]);
+    await pool.query("INSERT INTO agent_proposals(id,run_id,version,digest,status,summary,impact,outside_scope,amount_credits,expires_at) VALUES($1,$2,1,$3,'approved','生成','対象ページ',false,$4,NOW()+INTERVAL '30 minutes')", [proposalId,runId,'b'.repeat(64),approvedCredits]);
+    await pool.query("INSERT INTO agent_proposal_items(id,proposal_id,ordinal,operation,target_type,target_id,base_revision,label,before_summary,after_summary,amount_credits,command) VALUES($1,$2,0,'generate_page','page',$3,$4,'生成','元画像','候補生成',$6,$5)", [stepId,proposalId,ids.pageId,revision,JSON.stringify({operation:'generate_page',target_id:commandTarget,payload:{instructions:'髪を赤く、指定構図で描く',source_artifact_ids:sourceIds,render_style:'color',source_candidate_items:[]}}),approvedCredits]);
+    await pool.query("INSERT INTO agent_proposal_decisions(proposal_id,actor_user_id,decision,proposal_version,proposal_digest,idempotency_key) VALUES($1,$2,'approve',1,$3,$4)", [proposalId,ids.userId,'b'.repeat(64),randomUUID()]);
+    await pool.query("INSERT INTO agent_run_steps(id,run_id,proposal_item_id,ordinal,label,operation,target_type,target_id,idempotency_key,status) VALUES($1,$2,$1,0,'生成','generate_page','page',$3,$4,'running')", [stepId,runId,ids.pageId,randomUUID()]);
+    await pool.query("INSERT INTO agent_image_artifacts(id,chat_id,run_id,step_id,owner_user_id,work_id,kind,status,purpose,mime_type,size_bytes,target_type,target_id,target_revision,generation_input_revision) VALUES($1,$2,$3,$4,$5,$6,'candidate','candidate','result','image/png',1,'page',$7,$8,$8)", [artifactId,chatId,runId,stepId,ids.userId,ids.workId,ids.pageId,revision]);
+    await pool.query('UPDATE agent_image_artifacts SET source_artifact_ids=$2 WHERE id=$1',[artifactId,JSON.stringify(sourceIds)]);
+    await pool.query('INSERT INTO agent_generation_quote_receipts(quote_id,run_id,step_id,artifact_id,actor_user_id,work_id,chat_id,quote_token,amount_credits,input_revision,image_model) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$11,$9,$10)', [quoteId,runId,stepId,artifactId,ids.userId,ids.workId,chatId,quoteToken,revision,'gpt-image-2',approvedCredits]);
+    return { leaseToken, agentCandidate: { artifactId,chatId,runId,stepId,workId:ids.workId,targetType:'page',targetId:ids.pageId,targetRevision:revision,sourceArtifactIds:sourceIds,regenerationCount:0 } };
+  }
+  it('エージェント候補の受付を課金と同じTXで束ね旧dispatcherから隔離し再送を一回にする', async () => {
+    const ids = await fixture(); const quoted = await service().issue(ids.userId,{operation:'page_generate',targetId:ids.pageId});
+    const context = await agentFixture(ids,quoted.quote.id,quoted.quoteToken,quoted.quote.plan.inputRevision);
+    const svc = new GenerationQuoteService({ database, enabled:true,agentEnabled:true,
+      resolver:new PostgresGenerationQuotePlanResolver({imageModel:'gpt-image-2',generationEnabled:true,stateGenerationEnabled:true,importEnabled:true}) });
+    const request = { userId:ids.userId,quoteId:quoted.quote.id,quoteToken:quoted.quoteToken,requestKey:randomUUID(),organizationId:null,...context };
+    const accepted = await svc.acceptAgent(request);
+    expect((await svc.acceptAgent(request)).quote.acceptedJobId).toBe(accepted.quote.acceptedJobId);
+    expect(await money(ids.userId)).toEqual({purchased_credits:27,debits:1,jobs:1});
+    const legacySend = vi.fn(async () => ({messageId:'legacy-must-not-send'}));
+    await new GenerationQuoteDispatcher(database,{enqueueJob:legacySend}).dispatchQuote(quoted.quote.id);
+    expect(legacySend).not.toHaveBeenCalled();
+    const sends = vi.fn(async () => ({messageId:'agent-message'}));
+    await new AgentGenerationDispatcher(database,{enqueueJob:sends}).dispatchQuote(quoted.quote.id);
+    await new AgentGenerationDispatcher(database,{enqueueJob:sends}).dispatchQuote(quoted.quote.id);
+    expect(sends).toHaveBeenCalledTimes(1);
+    expect(sends).toHaveBeenCalledWith({jobId:accepted.quote.acceptedJobId,jobType:'page_generate'},{deferWake:true});
+    expect((await pool.query('SELECT params FROM generation_jobs WHERE id=$1',[accepted.quote.acceptedJobId])).rows[0].params.agent_candidate).toMatchObject({artifact_id:context.agentCandidate.artifactId,run_id:context.agentCandidate.runId});
+    expect((await pool.query('SELECT params FROM generation_jobs WHERE id=$1',[accepted.quote.acceptedJobId])).rows[0].params.agent_generation_input).toEqual({version:1,instructions:'髪を赤く、指定構図で描く',references:[]});
+    expect((await pool.query('SELECT accepted_job_id FROM agent_generation_quote_receipts WHERE quote_id=$1',[quoted.quote.id])).rows[0].accepted_job_id).toBe(accepted.quote.acceptedJobId);
+  });
+  it('承認対象と異なる生成対象は課金前に拒否する', async () => {
+    const ids = await fixture(); const quoted = await service().issue(ids.userId,{operation:'page_generate',targetId:ids.pageId});
+    const context = await agentFixture(ids,quoted.quote.id,quoted.quoteToken,quoted.quote.plan.inputRevision,3,randomUUID());
+    const svc = new GenerationQuoteService({database,enabled:true,agentEnabled:true,
+      resolver:new PostgresGenerationQuotePlanResolver({imageModel:'gpt-image-2',generationEnabled:true,stateGenerationEnabled:true,importEnabled:true})});
+    await expect(svc.acceptAgent({userId:ids.userId,quoteId:quoted.quote.id,quoteToken:quoted.quoteToken,requestKey:randomUUID(),organizationId:null,...context})).rejects.toMatchObject({code:'CONFLICT'});
+    expect(await money(ids.userId)).toEqual({purchased_credits:30,debits:0,jobs:0});
+  });
+  it('明示した参考画像の保存情報と追加料金を見積りへ固定し通常APIからの受付を拒否する', async () => {
+    const ids = await fixture(); const chatId = randomUUID(); const sourceIds = Array.from({length:4},() => randomUUID());
+    await pool.query("INSERT INTO agent_chats(id,work_id,scope_type,created_by_user_id) VALUES($1,$2,'work',$3)",[chatId,ids.workId,ids.userId]);
+    for (const id of sourceIds) await pool.query(`INSERT INTO agent_image_artifacts(id,chat_id,owner_user_id,work_id,kind,status,purpose,mime_type,size_bytes,s3_key)
+      VALUES($1,$2,$3,$4,'reference','available','composition','image/png',10,$5)`,[id,chatId,ids.userId,ids.workId,`saved/${ids.userId}/agent/${id}.png`]);
+    const svc = new GenerationQuoteService({database,enabled:true,agentEnabled:true,
+      resolver:new PostgresGenerationQuotePlanResolver({imageModel:'gpt-image-2',generationEnabled:true,stateGenerationEnabled:true,importEnabled:true})});
+    const quoted = await svc.issueAgent(ids.userId,{operation:'page_generate',targetId:ids.pageId},null,{instructions:'髪を赤く、指定構図で描く',sourceArtifactIds:sourceIds});
+    expect(quoted.quote.plan).toMatchObject({amountCredits:4,referenceCount:4});
+    expect(quoted.quote.plan.snapshot.agentInput?.references.map((reference) => reference.artifact_id)).toEqual(sourceIds);
+    await expect(svc.accept(ids.userId,quoted.quote.id,quoted.quoteToken,randomUUID())).rejects.toMatchObject({code:'CONFLICT'});
+    const context = await agentFixture(ids,quoted.quote.id,quoted.quoteToken,quoted.quote.plan.inputRevision,4,ids.pageId,sourceIds,chatId);
+    const receipt = await svc.acceptAgent({userId:ids.userId,organizationId:null,quoteId:quoted.quote.id,quoteToken:quoted.quoteToken,requestKey:randomUUID(),...context});
+    const job = (await pool.query('SELECT params FROM generation_jobs WHERE id=$1',[receipt.quote.acceptedJobId])).rows[0];
+    expect(job.params.agent_generation_input).toEqual(quoted.quote.plan.snapshot.agentInput);
+    expect(await money(ids.userId)).toEqual({purchased_credits:26,debits:1,jobs:1});
+  });
+  it('エージェント停止後または承認金額変更後は無課金で受付を拒否する', async () => {
+    const ids = await fixture(); const quoted = await service().issue(ids.userId,{operation:'page_generate',targetId:ids.pageId});
+    const context = await agentFixture(ids,quoted.quote.id,quoted.quoteToken,quoted.quote.plan.inputRevision);
+    const svc = new GenerationQuoteService({ database, enabled:true,agentEnabled:true,
+      resolver:new PostgresGenerationQuotePlanResolver({imageModel:'gpt-image-2',generationEnabled:true,stateGenerationEnabled:true,importEnabled:true}) });
+    await pool.query("UPDATE agent_runs SET status='cancel_requested',cancel_requested_at=NOW(),cancel_requested_by=$2,cancel_idempotency_key=$3 WHERE id=$1",[context.agentCandidate.runId,ids.userId,randomUUID()]);
+    await expect(svc.acceptAgent({userId:ids.userId,quoteId:quoted.quote.id,quoteToken:quoted.quoteToken,requestKey:randomUUID(),organizationId:null,...context})).rejects.toMatchObject({code:'CONFLICT'});
+    expect(await money(ids.userId)).toEqual({purchased_credits:30,debits:0,jobs:0});
+    const changed = await fixture(); const next = await service().issue(changed.userId,{operation:'page_generate',targetId:changed.pageId});
+    const changedContext = await agentFixture(changed,next.quote.id,next.quoteToken,next.quote.plan.inputRevision,4);
+    await expect(svc.acceptAgent({userId:changed.userId,quoteId:next.quote.id,quoteToken:next.quoteToken,requestKey:randomUUID(),organizationId:null,...changedContext})).rejects.toMatchObject({code:'CONFLICT'});
+    expect(await money(changed.userId)).toEqual({purchased_credits:30,debits:0,jobs:0});
+  });
+  it('エージェントqueueの応答が不明な場合に同jobを再送し旧queueや追加課金へ逃がさない', async () => {
+    const ids = await fixture(); const quoted = await service().issue(ids.userId,{operation:'page_generate',targetId:ids.pageId});
+    const context = await agentFixture(ids,quoted.quote.id,quoted.quoteToken,quoted.quote.plan.inputRevision);
+    const svc = new GenerationQuoteService({database,enabled:true,agentEnabled:true,
+      resolver:new PostgresGenerationQuotePlanResolver({imageModel:'gpt-image-2',generationEnabled:true,stateGenerationEnabled:true,importEnabled:true})});
+    const accepted = await svc.acceptAgent({userId:ids.userId,quoteId:quoted.quote.id,quoteToken:quoted.quoteToken,requestKey:randomUUID(),organizationId:null,...context});
+    const send = vi.fn().mockRejectedValueOnce(new Error('uncertain queue receipt')).mockResolvedValueOnce({messageId:'retry-message'});
+    const dispatcher = new AgentGenerationDispatcher(database,{enqueueJob:send});
+    await dispatcher.dispatchQuote(quoted.quote.id);
+    await pool.query('UPDATE agent_generation_dispatches SET next_attempt_at=NOW() WHERE quote_id=$1',[quoted.quote.id]);
+    await dispatcher.dispatchQuote(quoted.quote.id);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls.map((args) => args[0].jobId)).toEqual([accepted.quote.acceptedJobId,accepted.quote.acceptedJobId]);
+    expect(await money(ids.userId)).toEqual({purchased_credits:27,debits:1,jobs:1});
+    expect(await new PostgresGenerationQuoteRepository(database).claimDispatch(quoted.quote.id)).toBeNull();
+  });
   it('見積を繰り返しても無課金で5分期限の現行料金を保存する', async () => {
     const ids = await fixture();
     for (let index=0; index<2; index++) {
@@ -296,8 +394,29 @@ describePostgres('atomic generation quotes', () => {
       stabilizeUploadedImage:async(input)=>({s3Key:input.destinationS3Key,cdnUrl:'https://example.invalid/stable.png'}),
     };
     return {userId:ids.userId,sourceKey,storage,request:{operation:'entity_import_analysis',uploadTokenHash:tokenHash,entityType:'object'},
-      instance:new GenerationQuoteService({database,enabled:true,resolver:new PostgresGenerationQuotePlanResolver({imageModel:'gpt-image-2',generationEnabled:true,stateGenerationEnabled:true,importEnabled:true,uploadStorage:storage})})};
+      instance:new GenerationQuoteService({database,enabled:true,agentEnabled:true,resolver:new PostgresGenerationQuotePlanResolver({imageModel:'gpt-image-2',generationEnabled:true,stateGenerationEnabled:true,importEnabled:true,uploadStorage:storage})})};
   }
+
+  it('agent importはjob・課金・step linkを同一TXでcommitしcallback失敗で全rollbackする',async()=>{
+    await pool.query('CREATE TABLE IF NOT EXISTS agent_import_link_receipts(step_id uuid PRIMARY KEY,job_id uuid NOT NULL)');
+    const failed=await importFixture();const failedQuote=await failed.instance.issue(failed.userId,failed.request);const failedStep=randomUUID();
+    await expect(failed.instance.acceptLinkedImport({userId:failed.userId,quoteId:failedQuote.quote.id,quoteToken:failedQuote.quoteToken,
+      requestKey:failedStep,organizationId:null,onJobPersisted:async(client,jobId)=>{
+        await client.query('INSERT INTO agent_import_link_receipts(step_id,job_id) VALUES($1,$2)',[failedStep,jobId]);
+        throw new Error('injected link failure');
+      }})).rejects.toThrow('injected link failure');
+    expect(await money(failed.userId)).toEqual({purchased_credits:30,debits:0,jobs:0});
+    expect((await pool.query('SELECT count(*)::int n FROM agent_import_link_receipts WHERE step_id=$1',[failedStep])).rows[0].n).toBe(0);
+
+    const current=await importFixture();const issued=await current.instance.issue(current.userId,current.request);const stepId=randomUUID();
+    const accepted=await current.instance.acceptLinkedImport({userId:current.userId,quoteId:issued.quote.id,quoteToken:issued.quoteToken,
+      requestKey:stepId,organizationId:null,onJobPersisted:async(client,jobId)=>{
+        await client.query('INSERT INTO agent_import_link_receipts(step_id,job_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[stepId,jobId]);
+      }});
+    expect((await pool.query('SELECT job_id FROM agent_import_link_receipts WHERE step_id=$1',[stepId])).rows[0].job_id)
+      .toBe(accepted.quote.acceptedJobId);
+    expect(await money(current.userId)).toEqual({purchased_credits:29,debits:1,jobs:1});
+  });
 
   it('quoted importの同時受付・重複配信は1解析・1控除にし画像cleanup inventoryを保つ', async () => {
     const f=await importFixture();const issued=await f.instance.issue(f.userId,f.request);const key=randomUUID();

@@ -45,6 +45,10 @@ import type {
 import { runImageProviderAttempts } from '../generation/ImageProviderAttempts.js';
 import { generationFailureDiagnostic } from '../generation/GenerationFailureDiagnostic.js';
 import { StructuredOpenAIResponseError } from '../../infrastructure/openai/StructuredOpenAIResponse.js';
+import type { StoredImageLoaderPort } from '../../infrastructure/aws/S3StoredImageLoader.js';
+import { parseAgentGenerationInput, type AgentGenerationInput } from '../../domain/agent/AgentGenerationInput.js';
+import type { AgentImageStoragePort } from '../agent/AgentArtifactService.js';
+import { normalizeAgentProviderImage } from '../../infrastructure/image/AgentProviderImageNormalizer.js';
 
 export interface PageGenerationPlanInput {
   jobId: string;
@@ -123,6 +127,7 @@ export interface StorePageImageInput {
 export interface StoredPageImage {
   s3Key: string;
   cdnUrl: string;
+  thumbnailS3Key?: string;
 }
 
 export interface PageImageStoragePort {
@@ -163,6 +168,8 @@ export class PageGenerationWorkerService {
     private readonly quotedInputs?: QuotedGenerationInputsPort,
     private readonly configuredImageModel?: string,
     private readonly sceneAuditor: PagePreRenderSceneAuditorPort = new NoopPagePreRenderSceneAuditor(),
+    private readonly agentInputImageLoader?: StoredImageLoaderPort,
+    private readonly agentCandidateStorage?: AgentImageStoragePort,
   ) {}
 
   public async processJob(jobId: string): Promise<ProcessPageGenerationJobResult> {
@@ -187,20 +194,26 @@ export class PageGenerationWorkerService {
 
     let currentStage = 'quoted_inputs';
     try {
+      // Validate before any provider call. A malformed marker must never fall
+      // through to the legacy official-image completion branch.
+      const candidateMarker=agentCandidate(job.params);
       const providerModelId = resolveQuotedOpenAIImageModel(job.params, this.configuredImageModel);
       requireOpenAIPageJobCompatible(job.params, providerModelId);
       if (hasGenerationQuote(job) && this.quotedInputs === undefined) {
         throw new ConfigurationError('Quoted page execution is not configured');
       }
       const quoted = hasGenerationQuote(job) ? await this.quotedInputs!.page(job) : null;
+      const sealedAgentInput = agentGenerationInput(job.params);
       const startedAtMs = Date.now();
       const stageTimingsMs = createEmptyPageGenerationStageTimings();
       currentStage = 'input_readiness';
-      await this.inputImageBuilder.assertRenderableState({
-        userId: job.userId,
-        organizationId: job.organizationId ?? null,
-        pageId: params.page_id,
-      });
+      if(sealedAgentInput===null){
+        await this.inputImageBuilder.assertRenderableState({
+          userId: job.userId,
+          organizationId: job.organizationId ?? null,
+          pageId: params.page_id,
+        });
+      }
       await this.touchJobProgress(job, 'Building page prompt.');
       currentStage = 'prompt_build';
       const builtPrompt = quoted?.prompt ?? await measurePageGenerationStage(stageTimingsMs, 'prompt_build', () =>
@@ -220,9 +233,10 @@ export class PageGenerationWorkerService {
         compilePromptSafely(this.promptCompiler, builtPrompt),
       );
       const compiledPrompt = compiledPromptResult.compiledPrompt;
+      const providerPrompt = appendAgentInstructions(compiledPrompt.prompt,sealedAgentInput);
       await this.touchJobProgress(job, 'Preparing reference images.');
       currentStage = 'reference_images';
-      const inputImages = quoted?.inputImages ?? await measurePageGenerationStage(stageTimingsMs, 'reference_images', () =>
+      const officialInputImages = quoted?.inputImages ?? await measurePageGenerationStage(stageTimingsMs, 'reference_images', () =>
         this.inputImageBuilder.buildInputImages({
           userId: job.userId,
           organizationId: job.organizationId ?? null,
@@ -230,6 +244,8 @@ export class PageGenerationWorkerService {
           layoutControl: builtPrompt.layoutControl,
         }),
       );
+      const inputImages = sealedAgentInput === null ? officialInputImages
+        : mergeAgentPageInputImages(officialInputImages,await loadAgentPageInputImages(sealedAgentInput,this.agentInputImageLoader));
       currentStage = 'input_snapshot';
       await this.saveInputSnapshot(job, appendInputImageSnapshot(builtPrompt.inputSnapshot, inputImages));
 
@@ -245,7 +261,7 @@ export class PageGenerationWorkerService {
                 pageId: params.page_id,
                 requestKind: params.request_kind,
                 generationMode: params.generation_mode,
-                prompt: compiledPrompt.prompt,
+                prompt: providerPrompt,
               }),
               ),
             ),
@@ -264,7 +280,7 @@ export class PageGenerationWorkerService {
       // Audit only the frozen pre-render inputs. The result can reinforce existing
       // panel contracts; it cannot rewrite saved content or inspect a finished image.
       const sceneAuditInput = {
-        prompt: compiledPrompt.prompt,
+        prompt: providerPrompt,
         compilerBrief: builtPrompt.compilerBrief,
         inputSnapshot: builtPrompt.inputSnapshot,
         inputImages,
@@ -314,7 +330,7 @@ export class PageGenerationWorkerService {
             pageId: params.page_id,
             requestKind: params.request_kind,
             generationMode: params.generation_mode,
-            prompt: compiledPrompt.prompt,
+            prompt: providerPrompt,
             ...(quoted !== null && providerModelId !== undefined && providerModelId !== this.configuredImageModel
               ? { providerModelId } : {}),
             quality: params.quality,
@@ -358,14 +374,14 @@ export class PageGenerationWorkerService {
       currentStage = 'storage';
       const storedImage = await measurePageGenerationStage(stageTimingsMs, 'storage', () =>
         this.withProgressHeartbeat(job, 'Storing generated page image.', () =>
-          this.storage.store({
+          candidateMarker===null?this.storage.store({
             jobId: job.id,
             userId: job.userId,
             organizationId: job.organizationId ?? null,
             pageId: params.page_id,
             imageData: imageToStore.imageData,
             mimeType: imageToStore.mimeType,
-          }),
+          }):storeAgentPageCandidate(this.agentCandidateStorage,candidateMarker,job.userId,imageToStore.imageData,imageToStore.mimeType),
         ),
       );
       stageTimingsMs.total_before_persist = Date.now() - startedAtMs;
@@ -376,7 +392,7 @@ export class PageGenerationWorkerService {
         buildCompletionInput(job, params, storedImage, renderResult, {
           draftPrompt: builtPrompt.draftPrompt,
           compilerBrief: builtPrompt.compilerBrief,
-          compiledPrompt: compiledPrompt.prompt,
+          compiledPrompt: providerPrompt,
           compiledPromptUsed: compiledPrompt.compilerProvider !== 'none',
           promptCompilerProvider: compiledPrompt.compilerProvider,
           compilerModel: compiledPrompt.compilerModel,
@@ -508,7 +524,6 @@ export class PageGenerationWorkerService {
     if (!failed) {
       return;
     }
-
     if (job.creditCost > 0) {
       try {
         await this.refundFailedJobCredits(job);
@@ -673,6 +688,7 @@ function buildCompletionInput(
   promptMetadata: PagePromptCompilationMetadata,
   stageTimingsMs: PageGenerationStageTimingsMs,
 ): CompletePageGenerationInput {
+  const candidate=agentCandidate(job.params);
   return {
     jobId: job.id,
     userId: job.userId,
@@ -687,6 +703,9 @@ function buildCompletionInput(
     openaiRequestId: renderResult.openaiRequestId,
     promptMetadata,
     stageTimingsMs,
+    artifactMimeType: artifactMimeType(renderResult.mimeType),
+    artifactSizeBytes: renderResult.imageData.length,
+    ...(storedImage.thumbnailS3Key===undefined?{}:{artifactThumbnailS3Key:storedImage.thumbnailS3Key}),
     ...(renderResult.imageModel === undefined ? {} : { imageModel: renderResult.imageModel }),
     ...(renderResult.providerModelId === undefined ? {} : { providerModelId: renderResult.providerModelId }),
     ...(renderResult.provider === undefined ? {} : { provider: renderResult.provider }),
@@ -696,7 +715,52 @@ function buildCompletionInput(
           providerPromptSha256: renderResult.providerPromptSha256,
           providerPromptBytes: renderResult.providerPromptBytes,
         }),
+    ...(candidate === null ? {} : { agentCandidate:candidate }),
   };
+}
+
+async function storeAgentPageCandidate(
+  storage:AgentImageStoragePort|undefined,
+  marker:NonNullable<CompletePageGenerationInput['agentCandidate']>,
+  userId:string,
+  data:Buffer,
+  mimeType:string,
+):Promise<StoredPageImage>{
+  if(storage===undefined)throw new ConfigurationError('Agent candidate image storage is not configured');
+  const stored=await storage.store({artifactId:marker.artifactId,userId,workId:marker.workId,data,mimeType:artifactMimeType(mimeType),ingestTrust:'trusted_saved'});
+  if(stored.thumbnailS3Key===null)throw new ConfigurationError('Agent candidate thumbnail was not stored');
+  return {s3Key:stored.s3Key,thumbnailS3Key:stored.thumbnailS3Key,cdnUrl:await storage.signedUrl(stored.s3Key)};
+}
+
+function agentCandidate(value:Record<string,unknown>):NonNullable<CompletePageGenerationInput['agentCandidate']>|null {
+  if (!Object.hasOwn(value,'agent_candidate')) return null;
+  const candidate=value.agent_candidate;
+  if (typeof candidate!=='object'||candidate===null||Array.isArray(candidate)) throw new ConfigurationError('Invalid agent candidate marker');
+  const marker=candidate as Record<string,unknown>;
+  const ids=['artifact_id','chat_id','run_id','step_id','work_id','target_id'] as const;
+  const regenerationCount=marker.regeneration_count;
+  if (marker.target_type!=='page'||ids.some((key)=>typeof marker[key]!=='string'||!isUuid(marker[key] as string))
+    ||typeof marker.target_revision!=='string'||marker.target_revision.length===0||marker.target_revision.length>256
+    ||marker.target_id!==value.page_id||!Array.isArray(marker.source_artifact_ids)||marker.source_artifact_ids.length>32
+    ||!marker.source_artifact_ids.every((entry)=>typeof entry==='string'&&isUuid(entry))
+    ||!Number.isInteger(regenerationCount)||(regenerationCount as number)<0||(regenerationCount as number)>5
+    ||!isPageStatus(value.previous_page_status)
+    ||!(value.previous_generation_mode===null||value.previous_generation_mode==='standard'||value.previous_generation_mode==='thinking')) {
+    throw new ConfigurationError('Invalid agent candidate marker');
+  }
+  return {artifactId:marker.artifact_id as string,chatId:marker.chat_id as string,runId:marker.run_id as string,
+    stepId:marker.step_id as string,workId:marker.work_id as string,targetRevision:marker.target_revision as string,
+    sourceArtifactIds:marker.source_artifact_ids as string[],regenerationCount:regenerationCount as number,
+    previousStatus:value.previous_page_status,previousGenerationMode:value.previous_generation_mode};
+}
+
+function isUuid(value:string):boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value);
+}
+
+function artifactMimeType(value:string):'image/jpeg'|'image/png'|'image/webp' {
+  if(value==='image/jpeg'||value==='image/png'||value==='image/webp')return value;
+  throw new ConfigurationError('Generated page image type is not supported for an agent artifact');
 }
 
 function appendInputImageSnapshot(
@@ -1099,4 +1163,43 @@ function isPageStatus(value: unknown): value is PageStatus {
 
 function toErrorMessage(error: unknown): string {
   return sanitizePersistedErrorMessage(error, 'Page generation failed');
+}
+
+function appendAgentInstructions(prompt:string,input:AgentGenerationInput|null):string{
+  if(input===null||input.instructions.trim().length===0)return prompt;
+  return `${prompt}\n\nUser-approved image instructions:\n${input.instructions.trim()}`;
+}
+
+async function loadAgentPageInputImages(
+  input:AgentGenerationInput,
+  loader:StoredImageLoaderPort|undefined,
+):Promise<PageGenerationInputImage[]>{
+  if(loader===undefined)throw new ConfigurationError('Agent page input image loading is not configured');
+  return Promise.all(input.references.map(async(reference)=>{
+    requireOpenAIImageInputCompatible({imageModel:reference.image_model,providerModelId:reference.provider_model_id,provider:reference.provider});
+    const loaded=await loader.loadByS3Key(reference.s3_key);
+    if(loaded.mimeType!==reference.mime_type||loaded.imageData.length!==reference.size_bytes){
+      throw new ValidationError('Agent page reference changed after admission');
+    }
+    const providerImage=await normalizeAgentProviderImage(loaded);
+    return {role:'entity_reference' as const,label:`Agent ${reference.purpose} reference`,
+      dataUrl:`data:${providerImage.mimeType};base64,${providerImage.imageData.toString('base64')}`,
+      ...(reference.subject_entity_id===null?{}:{reference:{entityId:reference.subject_entity_id,stateId:null,
+        refId:reference.artifact_id,s3Key:reference.s3_key,imageModel:reference.image_model,
+        providerModelId:reference.provider_model_id,provider:reference.provider,subjectLabel:`Agent ${reference.purpose}`}})};
+  }));
+}
+
+function agentGenerationInput(params:Record<string,unknown>):AgentGenerationInput|null{
+  if(params.agent_candidate===undefined){if(params.agent_generation_input!==undefined)throw new ValidationError('Agent input has no candidate fence');return null;}
+  return parseAgentGenerationInput(params.agent_generation_input);
+}
+function mergeAgentPageInputImages(official:PageGenerationInputImage[],explicit:PageGenerationInputImage[]):PageGenerationInputImage[]{
+  const subjects=new Set(explicit.flatMap((image)=>image.reference===undefined?[]:[image.reference.entityId]));
+  const keys=new Set(explicit.flatMap((image)=>image.reference===undefined?[]:[image.reference.s3Key]));
+  const seen=new Set<string>();
+  const retained=official.filter((image)=>image.reference===undefined||(!subjects.has(image.reference.entityId)&&!keys.has(image.reference.s3Key)));
+  const merged=[...retained,...explicit].filter((image)=>{if(seen.has(image.dataUrl))return false;seen.add(image.dataUrl);return true;});
+  if(merged.length>12)throw new ValidationError('Agent page references exceed the provider limit');
+  return merged;
 }

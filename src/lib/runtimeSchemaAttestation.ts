@@ -7,6 +7,24 @@ import { WORK_DELETION_SCHEMA } from './workDeletionSchemaDescriptor.js';
 import { STRIPE_RECOVERY_SCHEMA } from './stripeRecoverySchemaDescriptor.js';
 import { GENERATION_BATCH_SCHEMA } from './generationBatchSchemaDescriptor.js';
 import { WORK_BOOTSTRAP_SCHEMA } from './workBootstrapSchemaDescriptor.js';
+import {
+  fingerprintOrihimeBudgetSchema,
+  ORIHIME_BUDGET_MIGRATION,
+  ORIHIME_BUDGET_RELATIONS,
+  ORIHIME_BUDGET_SCHEMA_FINGERPRINT,
+  PRE_ORIHIME_ARTIFACT_SIZE_CONSTRAINT,
+  ownsOrihimeArtifactConstraint,
+  ownsOrihimeBudgetRelation,
+} from './orihimeBudgetSchemaDescriptor.js';
+import {
+  fingerprintStripeCreditGrantEvidence,
+  ownsStripeCreditGrantEvidenceFunction,
+  ownsStripeEvidenceLedgerConstraint,
+  PRE_STRIPE_EVIDENCE_LEDGER_CONSTRAINTS,
+  STRIPE_CREDIT_GRANT_EVIDENCE_FINGERPRINT,
+  STRIPE_CREDIT_GRANT_EVIDENCE_MIGRATION,
+  STRIPE_CREDIT_GRANT_EVIDENCE_RELATION,
+} from './stripeCreditGrantEvidenceSchemaDescriptor.js';
 
 export const CANONICAL_RUNTIME_MIGRATIONS = [
   '001_initial_schema.sql',
@@ -77,6 +95,21 @@ export const WORK_BOOTSTRAP_RUNTIME_MIGRATIONS = [
   '056_add_work_creation_metadata.sql',
   '057_add_work_bootstrap_request_ledger.sql',
   '058_preserve_work_bootstrap_request_scope.sql',
+] as const;
+/** 059–061 are additive and must be projected before the historical proofs. */
+export const WORK_CHAT_AGENT_RUNTIME_MIGRATIONS = [
+  ...WORK_BOOTSTRAP_RUNTIME_MIGRATIONS,
+  '059_add_work_chat_agent.sql',
+  '060_add_agent_image_artifacts.sql',
+  '061_add_agent_worker_notifications.sql',
+] as const;
+export const ORIHIME_BUDGET_RUNTIME_MIGRATIONS = [
+  ...WORK_CHAT_AGENT_RUNTIME_MIGRATIONS,
+  ORIHIME_BUDGET_MIGRATION,
+] as const;
+export const STRIPE_CREDIT_GRANT_EVIDENCE_RUNTIME_MIGRATIONS = [
+  ...ORIHIME_BUDGET_RUNTIME_MIGRATIONS,
+  STRIPE_CREDIT_GRANT_EVIDENCE_MIGRATION,
 ] as const;
 
 export interface RuntimeSchemaCatalog {
@@ -591,17 +624,29 @@ export interface AttestedCanonicalRuntime {
 export type AttestedRuntime = Readonly<{
   descriptor: 'canonical_fresh_v1';
   repositoryProfile: 'canonical';
-  capabilities: Readonly<{ entityStateMonotonicRevision: boolean; stripeCreditRecovery?: boolean; workDeletion?: boolean; googleIdentityRecovery?: boolean; productionNotes?: boolean; generationBatches?: boolean; workBootstrap?: boolean }>;
+  capabilities: Readonly<{ entityStateMonotonicRevision: boolean; stripeCreditRecovery?: boolean; workDeletion?: boolean; googleIdentityRecovery?: boolean; productionNotes?: boolean; generationBatches?: boolean; workBootstrap?: boolean; workChatAgent?: boolean; orihimeBudget?: boolean; stripeCreditGrantEvidence?: boolean }>;
 } | {
   descriptor: 'production44_expanded_pg18_v1';
   repositoryProfile: 'production44_expanded_pg18_v1';
-  capabilities: Readonly<{ entityStateMonotonicRevision: true; stripeCreditRecovery?: boolean; workDeletion?: boolean; googleIdentityRecovery?: boolean; productionNotes?: boolean; generationBatches?: boolean; workBootstrap?: boolean }>;
+  capabilities: Readonly<{ entityStateMonotonicRevision: true; stripeCreditRecovery?: boolean; workDeletion?: boolean; googleIdentityRecovery?: boolean; productionNotes?: boolean; generationBatches?: boolean; workBootstrap?: boolean; workChatAgent?: boolean; orihimeBudget?: boolean; stripeCreditGrantEvidence?: boolean }>;
 }>;
 
 const verifiedRuntimeProofs = new WeakSet<object>();
 
 /** The frozen proof is issued from catalog evidence, never an environment selection. */
 function runtimeProof(catalog: RuntimeSchemaCatalog): AttestedRuntime | null {
+  const stripeEvidence = projectStripeCreditGrantEvidence(catalog);
+  if (stripeEvidence === null) return null;
+  catalog = stripeEvidence.catalog;
+  const stripeEvidenceCapability = stripeEvidence.enabled ? { stripeCreditGrantEvidence: true } : {};
+  const orihimeBudget = projectOrihimeBudget(catalog);
+  if (orihimeBudget === null) return null;
+  catalog = orihimeBudget.catalog;
+  const orihimeBudgetCapability = orihimeBudget.enabled ? { orihimeBudget: true } : {};
+  const workChatAgent = projectWorkChatAgent(catalog);
+  if (workChatAgent === null) return null;
+  catalog = workChatAgent.catalog;
+  const workChatAgentCapability = workChatAgent.enabled ? { workChatAgent: true } : {};
   const workBootstrap = projectWorkBootstrap(catalog);
   if (workBootstrap === null) return null;
   catalog = workBootstrap.catalog;
@@ -624,8 +669,8 @@ function runtimeProof(catalog: RuntimeSchemaCatalog): AttestedRuntime | null {
   const canonical = describeRuntimeSchema(catalog).kind === 'canonical_fresh_v1';
   if (!canonical && describeProduction44ExpansionCheckpoint(catalog) !== PRODUCTION44_EXPANSION_MIGRATIONS.length) return null;
   const proof: AttestedRuntime = canonical
-    ? Object.freeze({ descriptor: 'canonical_fresh_v1', repositoryProfile: 'canonical', capabilities: Object.freeze({ entityStateMonotonicRevision: catalog.migrationFilenames.includes('048_advance_entity_state_revision_for_legacy_writers.sql'), stripeCreditRecovery: catalog.migrationFilenames.includes('049_add_stripe_credit_recovery.sql'), workDeletion: catalog.migrationFilenames.includes('050_add_work_deletion.sql'), ...recoveryCapability, ...notesCapability, ...batchCapability, ...workBootstrapCapability }) })
-    : Object.freeze({ descriptor: 'production44_expanded_pg18_v1', repositoryProfile: 'production44_expanded_pg18_v1', capabilities: Object.freeze({ entityStateMonotonicRevision: true, stripeCreditRecovery: true, workDeletion: true, ...recoveryCapability, ...notesCapability, ...batchCapability, ...workBootstrapCapability }) });
+    ? Object.freeze({ descriptor: 'canonical_fresh_v1', repositoryProfile: 'canonical', capabilities: Object.freeze({ entityStateMonotonicRevision: catalog.migrationFilenames.includes('048_advance_entity_state_revision_for_legacy_writers.sql'), stripeCreditRecovery: catalog.migrationFilenames.includes('049_add_stripe_credit_recovery.sql'), workDeletion: catalog.migrationFilenames.includes('050_add_work_deletion.sql'), ...recoveryCapability, ...notesCapability, ...batchCapability, ...workBootstrapCapability, ...workChatAgentCapability, ...orihimeBudgetCapability, ...stripeEvidenceCapability }) })
+    : Object.freeze({ descriptor: 'production44_expanded_pg18_v1', repositoryProfile: 'production44_expanded_pg18_v1', capabilities: Object.freeze({ entityStateMonotonicRevision: true, stripeCreditRecovery: true, workDeletion: true, ...recoveryCapability, ...notesCapability, ...batchCapability, ...workBootstrapCapability, ...workChatAgentCapability, ...orihimeBudgetCapability, ...stripeEvidenceCapability }) });
   verifiedRuntimeProofs.add(proof);
   return proof;
 }
@@ -862,6 +907,144 @@ function projectGoogleIdentityRecovery(catalog: RuntimeSchemaCatalog): { catalog
 function sameCatalogRows(actual: readonly object[], expected: readonly object[]): boolean {
   const signatures = (rows: readonly object[]): string[] => rows.map(row => JSON.stringify(Object.entries(row).sort(([a], [b]) => a.localeCompare(b)))).sort();
   return sameStrings(signatures(actual), signatures(expected));
+}
+
+/** Validate 063 before projecting 062. Ordinary billing may run on either side
+ * of this additive migration; Orihime admission needs the exact evidence layer. */
+function projectStripeCreditGrantEvidence(catalog: RuntimeSchemaCatalog): {
+  catalog: RuntimeSchemaCatalog;
+  enabled: boolean;
+} | null {
+  const owns = (row: { relation: string }): boolean => row.relation === STRIPE_CREDIT_GRANT_EVIDENCE_RELATION;
+  const occurrence = catalog.migrationFilenames.filter((file) => file === STRIPE_CREDIT_GRANT_EVIDENCE_MIGRATION).length;
+  const hasArtifacts = catalog.relations.some((row) => row.name === STRIPE_CREDIT_GRANT_EVIDENCE_RELATION)
+    || catalog.columns.some(owns) || catalog.constraints.some(owns) || catalog.indexes.some(owns)
+    || catalog.triggers.some(owns)
+    || catalog.namespaceArtifacts.some((row) => ownsStripeCreditGrantEvidenceFunction(row.name))
+    || catalog.functions?.some((row) => ownsStripeCreditGrantEvidenceFunction(row.name)) === true;
+  if (occurrence === 0) return hasArtifacts ? null : { catalog, enabled: false };
+  if (occurrence !== 1 || !catalog.migrationFilenames.includes(ORIHIME_BUDGET_MIGRATION)
+    || catalog.functions === undefined
+    || fingerprintStripeCreditGrantEvidence(catalog) !== STRIPE_CREDIT_GRANT_EVIDENCE_FINGERPRINT) return null;
+  const baseline: RuntimeSchemaCatalog = {
+    ...catalog,
+    migrationFilenames: catalog.migrationFilenames.filter((file) => file !== STRIPE_CREDIT_GRANT_EVIDENCE_MIGRATION),
+    relations: catalog.relations.filter((row) => row.name !== STRIPE_CREDIT_GRANT_EVIDENCE_RELATION),
+    columns: catalog.columns.filter((row) => !owns(row)),
+    constraints: [
+      ...catalog.constraints.filter((row) => !owns(row) && !ownsStripeEvidenceLedgerConstraint(row)),
+      ...PRE_STRIPE_EVIDENCE_LEDGER_CONSTRAINTS,
+    ],
+    indexes: catalog.indexes.filter((row) => !owns(row)),
+    triggers: catalog.triggers.filter((row) => !owns(row)),
+    namespaceArtifacts: catalog.namespaceArtifacts.filter((row) => !ownsStripeCreditGrantEvidenceFunction(row.name)),
+    functions: catalog.functions.filter((row) => !ownsStripeCreditGrantEvidenceFunction(row.name)),
+  };
+  const version = runtimeSchemaPostgresVersions.get(catalog);
+  if (version !== undefined) runtimeSchemaPostgresVersions.set(baseline, version);
+  return { catalog: baseline, enabled: true };
+}
+
+/**
+ * 062 is an optional additive layer. A binary containing this projection can
+ * attest both the pre-062 and exact post-062 catalog, which is required before
+ * a rolling deployment may apply the migration and enable Orihime billing.
+ */
+function projectOrihimeBudget(catalog: RuntimeSchemaCatalog): {
+  catalog: RuntimeSchemaCatalog;
+  enabled: boolean;
+} | null {
+  const owns = (row: { relation: string }): boolean => ownsOrihimeBudgetRelation(row.relation);
+  const occurrence = catalog.migrationFilenames.filter((file) => file === ORIHIME_BUDGET_MIGRATION).length;
+  const hasArtifacts = catalog.relations.some((row) => ownsOrihimeBudgetRelation(row.name))
+    || catalog.columns.some(owns) || catalog.constraints.some(owns)
+    || catalog.indexes.some(owns) || catalog.triggers.some(owns);
+  if (occurrence === 0) return hasArtifacts ? null : { catalog, enabled: false };
+  if (occurrence !== 1
+    || !catalog.migrationFilenames.includes('061_add_agent_worker_notifications.sql')
+    || !ORIHIME_BUDGET_RELATIONS.every((relation) =>
+      catalog.relations.some((row) => row.name === relation && row.kind === 'r'))
+    || fingerprintOrihimeBudgetSchema(catalog) !== ORIHIME_BUDGET_SCHEMA_FINGERPRINT) return null;
+  const baseline: RuntimeSchemaCatalog = {
+    ...catalog,
+    migrationFilenames: catalog.migrationFilenames.filter((file) => file !== ORIHIME_BUDGET_MIGRATION),
+    relations: catalog.relations.filter((row) => !ownsOrihimeBudgetRelation(row.name)),
+    columns: catalog.columns.filter((row) => !owns(row)),
+    constraints: [
+      ...catalog.constraints.filter((row) => !owns(row) && !ownsOrihimeArtifactConstraint(row)),
+      PRE_ORIHIME_ARTIFACT_SIZE_CONSTRAINT,
+    ],
+    indexes: catalog.indexes.filter((row) => !owns(row)),
+    triggers: catalog.triggers.filter((row) => !owns(row)),
+  };
+  const version = runtimeSchemaPostgresVersions.get(catalog);
+  if (version !== undefined) runtimeSchemaPostgresVersions.set(baseline, version);
+  return { catalog: baseline, enabled: true };
+}
+
+/**
+ * 059–061 are an all-or-nothing additive layer. The fingerprint covers the
+ * normalized catalog rows for every owned relation, column (including type,
+ * nullability and default), non-native-not-null constraint, index, trigger,
+ * function and function namespace artifact. PostgreSQL 18 materializes NOT
+ * NULL as a native `n` constraint whereas 16/17 do not; column nullability is
+ * stable and therefore remains the portable assertion for that property.
+ */
+const WORK_CHAT_AGENT_SCHEMA_FINGERPRINT = '53ec2a7fa36c4c75fb2fadcaf18ac7b87ef8537cfa48043820619261a66c30ff';
+
+function projectWorkChatAgent(catalog: RuntimeSchemaCatalog): { catalog: RuntimeSchemaCatalog; enabled: boolean } | null {
+  const migrations = ['059_add_work_chat_agent.sql', '060_add_agent_image_artifacts.sql', '061_add_agent_worker_notifications.sql'] as const;
+  const tables = [
+    'agent_chats', 'agent_chat_messages', 'agent_runs', 'agent_proposals',
+    'agent_proposal_items', 'agent_proposal_decisions', 'agent_run_steps',
+    'agent_step_generation_jobs', 'agent_change_items', 'agent_undo_previews',
+    'agent_resource_claims', 'agent_image_artifacts', 'agent_generation_quote_receipts',
+    'agent_generation_dispatches', 'agent_run_worker_failures', 'agent_push_capabilities',
+    'agent_notification_outbox', 'agent_notification_deliveries',
+  ] as const;
+  const functions = ['lyra_guard_agent_proposal_content', 'lyra_guard_agent_proposal_item_content'] as const;
+  const ownsRelation = (name: string): boolean => tables.includes(name as typeof tables[number]);
+  const owns = (row: { relation: string }): boolean => ownsRelation(row.relation);
+  const ownsFunction = (name: string): boolean => functions.includes(name as typeof functions[number]);
+  const ownsFunctionArtifact = (name: string): boolean => name.startsWith('lyra_guard_agent_');
+  const signatures = (rows: readonly object[]): string[] => rows
+    .map((row) => JSON.stringify(Object.entries(row).sort(([left], [right]) => left.localeCompare(right))))
+    .sort();
+  const exactFingerprint = (value: object): string => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  const occurrences = migrations.map((migration) => catalog.migrationFilenames.filter((file) => file === migration).length);
+  const hasArtifacts = catalog.relations.some((row) => ownsRelation(row.name))
+    || catalog.columns.some(owns) || catalog.constraints.some(owns) || catalog.indexes.some(owns)
+    || catalog.triggers.some(owns)
+    || catalog.namespaceArtifacts.some((row) => ownsFunctionArtifact(row.name))
+    || catalog.functions?.some((row) => ownsFunction(row.name)) === true;
+  if (occurrences.every((count) => count === 0)) return hasArtifacts ? null : { catalog, enabled: false };
+  if (occurrences.some((count) => count !== 1)
+    || !catalog.migrationFilenames.includes('058_preserve_work_bootstrap_request_scope.sql')
+    || !tables.every((table) => catalog.relations.some((row) => row.name === table && row.kind === 'r'))) return null;
+  const fingerprintInput = {
+    relations: signatures(catalog.relations.filter((row) => ownsRelation(row.name))),
+    columns: signatures(catalog.columns.filter(owns)),
+    constraints: signatures(catalog.constraints.filter((row) => owns(row) && row.type !== 'n')),
+    indexes: signatures(catalog.indexes.filter(owns)),
+    triggers: signatures(catalog.triggers.filter(owns)),
+    functions: signatures((catalog.functions ?? []).filter((row) => ownsFunction(row.name))),
+    namespaceArtifacts: signatures(catalog.namespaceArtifacts.filter((row) => ownsFunctionArtifact(row.name))),
+  };
+  if (catalog.functions === undefined || exactFingerprint(fingerprintInput) !== WORK_CHAT_AGENT_SCHEMA_FINGERPRINT) return null;
+  const baseline: RuntimeSchemaCatalog = {
+    ...catalog,
+    migrationFilenames: catalog.migrationFilenames.filter((file) => !migrations.includes(file as typeof migrations[number])),
+    relations: catalog.relations.filter((row) => !ownsRelation(row.name)),
+    columns: catalog.columns.filter((row) => !owns(row)),
+    constraints: catalog.constraints.filter((row) => !owns(row)),
+    indexes: catalog.indexes.filter((row) => !owns(row)),
+    triggers: catalog.triggers.filter((row) => !owns(row)),
+    namespaceArtifacts: catalog.namespaceArtifacts.filter((row) => !ownsFunctionArtifact(row.name)),
+    functions: catalog.functions.filter((row) => !ownsFunction(row.name)),
+  };
+  const version = runtimeSchemaPostgresVersions.get(catalog);
+  if (version !== undefined) runtimeSchemaPostgresVersions.set(baseline, version);
+  return { catalog: baseline, enabled: true };
 }
 
 /** Validate the complete 056/057/058 additive footprint, then remove it before the

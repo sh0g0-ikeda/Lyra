@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
+import { OPENAI_INPUT_IMAGE_MAX_BYTES } from '../../../../src/domain/constants/imageInput.js';
 import { ConfigurationError } from '../../../../src/domain/errors/index.js';
 import type { CreditBalanceSnapshot } from '../../../../src/domain/types/credit.js';
 import type { GenerationJob } from '../../../../src/domain/types/job.js';
@@ -910,6 +911,49 @@ describe('PageGenerationWorkerService', () => {
       errorMessage: 'Page generation job params are invalid',
     });
     expect(creditService.refunds).toHaveLength(1);
+  });
+
+  it('agent marker が壊れている時は provider を呼ばず failed にして refund する', async () => {
+    const executionRepository = new FakeExecutionRepository();
+    executionRepository.claimedJob = buildJob({
+      params: { ...buildJob().params, agent_candidate: { target_type: 'page' } },
+    });
+    const renderer = new FakeRenderer();
+    const creditService = new FakeCreditService();
+    const service = new PageGenerationWorkerService(
+      executionRepository,new FakePromptBuilder(),new FakePromptCompiler(),new FakeInputImageBuilder(),new FakePlanner(),renderer,new FakeStorage(),creditService,
+    );
+
+    await expect(service.processJob('job-1')).resolves.toEqual({ status: 'processed', jobStatus: 'failed' });
+    expect(renderer.calls).toEqual([]);
+    expect(executionRepository.failureInput?.errorMessage).toBe('Invalid agent candidate marker');
+    expect(creditService.refunds).toHaveLength(1);
+  });
+
+  it('agentの20MB保存referenceはpage provider投入時だけ5MB以下のMIME一致画像へ正規化する', async () => {
+    const repository = new FakeExecutionRepository();
+    const pageId='00000000-0000-4000-8000-000000000001';
+    const referenceId='00000000-0000-4000-8000-000000000002';
+    const raster=await sharp({create:{width:64,height:64,channels:3,background:'#0f0'}}).png().toBuffer();
+    const original=Buffer.concat([raster,Buffer.alloc(OPENAI_INPUT_IMAGE_MAX_BYTES)]);
+    repository.claimedJob=buildJob({params:{...buildJob().params,page_id:pageId,
+      agent_candidate:{artifact_id:'00000000-0000-4000-8000-000000000003',chat_id:'00000000-0000-4000-8000-000000000004',
+        run_id:'00000000-0000-4000-8000-000000000005',step_id:'00000000-0000-4000-8000-000000000006',
+        work_id:'00000000-0000-4000-8000-000000000007',target_type:'page',target_id:pageId,target_revision:'1',
+        source_artifact_ids:[referenceId],regeneration_count:0},
+      agent_generation_input:{version:1,instructions:'approved',references:[{artifact_id:referenceId,purpose:'result',
+        s3_key:'saved/reference.png',mime_type:'image/png',size_bytes:original.length,subject_entity_id:null,
+        image_model:null,provider_model_id:null,provider:null}]}}});
+    const renderer=new FakeRenderer();
+    const loader={loadByS3Key:async()=>({imageData:original,mimeType:'image/png' as const})};
+    const service=new PageGenerationWorkerService(repository,new FakePromptBuilder(),new FakePromptCompiler(),
+      new FakeInputImageBuilder(),new FakePlanner(),renderer,new FakeStorage(),new FakeCreditService(),true,
+      undefined,undefined,undefined,undefined,undefined,loader);
+
+    await expect(service.processJob('job-1')).resolves.toEqual({status:'processed',jobStatus:'failed'});
+    const dataUrl=renderer.calls[0]?.inputImages.find((image)=>image.label.startsWith('Agent '))?.dataUrl;
+    expect(dataUrl).toMatch(/^data:image\/webp;base64,/);
+    expect(Buffer.from(dataUrl!.split(',')[1]!,'base64').length).toBeLessThanOrEqual(OPENAI_INPUT_IMAGE_MAX_BYTES);
   });
 
   it('render 失敗時は job failed と page state restore にして refund する', async () => {

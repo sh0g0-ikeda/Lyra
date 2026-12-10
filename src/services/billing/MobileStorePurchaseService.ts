@@ -651,6 +651,20 @@ export class MobileStorePurchaseService implements MobileStorePurchaseServicePor
           await this.refreshPersonalPlan(user.id, client);
         }
 
+        // Bind to the transaction actually verified, not the latest transaction
+        // retained on a subscription after a stale restore notification.
+        if (!user.accountDeleted && verified.priceEvidence !== undefined && transactionKey !== null) {
+          const capture = this.dependencies.storePurchaseRepository.capturePriceEvidence;
+          if (capture !== undefined) {
+            const saved = await capture.call(this.dependencies.storePurchaseRepository, {
+              purchaseId: purchase.id, userId: user.id, store: verified.store, environment: verified.environment,
+              transactionKey, ledgerEventKey: this.key(`${verified.store}:credit-grant`, transactionKey),
+              evidence: verified.priceEvidence, verifiedAt: this.clock(),
+            }, client);
+            if (saved !== 'saved') console.warn(saved === 'conflict'
+              ? 'STORE_PRICE_EVIDENCE_CONFLICT' : 'STORE_PRICE_EVIDENCE_PERSISTENCE_UNAVAILABLE', { store: verified.store });
+          }
+        }
         return toResult(purchase, creditsChanged, !eventRecorded);
       },
     );

@@ -1,4 +1,5 @@
 import { CopyObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
+import { createHash } from 'node:crypto';
 import { ConfigurationError } from '../../domain/errors/index.js';
 import type { GeneratedPageImage } from '../../domain/types/page.js';
 import { toSanitizedAwsErrorMessage } from './AwsErrorMessage.js';
@@ -40,9 +41,9 @@ export class S3FinalPageImageStorage implements FinalPageImageStoragePort {
 
   public async finalizePageImage(input: FinalizePageImageInput): Promise<GeneratedPageImage> {
     const extension = readExtension(input.sourceS3Key);
-    const destinationKey = `saved/${input.userId}/pages/${input.pageId}_final.${extension}`;
+    const destinationKey = immutableFinalKey(input.userId, input.pageId, digest(input.sourceS3Key), extension);
     ensureAllowedFinalPageSourceKey(input.sourceS3Key, input.userId, input.pageId, destinationKey);
-    if (input.sourceS3Key === destinationKey) {
+    if (isOwnedFinalPageKey(input.sourceS3Key, input.userId, input.pageId)) {
       return input.generatedImage;
     }
 
@@ -77,7 +78,7 @@ export class S3FinalPageImageStorage implements FinalPageImageStoragePort {
     generatedImage: GeneratedPageImage;
   }): Promise<GeneratedPageImage> {
     const extension = mimeTypeToExtension(input.mimeType);
-    const destinationKey = `saved/${input.userId}/pages/${input.pageId}_final.${extension}`;
+    const destinationKey = immutableFinalKey(input.userId, input.pageId, digest(input.imageData), extension);
 
     try {
       await this.client.send(
@@ -110,7 +111,7 @@ function ensureAllowedFinalPageSourceKey(
   pageId: string,
   destinationKey: string,
 ): void {
-  if (sourceS3Key === destinationKey) {
+  if (sourceS3Key === destinationKey || isOwnedFinalPageKey(sourceS3Key, userId, pageId)) {
     return;
   }
 
@@ -118,6 +119,29 @@ function ensureAllowedFinalPageSourceKey(
   if (hasUnsafeImageKeySyntax(sourceS3Key) || !sourceS3Key.startsWith(sessionPrefix)) {
     throw new ConfigurationError('Final page source image key is outside the page owner scope');
   }
+}
+
+function immutableFinalKey(
+  userId: string,
+  pageId: string,
+  contentDigest: string,
+  extension: 'png' | 'jpeg' | 'webp',
+): string {
+  return `saved/${userId}/pages/${pageId}_final/${contentDigest}.${extension}`;
+}
+
+function digest(value: string | Buffer): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+function isOwnedFinalPageKey(s3Key: string, userId: string, pageId: string): boolean {
+  const legacy = new RegExp(`^saved/${escapeRegExp(userId)}/pages/${escapeRegExp(pageId)}_final\\.(?:png|jpe?g|webp)$`, 'iu');
+  const immutable = new RegExp(`^saved/${escapeRegExp(userId)}/pages/${escapeRegExp(pageId)}_final/[0-9a-f]{64}\\.(?:png|jpeg|webp)$`, 'u');
+  return legacy.test(s3Key) || immutable.test(s3Key);
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 }
 
 function hasUnsafeImageKeySyntax(s3Key: string): boolean {

@@ -92,6 +92,23 @@ describePostgres('generation job cancellation settlement', () => {
     }
   });
 
+  it('agent server scope取消はjob所有者を再検証して同じrefund transactionを使う',async()=>{
+    const database=new PoolTransactionDatabase(pool);
+    const ids=createFixtureIds();
+    try{
+      await insertPersonalPageJobFixture(pool,ids,true);
+      const repository=new PostgresGenerationJobRepository(database);
+      await expect(repository.cancelAgentGenerationJob(ids.jobId,randomUUID(),null)).resolves.toBeNull();
+      await expect(repository.cancelAgentGenerationJob(ids.jobId,ids.userId,null)).resolves.toMatchObject({status:'cancelled'});
+      const state=await pool.query(`SELECT job.status,balance.monthly_credits,balance.purchased_credits,
+        COALESCE(SUM(ledger.amount) FILTER(WHERE ledger.type='refund'),0)::int AS refunded
+        FROM generation_jobs job JOIN credit_balances balance ON balance.user_id=job.user_id
+        LEFT JOIN credit_ledger ledger ON ledger.job_id=job.id WHERE job.id=$1
+        GROUP BY job.status,balance.monthly_credits,balance.purchased_credits`,[ids.jobId]);
+      expect(state.rows[0]).toEqual({status:'cancelled',monthly_credits:5,purchased_credits:8,refunded:3});
+    }finally{await removeFixture(pool,ids)}
+  });
+
   it('取消が先に確定したjobへの遅延consumeをDB guardが拒否する', async () => {
     const ids = createFixtureIds();
     const cancellationClient = await pool.connect();

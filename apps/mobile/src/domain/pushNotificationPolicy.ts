@@ -5,7 +5,7 @@ import type { PersistedWorkspaceSelection } from '@/domain/types';
 const id = z.string().uuid();
 const targetTab = z.enum(['Story', 'Characters', 'Pages', 'Account']);
 
-const pushNavigationDataSchema = z
+const legacyPushNavigationDataSchema = z
   .object({
     job_id: id,
     organization_id: id.nullish(),
@@ -65,6 +65,17 @@ const pushNavigationDataSchema = z
     }
   });
 
+const agentPushNavigationDataSchema = z.object({
+  target_tab: z.literal('AgentChat'),
+  organization_id: id.nullable(),
+  work_id: id,
+  agent_chat_id: id,
+  agent_run_id: id,
+  event: z.enum(['terminal', 'action_required']),
+}).strict();
+
+const pushNavigationDataSchema = z.union([legacyPushNavigationDataSchema, agentPushNavigationDataSchema]);
+
 export type PushNavigationData = z.infer<typeof pushNavigationDataSchema>;
 
 export function parsePushNavigationData(value: unknown): PushNavigationData | null {
@@ -78,9 +89,9 @@ export function pushNavigationSelection(
   return {
     organizationId: data.organization_id ?? null,
     workId: data.work_id ?? null,
-    chapterId: data.chapter_id ?? null,
-    episodeId: data.episode_id ?? null,
-    pageId: data.page_id ?? null,
-    entityId: data.entity_id ?? null
+    chapterId: 'chapter_id' in data ? data.chapter_id ?? null : null,
+    episodeId: 'episode_id' in data ? data.episode_id ?? null : null,
+    pageId: 'page_id' in data ? data.page_id ?? null : null,
+    entityId: 'entity_id' in data ? data.entity_id ?? null : null
   };
 }

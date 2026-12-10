@@ -41,6 +41,19 @@ export interface StoreProductCatalog {
   entries(): readonly StoreProductDefinition[];
 }
 
+/** Internal, verified monetary evidence only; never part of the mobile DTO.
+ * Amounts are integer nanounits of the named currency. A missing tax amount
+ * is unknown, not zero. Unsupported currencies remain unverified. */
+export interface VerifiedStorePriceEvidence {
+  source: 'apple_signed_transaction' | 'google_order';
+  currency: 'JPY';
+  grossAmountNanos: string;
+  taxAmountNanos: string | null;
+  developerRevenueNanos: string | null;
+  quantity: number;
+  offerDiscountType: 'FREE_TRIAL' | 'PAY_AS_YOU_GO' | 'PAY_UP_FRONT' | null;
+}
+
 export interface VerifiedStorePurchase {
   store: StorePurchaseStore;
   environment: StorePurchaseEnvironment;
@@ -58,6 +71,7 @@ export interface VerifiedStorePurchase {
   isTestPurchase: boolean;
   providerEventType: string;
   providerCompletion: 'none' | 'acknowledge' | 'consume';
+  priceEvidence?: VerifiedStorePriceEvidence;
 }
 
 export interface StorePurchaseTransition {

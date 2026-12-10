@@ -52,6 +52,7 @@ export interface PanelContext {
 }
 
 export interface PanelRepository {
+  bindToTransaction?(client: DatabaseClient): PanelRepository;
   findPageContextByIdAndUserId(
     pageId: string,
     userId: string,
@@ -127,6 +128,10 @@ export class PostgresPanelRepository implements PanelRepository {
     private readonly client: DatabaseClient & TransactionRunner,
     private readonly schemaProfile: RepositorySchemaProfile = CANONICAL_REPOSITORY_SCHEMA_PROFILE,
   ) {}
+
+  public bindToTransaction(client: DatabaseClient): PanelRepository {
+    return new PostgresPanelRepository({ query: client.query.bind(client), transaction: async (work) => work(client) }, this.schemaProfile);
+  }
 
   private async runExplicitWrite<T>(
     userId: string,

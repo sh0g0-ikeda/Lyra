@@ -364,12 +364,156 @@ export const DEPLOYMENT_DATA_INVARIANT_QUERIES: readonly DeploymentDataInvariant
   },
 ];
 
+export const ORIHIME_BUDGET_DEPLOYMENT_DATA_INVARIANT_QUERIES: readonly DeploymentDataInvariantQuery[] = [
+  {
+    name: 'orihime_budget.initial_grant',
+    sql: `SELECT account.id::text AS id FROM orihime_budget_accounts account
+      LEFT JOIN orihime_budget_funding_lots lot ON lot.account_id=account.id AND lot.funding_kind='promo_initial'
+      GROUP BY account.id HAVING COUNT(lot.id) <> 1 ORDER BY account.id LIMIT $1`,
+  },
+  {
+    name: 'orihime_budget.funding_scope',
+    sql: `SELECT lot.id::text AS id FROM orihime_budget_funding_lots lot
+      INNER JOIN orihime_budget_accounts account ON account.id=lot.account_id
+      INNER JOIN credit_ledger ledger ON ledger.id=lot.source_credit_ledger_id
+      WHERE lot.source_credit_ledger_id IS NOT NULL AND NOT (
+        (account.organization_id IS NULL AND ledger.organization_id IS NULL AND ledger.user_id=account.user_id)
+        OR (account.organization_id IS NOT NULL AND ledger.organization_id=account.organization_id)
+      ) ORDER BY lot.id LIMIT $1`,
+  },
+  {
+    name: 'orihime_budget.funding_conservation',
+    sql: `SELECT lot.id::text AS id FROM orihime_budget_funding_lots lot
+      LEFT JOIN orihime_budget_reservation_allocations allocation ON allocation.funding_lot_id=lot.id
+      LEFT JOIN orihime_budget_reservations reservation ON reservation.id=allocation.reservation_id
+      GROUP BY lot.id HAVING lot.minted_cost_cap_micro_jpy <>
+        lot.available_cost_cap_micro_jpy
+        + COALESCE(SUM(allocation.reserved_micro_jpy-allocation.settled_micro_jpy)
+          FILTER (WHERE reservation.status IN ('reserved','held')),0)
+        + COALESCE(SUM(allocation.settled_micro_jpy)
+          FILTER (WHERE reservation.status='settled'),0)
+      ORDER BY lot.id LIMIT $1`,
+  },
+  {
+    name: 'orihime_budget.reservation_allocations',
+    sql: `SELECT reservation.id::text AS id FROM orihime_budget_reservations reservation
+      LEFT JOIN orihime_budget_reservation_allocations allocation ON allocation.reservation_id=reservation.id
+      GROUP BY reservation.id HAVING
+        COALESCE(SUM(allocation.reserved_micro_jpy),0) <> reservation.maximum_cost_micro_jpy
+        OR (reservation.status='settled' AND COALESCE(SUM(allocation.settled_micro_jpy),0) <> reservation.actual_cost_micro_jpy)
+        OR (reservation.status<>'settled' AND COALESCE(SUM(allocation.settled_micro_jpy),0) <> 0)
+      ORDER BY reservation.id LIMIT $1`,
+  },
+  {
+    name: 'orihime_budget.step_provider_result_scope',
+    sql: `SELECT result.step_id::text AS id FROM orihime_step_provider_results result
+      INNER JOIN orihime_budget_reservations reservation ON reservation.id=result.reservation_id
+      INNER JOIN orihime_budget_accounts account ON account.id=reservation.account_id
+      INNER JOIN agent_run_steps step ON step.id=result.step_id
+      INNER JOIN agent_runs run ON run.id=step.run_id
+      INNER JOIN agent_chat_messages message ON message.id=run.request_message_id
+      WHERE result.reservation_id IS NOT NULL AND (
+        reservation.run_id IS DISTINCT FROM step.run_id
+        OR reservation.call_id IS DISTINCT FROM ('step:' || result.step_id::text || ':' || result.request_hash || ':' || result.occurrence::text)
+        OR message.context->>'origin' IS DISTINCT FROM 'orihime_v2'
+        OR NOT ((run.organization_id IS NULL AND account.organization_id IS NULL AND account.user_id=run.actor_user_id)
+          OR (run.organization_id IS NOT NULL AND account.organization_id=run.organization_id AND account.user_id IS NULL))
+        OR (reservation.status='settled' AND (
+          reservation.actual_cost_micro_jpy IS DISTINCT FROM result.actual_cost_micro_jpy
+          OR reservation.usage_metadata IS DISTINCT FROM result.usage_metadata
+          OR reservation.provider_request_id IS DISTINCT FROM result.provider_request_id
+        ))
+      ) ORDER BY result.step_id LIMIT $1`,
+  },
+  {
+    name: 'orihime_budget.job_provider_result_scope',
+    sql: `SELECT result.job_id::text AS id FROM orihime_job_provider_results result
+      INNER JOIN orihime_budget_reservations reservation ON reservation.id=result.reservation_id
+      WHERE result.reservation_id IS NOT NULL AND (
+        NOT EXISTS (
+          SELECT 1 FROM agent_run_steps step
+          INNER JOIN agent_step_generation_jobs link ON link.step_id=step.id
+          WHERE step.run_id=reservation.run_id AND link.job_id=result.job_id
+        )
+        OR (reservation.status='settled' AND (
+          reservation.actual_cost_micro_jpy IS DISTINCT FROM result.actual_cost_micro_jpy
+          OR reservation.usage_metadata IS DISTINCT FROM result.usage_metadata
+          OR reservation.provider_request_id IS DISTINCT FROM result.provider_request_id
+        ))
+      ) ORDER BY result.job_id LIMIT $1`,
+  },
+];
+
+export const STRIPE_CREDIT_GRANT_EVIDENCE_DATA_INVARIANT_QUERIES: readonly DeploymentDataInvariantQuery[] = [
+  {
+    name: 'credit_ledger.type',
+    sql: `SELECT id::text AS id FROM credit_ledger WHERE
+      type NOT IN ('signup_bonus','monthly_grant','purchase','purchased_grant','purchase_reversal','consume','refund')
+      OR (type='purchased_grant' AND organization_id IS NULL) ORDER BY id LIMIT $1`,
+  },
+  {
+    name: 'credit_ledger.amount_sign',
+    sql: `SELECT id::text AS id FROM credit_ledger WHERE NOT (
+      (type IN ('consume','purchase_reversal') AND amount < 0)
+      OR (type IN ('signup_bonus','monthly_grant','purchase','purchased_grant','refund') AND amount > 0)
+    ) ORDER BY id LIMIT $1`,
+  },
+  {
+    name: 'stripe_credit_grant_evidence.verified_sources',
+    sql: `SELECT evidence.credit_ledger_id::text AS id FROM stripe_credit_grant_evidence evidence
+      LEFT JOIN credit_ledger ledger ON ledger.id=evidence.credit_ledger_id
+      LEFT JOIN payment_records payment ON payment.id=evidence.payment_record_id
+      LEFT JOIN processed_stripe_events event ON event.stripe_event_id=evidence.stripe_event_id
+      WHERE ledger.id IS NULL OR payment.id IS NULL OR event.stripe_event_id IS NULL
+        OR ledger.stripe_event_id IS DISTINCT FROM evidence.stripe_event_id
+        OR ledger.mobile_store_event_key IS NOT NULL
+        OR ledger.user_id IS DISTINCT FROM payment.user_id
+        OR ledger.organization_id IS DISTINCT FROM payment.organization_id
+        OR ledger.amount IS DISTINCT FROM evidence.granted_credits
+        OR payment.granted_credits IS DISTINCT FROM evidence.granted_credits
+        OR payment.amount_jpy IS DISTINCT FROM evidence.amount_jpy
+        OR payment.credit_bucket IS DISTINCT FROM evidence.credit_bucket
+        OR payment.kind IS DISTINCT FROM evidence.payment_kind
+        OR payment.status IS DISTINCT FROM 'paid'
+        OR NOT (
+          (evidence.credit_bucket='monthly' AND ledger.type='monthly_grant')
+          OR (evidence.credit_bucket='purchased' AND (
+            (ledger.organization_id IS NULL AND ledger.type='purchase')
+            OR (ledger.organization_id IS NOT NULL AND ledger.type='purchased_grant')
+          ))
+        )
+        OR NOT (
+          (evidence.external_type='checkout'
+            AND payment.stripe_checkout_session_id IS NOT DISTINCT FROM evidence.external_id
+            AND payment.stripe_invoice_id IS NULL
+            AND event.event_type IN ('checkout.session.completed','checkout.session.async_payment_succeeded'))
+          OR (evidence.external_type='invoice'
+            AND payment.stripe_invoice_id IS NOT DISTINCT FROM evidence.external_id
+            AND payment.stripe_checkout_session_id IS NULL AND event.event_type='invoice.paid')
+        )
+      ORDER BY evidence.credit_ledger_id LIMIT $1`,
+  },
+];
+
 export async function checkDeploymentDataInvariants(
   database: DatabaseClient,
 ): Promise<DeploymentDataInvariantReport> {
   const violations: DeploymentDataInvariantViolation[] = [];
+  const budgetTable = await database.query<InvariantRow>(
+    "SELECT to_regclass(quote_ident(current_schema()) || '.orihime_budget_accounts')::text AS id",
+  );
+  let queries = budgetTable.rows[0]?.id === null || budgetTable.rows[0]?.id === undefined
+    ? [...DEPLOYMENT_DATA_INVARIANT_QUERIES]
+    : [...DEPLOYMENT_DATA_INVARIANT_QUERIES, ...ORIHIME_BUDGET_DEPLOYMENT_DATA_INVARIANT_QUERIES];
+  const stripeEvidenceTable = await database.query<InvariantRow>(
+    "SELECT to_regclass(quote_ident(current_schema()) || '.stripe_credit_grant_evidence')::text AS id",
+  );
+  if (stripeEvidenceTable.rows[0]?.id !== null && stripeEvidenceTable.rows[0]?.id !== undefined) {
+    const replaced = new Set(STRIPE_CREDIT_GRANT_EVIDENCE_DATA_INVARIANT_QUERIES.map((query) => query.name));
+    queries = [...queries.filter((query) => !replaced.has(query.name)), ...STRIPE_CREDIT_GRANT_EVIDENCE_DATA_INVARIANT_QUERIES];
+  }
 
-  for (const query of DEPLOYMENT_DATA_INVARIANT_QUERIES) {
+  for (const query of queries) {
     const result = await database.query<InvariantRow>(query.sql, [SAMPLE_LIMIT]);
     if (result.rows.length === 0) {
       continue;
@@ -383,7 +527,7 @@ export async function checkDeploymentDataInvariants(
 
   return {
     ok: violations.length === 0,
-    checkedCount: DEPLOYMENT_DATA_INVARIANT_QUERIES.length,
+    checkedCount: queries.length,
     violations,
   };
 }

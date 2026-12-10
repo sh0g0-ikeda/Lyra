@@ -1,9 +1,11 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as Notifications from 'expo-notifications';
+import { AppState } from 'react-native';
 
-import { navigateToLegacyTarget } from '@/navigation/navigationRef';
+import { navigateToPushTarget } from '@/navigation/navigationRef';
 import { handlePushNavigation } from '@/lib/pushNavigation';
 import { registerPushNotifications } from '@/lib/pushNotifications';
+import { AgentApi, type AgentRequestTransport } from '@/lib/agentApi';
 import { useAppState } from '@/state/appState';
 
 Notifications.setNotificationHandler({
@@ -18,12 +20,37 @@ Notifications.setNotificationHandler({
 export function PushNotificationCoordinator(): null {
   const { api, language, updateSelection } = useAppState();
   const processedResponseIds = useRef(new Set<string>());
+  const capabilityRequestVersion = useRef(0);
+  const [agentPushCapability, setAgentPushCapability] = useState<{ api: unknown; enabled: boolean }>({ api: null, enabled: false });
+  const agentApi = useMemo(() => {
+    const transportOwner = api as unknown as { agentRequest: AgentRequestTransport };
+    return new AgentApi(transportOwner.agentRequest.bind(transportOwner), null);
+  }, [api]);
+  const refreshAgentPushCapability = useCallback(async (): Promise<void> => {
+    const requestVersion = ++capabilityRequestVersion.current;
+    const capabilities = await agentApi.getCapabilities().catch(() => null);
+    if (capabilityRequestVersion.current !== requestVersion) return;
+    setAgentPushCapability({ api, enabled: (capabilities?.enabled === true || capabilities?.drain_enabled === true) && capabilities.contract_version === 1 });
+  }, [agentApi, api]);
+
+  useEffect(() => {
+    void refreshAgentPushCapability();
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') void refreshAgentPushCapability();
+    });
+    return () => {
+      capabilityRequestVersion.current += 1;
+      subscription.remove();
+    };
+  }, [refreshAgentPushCapability]);
 
   useEffect(() => {
     let active = true;
     let removeTokenListener: (() => void) | null = null;
 
-    void registerPushNotifications(api, language)
+    // A replaced authenticated API must never inherit the previous session's flag.
+    const agentPushEnabled = agentPushCapability.api === api && agentPushCapability.enabled;
+    void registerPushNotifications(api, language, { workChatAgentV1: agentPushEnabled, isActive: () => active })
       .then((registration) => {
         if (!active) {
           registration?.removeTokenListener();
@@ -46,7 +73,7 @@ export function PushNotificationCoordinator(): null {
           getJob: (jobId, organizationId) =>
             api.getJob(jobId, organizationId),
           updateSelection,
-          navigate: navigateToLegacyTarget
+          navigate: navigateToPushTarget
         }
       );
       if (navigated) {
@@ -70,7 +97,7 @@ export function PushNotificationCoordinator(): null {
       removeTokenListener?.();
       responseSubscription.remove();
     };
-  }, [api, language, updateSelection]);
+  }, [agentPushCapability, api, language, updateSelection]);
 
   return null;
 }

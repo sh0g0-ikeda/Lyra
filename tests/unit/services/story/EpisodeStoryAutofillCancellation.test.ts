@@ -148,6 +148,26 @@ class FakeLegacyAttemptPort implements LegacyEpisodeStoryAutofillAttemptPort {
 }
 
 describe('EpisodeStoryAutofillWorkerService cancellation', () => {
+  it('Orihime予算待ちはgeneric失敗にせずSQS再配信を要求する', async () => {
+    const repository = new FakeExecutionRepository();
+    const pageService = new ControlledPageService();
+    const execution = { run: async () => ({ status: 'deferred' as const }) };
+    const worker = new EpisodeStoryAutofillWorkerService(
+      repository,
+      pageService,
+      true,
+      undefined,
+      execution,
+    );
+
+    await expect(worker.processJob('job-1')).resolves.toEqual({
+      status: 'retry',
+      reason: 'Orihime creative job is waiting for budget',
+    });
+    expect(pageService.autofillCalls).toBe(0);
+    expect(repository.failed).toBe(false);
+  });
+
   it.each([
     ['falseを返す', false],
     ['例外を投げる', new Error('database unavailable')],

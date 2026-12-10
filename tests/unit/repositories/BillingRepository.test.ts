@@ -2,12 +2,14 @@ import type { QueryResult, QueryResultRow } from 'pg';
 import { describe, expect, it } from 'vitest';
 import type { DatabaseClient } from '../../../src/lib/db.js';
 import { PostgresBillingRepository } from '../../../src/repositories/BillingRepository.js';
+import { ConflictError } from '../../../src/domain/errors/index.js';
 
 class QueryCapturingClient implements DatabaseClient {
   public queries: string[] = [];
   public values: Array<readonly unknown[] | undefined> = [];
   public rowCount = 1;
   public rows: QueryResultRow[] = [];
+  public results: Array<{ rows: QueryResultRow[]; rowCount?: number }> = [];
 
   public async query<T extends QueryResultRow = QueryResultRow>(
     text: string,
@@ -16,12 +18,13 @@ class QueryCapturingClient implements DatabaseClient {
     this.queries.push(text);
     this.values.push(values);
 
+    const scripted = this.results.shift();
     return {
       command: 'SELECT',
-      rowCount: this.rowCount,
+      rowCount: scripted?.rowCount ?? this.rowCount,
       oid: 0,
       fields: [],
-      rows: this.rows as T[],
+      rows: (scripted?.rows ?? this.rows) as T[],
     };
   }
 
@@ -287,6 +290,71 @@ describe('PostgresBillingRepository', () => {
     );
 
     expect(inserted).toBe(false);
+  });
+
+  it('063証跡tableがない旧schemaではStripe grant記録を安全に省略する', async () => {
+    const client = new QueryCapturingClient();
+    client.results = [{ rows: [{ relation: null }] }];
+    const repository = new PostgresBillingRepository(client, client);
+    await expect(repository.recordStripeCreditGrantEvidence({ stripeEventId: 'evt-1',
+      externalId: { type: 'checkout', id: 'cs-1' }, userId: 'user-1', organizationId: null }, client))
+      .resolves.toBeUndefined();
+    expect(client.queries).toHaveLength(1);
+    expect(client.queries[0]).toContain("quote_ident(current_schema()) || '.stripe_credit_grant_evidence'");
+  });
+
+  it('personal checkoutを同scope・同bucket・同額のledger/paymentへ一意に結ぶ', async () => {
+    const client = new QueryCapturingClient();
+    const evidence = { credit_ledger_id: 'ledger-1', payment_record_id: 'payment-1',
+      stripe_event_id: 'evt-1', amount_jpy: 2000, granted_credits: 50,
+      credit_bucket: 'purchased', payment_kind: 'credit_purchase', external_type: 'checkout', external_id: 'cs-1' };
+    client.results = [
+      { rows: [{ relation: 'stripe_credit_grant_evidence' }] },
+      { rows: [evidence] },
+      { rows: [evidence], rowCount: 1 },
+    ];
+    const repository = new PostgresBillingRepository(client, client);
+    await repository.recordStripeCreditGrantEvidence({ stripeEventId: 'evt-1',
+      externalId: { type: 'checkout', id: 'cs-1' }, userId: 'user-1', organizationId: null }, client);
+    expect(client.queries[1]).toContain('payment.stripe_checkout_session_id=$4');
+    expect(client.queries[1]).toContain("ledger.type='monthly_grant'");
+    expect(client.queries[1]).toContain("THEN 'purchase' ELSE 'purchased_grant'");
+    expect(client.values[1]).toEqual(['evt-1', 'user-1', null, 'cs-1']);
+    expect(client.queries[2]).toContain('INSERT INTO stripe_credit_grant_evidence');
+  });
+
+  it('organization invoiceの同一証跡再実行は同じbindingだけを冪等成功にする', async () => {
+    const client = new QueryCapturingClient();
+    const evidence = { credit_ledger_id: 'ledger-org', payment_record_id: 'payment-org',
+      stripe_event_id: 'evt-org', amount_jpy: 10000, granted_credits: 500,
+      credit_bucket: 'monthly', payment_kind: 'subscription', external_type: 'invoice', external_id: 'in-org' };
+    client.results = [
+      { rows: [{ relation: 'stripe_credit_grant_evidence' }] },
+      { rows: [evidence] },
+      { rows: [], rowCount: 0 },
+      { rows: [evidence] },
+    ];
+    const repository = new PostgresBillingRepository(client, client);
+    await expect(repository.recordStripeCreditGrantEvidence({ stripeEventId: 'evt-org',
+      externalId: { type: 'invoice', id: 'in-org' }, userId: 'actor-1', organizationId: 'org-1' }, client))
+      .resolves.toBeUndefined();
+    expect(client.queries[1]).toContain('payment.stripe_invoice_id=$4');
+    expect(client.values[1]).toEqual(['evt-org', 'actor-1', 'org-1', 'in-org']);
+    expect(client.queries[3]).toContain('credit_ledger_id=$1::uuid OR payment_record_id=$2::uuid');
+  });
+
+  it('候補が複数または既存bindingが異なる場合はwebhook transactionを失敗させる', async () => {
+    const client = new QueryCapturingClient();
+    const candidate = { credit_ledger_id: 'ledger-1', payment_record_id: 'payment-1',
+      amount_jpy: 2000, granted_credits: 50, credit_bucket: 'purchased', payment_kind: 'credit_purchase' };
+    client.results = [
+      { rows: [{ relation: 'stripe_credit_grant_evidence' }] },
+      { rows: [candidate, { ...candidate, credit_ledger_id: 'ledger-2' }] },
+    ];
+    const repository = new PostgresBillingRepository(client, client);
+    await expect(repository.recordStripeCreditGrantEvidence({ stripeEventId: 'evt-1',
+      externalId: { type: 'checkout', id: 'cs-1' }, userId: 'user-1', organizationId: null }, client))
+      .rejects.toBeInstanceOf(ConflictError);
   });
 
   it('processed event を読み取り確認する', async () => {

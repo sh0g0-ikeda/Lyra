@@ -128,7 +128,7 @@ beforeEach(() => {
   openUrl.mockResolvedValue(undefined); generatePageSkeleton.mockResolvedValue({ job_id: 'skeleton-job', queued: true, story_plan_applied: false }); autofillStory.mockResolvedValue({ job_id: 'autofill-job', queued: true }); replaceFrames.mockResolvedValue({ frames });
   getPages.mockImplementation(async () => ({ pages: queryData.pages.pages.flatMap((entry) => entry.pages) }));
   invalidateQueries.mockResolvedValue(undefined);
-  moreEntities=false; page.layout_config={}; queryData.pages={pages:[{pages:[page]}],pageParams:[null]}; queryData.panels={panels}; queryData.frames={frames}; queryData.entities.pages=[{entities:[]}]; panels[0].entities=[]; panels[0].dialogue=[];
+  moreEntities=false; page.layout_config={}; page.updated_at='revision'; queryData.pages={pages:[{pages:[page]}],pageParams:[null]}; queryData.panels={panels}; queryData.frames={frames}; queryData.entities.pages=[{entities:[]}]; panels[0].entities=[]; panels[0].dialogue=[]; panels[0].situation_text=null; panels[0].updated_at='';
   skeletonCapability = { preserve_generated_images: true };
 });
 afterEach(async () => { await act(async () => root?.unmount()); });
@@ -355,6 +355,57 @@ describe('実際のPagesScreenの工程構成', () => {
     });
     expect(typeof registration?.save).toBe('function');
     expect(typeof registration?.discard).toBe('function');
+  });
+  it('未編集ページはagent更新後のserver snapshotへ同期する', async () => {
+    await act(async () => { root = create(<PagesScreen />); });
+    const style = (): ReactTestRenderer['root'] => root!.root.findAllByType('field').find((node) => node.props.label === '参考にしたい作品・画風')!;
+
+    page.layout_config = { style_reference: { title: 'Agent style', notes: null } };
+    page.updated_at = 'agent-revision';
+    await act(async () => { root!.update(<PagesScreen />); });
+
+    expect(style().props.value).toBe('Agent style');
+    expect(dirtyRegistration.mock.lastCall?.[0]).toMatchObject({ dirty: false });
+  });
+  it('ページのlocal編集はagent更新後も保持する', async () => {
+    await act(async () => { root = create(<PagesScreen />); });
+    const style = (): ReactTestRenderer['root'] => root!.root.findAllByType('field').find((node) => node.props.label === '参考にしたい作品・画風')!;
+    await act(async () => style().props.onChangeText('Local style'));
+
+    page.layout_config = { style_reference: { title: 'Agent style', notes: null } };
+    page.updated_at = 'agent-revision';
+    await act(async () => { root!.update(<PagesScreen />); });
+
+    expect(style().props.value).toBe('Local style');
+    expect(dirtyRegistration.mock.lastCall?.[0]).toMatchObject({ dirty: true });
+    await act(async () => { await dirtyRegistration.mock.lastCall?.[0].save().catch(() => undefined); });
+    expect(action).not.toHaveBeenCalled();
+  });
+  it('未編集コマはagent更新後のserver snapshotへ同期する', async () => {
+    await act(async () => { root = create(<PagesScreen />); });
+    const situation = (): React.ReactElement<Record<string, unknown>> => {
+      const section = root!.root.findByType('PanelEditorSections').props.sections.situationAndBackground as React.ReactElement<{ children: React.ReactNode }>;
+      return React.Children.toArray(section.props.children).filter((child): child is React.ReactElement<Record<string, unknown>> => React.isValidElement(child)).find((child) => child.props.label === '状況')!;
+    };
+    queryData.panels = { panels: [{ ...panels[0], situation_text: 'Agent panel', updated_at: 'agent-panel-revision' }] };
+    await act(async () => { root!.update(<PagesScreen />); });
+
+    expect(situation().props.value).toBe('Agent panel');
+    expect(dirtyRegistration.mock.lastCall?.[0]).toMatchObject({ dirty: false });
+  });
+  it('コマのlocal編集はagent更新後も保持しserver競合時は保存しない', async () => {
+    await act(async () => { root = create(<PagesScreen />); });
+    const situation = (): React.ReactElement<Record<string, unknown>> => {
+      const section = root!.root.findByType('PanelEditorSections').props.sections.situationAndBackground as React.ReactElement<{ children: React.ReactNode }>;
+      return React.Children.toArray(section.props.children).filter((child): child is React.ReactElement<Record<string, unknown>> => React.isValidElement(child)).find((child) => child.props.label === '状況')!;
+    };
+    await act(async () => situation().props.onChangeText?.('Local panel'));
+    queryData.panels = { panels: [{ ...panels[0], situation_text: 'Agent panel', updated_at: 'agent-panel-revision' }] };
+    await act(async () => { root!.update(<PagesScreen />); });
+
+    expect(situation().props.value).toBe('Local panel');
+    await act(async () => { await root!.root.findByProps({ testID: 'panel-save' }).props.onPress(); });
+    expect(action).not.toHaveBeenCalled();
   });
   it('遷移前にページdraftを保存すると保存済み値へ同期してdirtyを解消する', async () => {
     action.mockImplementation(async (_pageId: string, payload: { style_reference: { title: string; notes: string | null } | null }) => {

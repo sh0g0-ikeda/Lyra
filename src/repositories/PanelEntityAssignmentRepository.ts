@@ -43,6 +43,7 @@ export type ConditionalPanelEntityAssignmentResult =
     };
 
 export interface PanelEntityAssignmentRepository {
+  bindToTransaction?(client: DatabaseClient): PanelEntityAssignmentRepository;
   findPanelContextByIdAndUserId(
     panelId: string,
     userId: string,
@@ -114,6 +115,10 @@ export class PostgresPanelEntityAssignmentRepository implements PanelEntityAssig
     private readonly client: DatabaseClient & TransactionRunner,
     private readonly schemaProfile: RepositorySchemaProfile = CANONICAL_REPOSITORY_SCHEMA_PROFILE,
   ) {}
+
+  public bindToTransaction(client: DatabaseClient): PanelEntityAssignmentRepository {
+    return new PostgresPanelEntityAssignmentRepository({ query: client.query.bind(client), transaction: async (work) => work(client) }, this.schemaProfile);
+  }
 
   private async runExplicitWrite<T>(
     userId: string,
