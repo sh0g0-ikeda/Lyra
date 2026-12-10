@@ -1,4 +1,112 @@
-# Orihime implementation and release verification — 2026-12-10
+# OrihimeAI implementation and release verification — 2026-12-10/11
+
+## Feedback release — 2026-12-11 JST
+
+Application source `b2420b0cc0c4e183b8b89d3200fb75db6c3be683` is deployed,
+OrihimeAI admission is enabled, and APK 1.0.15 (121) is built and verified.
+This section supersedes the pricing and availability statements in the initial
+release record below. Earlier evidence remains historical evidence.
+
+The update fixes credit charging when historical sale evidence is absent, uses
+a 15% API-cost conversion margin, and adds the opt-in 100-credit gauge policy
+(one credit per percentage point). Existing/free credits can fund the gauge;
+historical funding classifications, remaining monetary cost caps and reservations
+are retained. There is no account-specific 872-credit exception or balance rewrite.
+Released clients retain their strict 10-credit/10%-per-credit response contract;
+new clients explicitly request `budget_policy=2`. New runs pin the policy version,
+and preexisting runs default to version 1.
+
+Mobile changes include plain assistant text, four story directions with a free-text
+reply, distinct left/right message colors, the supplied circular portrait, animated
+typing dots, a composer above the tab bar, and a ChatGPT-style circular stop control
+with a dark square. The stop control replaces send, including immediately after a
+run is returned and before polling catches up. Balance is shown inside settings.
+Names and the tab label use OrihimeAI.
+
+Character-image adoption replaces the active reference set with one image; undo
+retains the previous set. Editor operations expose their actual input schemas to
+the agent, including story autofill, and bounded invalid-read/proposal recovery
+uses current context without silently retargeting a write. Historical failures
+included CONFIGURATION_ERROR and NOT_FOUND; the old logs did not retain enough
+provider detail to prove every original cause. Reproducible validation/recovery
+paths were fixed and bounded diagnostics were added without logging conversations
+or images.
+
+### Verification
+
+The final implementation CI passed:
+[run 48566746683](https://github.com/sh0g0-ikeda/Lyra/actions/runs/48566746683).
+It includes 5,481 Vitest tests (29 profile-specific skips), all 1,058 PostgreSQL
+18.3 integration tests, 5,621 Linux Bun 1.4.2 tests, 1,559 Mobile tests in 227 suites,
+18 Web tests, and 106 Playwright checks (five existing feature-flag skips).
+Backend/Web builds, lint, API contracts, both native bundle exports, 78 database
+invariants and Expo doctor (20/20) passed. The local Windows Bun timeout was not
+counted as a pass; the required Linux entrypoint passed on the final source.
+
+Two separately recorded audits against the final server and Mobile source each
+passed 22/22 with zero skips: unchanged 1.0.14 and 1.0.15 editor clients (eight
+checks each), APK 119 (two), and APK 120 chat/wallet (four). They use fresh synthetic
+PostgreSQL data and the real Hono/auth/service/repository paths. Provider, queue
+and storage adapters are substituted. Evidence is in
+`.tmp/feedback-compatibility-final-1-attempt3/receipt.json` and
+`.tmp/feedback-compatibility-final-2-attempt2/receipt.json`; earlier failed attempts
+remain preserved and are not counted.
+
+- Server source digest: `df0540b3d5fdda5eeed1810392f7d9267085274fbf27843deafec41726180785`.
+- Mobile source digest: `cba2d70e54139734ddd0cc3bc0c1636478bc798f8a24ad5a080927606cb4d434`.
+- Application image digest: `sha256:248ea4728339fa82c922b68aeca665fa4990b3fbefc0817a0a963c5470d157df`.
+- Pricing controller digest: `sha256:5e397ed13a0f906074a8480ca1ae5a00eb329a75a5aedeff15033a8ad909ea84`.
+- Active pricing identity: `8fb6af3b866ed514e33464e770157eef98273b78280d91f808e093de53fa8195`.
+
+### Production rollout and recovery boundary
+
+Pricing refresh was paused and new agent admission drained. The dual-compatible
+application was deployed on schema 063, with all previous service tasks retired.
+Migration 064 then committed atomically, moving production history from 67 to 68
+entries; all 78 invariants passed before and after. No existing funding lot or
+reservation values were rewritten. The post-migration checker passed backend-only
+88 and new-mobile 101 checks. Four fresh runtime probes confirmed policy v2 and
+the 1,500-basis-point margin.
+
+The pricing manifest deployments restarted and retired all four provider-capable
+roles after 064. A separate duplicate force deployment was unnecessary. The
+controller image, application image and seed digest were updated together, and
+the active pointer was changed using an ETag comparison. Admission was enabled
+only after the role checks. The controller qualification and one-shot refresh
+passed; its six-hour schedule is enabled.
+
+Final definitions are API 203, generation 123, agent-generation 5, agent 5,
+account-deletion 11 (kept at zero), and pricing-refresh 3. All five services are
+stable with the intended application image; all running application tasks started
+after the migration. Health/readiness returned the expected JSON with HTTP 200.
+Ordinary work and both old/new wallet endpoints still require authentication
+(HTTP 401 without credentials). The released Mobile Cognito client and separate
+Web client remain configured. Staging services remain at zero; no staging resource
+was started.
+
+After 064, the pre-feedback binary cannot be used as a simple rollback because its
+schema attestation does not recognize 064. Recovery must use a dual-compatible
+image or disable/drain agent admission while preserving the ordinary editor. Do
+not remove the migration/history or remint existing balances. Operator-only rollout
+receipts and the final verification are under `.tmp/feedback-release/`.
+
+### APK
+
+[Download APK 1.0.15 (121)](https://expo.dev/artifacts/eas/bfvJ2E-wL4dN1qzu06Bu27Z0W6EYDTvFBCgmf1Kx24I.apk).
+EAS build `12f6b502-245b-4d23-b82f-2266159063f6` matches the implementation source.
+The upload archive contained 266 verified Mobile/shared-image files and excluded
+server sources and secrets. The APK package is `com.lyra.mobile`; its signature
+matches APK 120, and production Mobile API/Cognito, Hermes content, supplied
+portrait asset hash and new feature strings were verified. The internal channel
+`work-chat-agent-apk-20261209` has no OTA update groups at verification time.
+
+APK SHA-256: `4d7893e31019698001c0d107ac48c0ae81d4c5c7b69370da0cbf1fc2203ff103`.
+The APK and verification receipts are saved in
+`C:/Users/shogo/Lyra/artifacts/orihimeai-feedback-20261211/`.
+No physical-device installation or complete live-provider creative session is
+claimed. No store submission, OTA publication or PR merge was performed.
+
+## Initial release record — 2026-12-10
 
 ## Result
 
