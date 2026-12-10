@@ -97,7 +97,8 @@ async function roleTasks(aws,cluster,name) {
 async function describedTaskDefinition(aws,taskDefinition) {
   const described=await aws('ecs','describe-task-definition',{taskDefinition,include:['TAGS']});
   if(!described.taskDefinition||!Array.isArray(described.tags))fail('TASK_DEFINITION_EVIDENCE_INCOMPLETE');
-  return {...described.taskDefinition,tags:described.tags};
+  // ECS returns [] for untagged definitions, but rejects an empty Tags request.
+  return {...described.taskDefinition,...(described.tags.length ? {tags:described.tags} : {})};
 }
 
 function stable(service) {

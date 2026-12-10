@@ -1,10 +1,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseEcbFx, decideRefresh, canReplaceLease, createEcsAdapter, assertActiveRoles, refreshSafetyReason } from './orihime-pricing-refresh.mjs';
+import { parseEcbFx, decideRefresh, canReplaceLease, createEcsAdapter, assertActiveRoles, refreshSafetyReason, readRoles } from './orihime-pricing-refresh.mjs';
 
 // Design: scheduled verification may only renew reviewed prices. Concurrent
 // deployments and unreadable evidence never authorize a service change.
 const now = new Date('2026-12-10T03:00:00.000Z');
+test('既存taskのタグが空ならECS登録で拒否される空配列を省略し、既存タグは保持する', async () => {
+  const names=['lyra-prod-api','lyra-prod-worker','lyra-prod-agent-generation','lyra-prod-agent'];
+  const aws=async (_service,operation,body) => {
+    if(operation==='describe-services')return {failures:[],services:names.map(name=>({serviceName:name,taskDefinition:name,deployments:[{rolloutState:'COMPLETED'}],runningCount:1,desiredCount:1,pendingCount:0}))};
+    if(operation==='describe-task-definition')return {taskDefinition:{family:body.taskDefinition,containerDefinitions:[{name:'app',image:'pinned',environment:[]}]},tags:body.taskDefinition==='lyra-prod-agent'?[{key:'release',value:'existing'}]:[]};
+    throw new Error('UNEXPECTED_CALL');
+  };
+  const roles=await readRoles(aws,'lyra-prod','pinned');
+  assert.equal(Object.hasOwn(roles.api.taskDefinition,'tags'),false);
+  assert.equal(Object.hasOwn(roles.generation.taskDefinition,'tags'),false);
+  assert.deepEqual(roles.agent.taskDefinition.tags,[{key:'release',value:'existing'}]);
+});
 const xml = `<Envelope><Cube><Cube time='2026-12-09'><Cube currency='USD' rate='1.0880'/><Cube currency='JPY' rate='175.38'/></Cube></Cube></Envelope>`;
 test('ECBのクロスレートを切り上げ、重複と古い日付を拒否する', () => {
   assert.equal(parseEcbFx(xml, now).observedMicroJpyPerUsd, 161194853);
