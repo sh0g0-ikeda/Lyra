@@ -38,7 +38,18 @@ describe('AgentApi', () => {
   it('履歴cursorを組織スコープ付きで次ページへ送る', async () => {
     const request = vi.fn().mockResolvedValue({ chat: { id, work_id: id, scope: { type: 'work', id }, created_at: '2026-12-09T00:00:00.000Z', updated_at: '2026-12-09T00:00:00.000Z', max_self_regenerations: 2 }, messages: [], runs: [], artifacts: [], next_cursor: null });
     await new AgentApi(request, 'org').getMessages(id, 'older-token');
-    expect(request.mock.calls[0]?.[0]).toBe(`/api/agent/v2/chats/${id}/messages?limit=100&cursor=older-token&organization_id=org`);
+    expect(request.mock.calls[0]?.[0]).toBe(`/api/agent/v2/chats/${id}/messages?limit=100&choice_details=1&cursor=older-token&organization_id=org`);
+  });
+
+  it('選択カード詳細を後方互換の追加fieldとして受け取る', async () => {
+    const request = vi.fn().mockResolvedValue({
+      chat: { id, work_id: id, scope: { type: 'work', id }, created_at: '2026-12-09T00:00:00.000Z', updated_at: '2026-12-09T00:00:00.000Z', max_self_regenerations: 2 },
+      messages: [], runs: [], artifacts: [], next_cursor: null,
+      choice_cards: [{ id, run_id: id, version: 2, digest: 'a'.repeat(64), prompt: '選んでください', options: [{ id, label: '夜' }, { id: '22222222-2222-4222-8222-222222222222', label: '朝' }], expires_at: '2026-12-09T00:00:00.000Z', message_id: id, answered: true, selected_option_id: id }],
+    });
+    await expect(new AgentApi(request, null).getMessages(id)).resolves.toMatchObject({
+      choice_cards: [{ message_id: id, answered: true, selected_option_id: id }],
+    });
   });
 
   it('選択肢の決定はv2 decisionへrevisionとdigestと冪等keyを送る', async () => {
@@ -54,6 +65,12 @@ describe('AgentApi', () => {
     const request = vi.fn().mockResolvedValue({ run: {} });
     await new AgentApi(request, null).replyToChoice(cardId, { text: '月明かりの雰囲気で', expected_version: 3, choice_digest: 'b'.repeat(64), idempotency_key: id });
     expect(request).toHaveBeenCalledWith(`/api/agent/v2/choices/${cardId}/reply`, expect.anything(), { method: 'POST', body: { text: '月明かりの雰囲気で', expected_version: 3, choice_digest: 'b'.repeat(64), idempotency_key: id } });
+  });
+
+  it('会話resetは確認済み本文と同じ冪等keyを送る', async () => {
+    const request = vi.fn().mockResolvedValue({ chat: { id, work_id: id, scope: { type: 'work', id }, created_at: '2026-12-09T00:00:00.000Z', updated_at: '2026-12-09T00:00:00.000Z', max_self_regenerations: 2 } });
+    await new AgentApi(request, 'org').resetChat(id, '22222222-2222-4222-8222-222222222222');
+    expect(request).toHaveBeenCalledWith(`/api/agent/v2/chats/${id}/reset?organization_id=org`, expect.anything(), { method: 'POST', body: { confirm: true, idempotency_key: '22222222-2222-4222-8222-222222222222' } });
   });
 
   it('画像添付はdata URLと用途を検証して送る', async () => {

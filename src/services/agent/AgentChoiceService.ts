@@ -33,6 +33,20 @@ export const agentChoiceCardSchema = storedChoiceCardSchema.transform((card) => 
   expires_at: card.expires_at,
 }));
 export type AgentChoiceCard = z.output<typeof agentChoiceCardSchema>;
+export type AgentChoiceCardDetails = AgentChoiceCard & {
+  message_id: string;
+  answered: boolean;
+  selected_option_id?: string;
+};
+
+const storedChoiceDecisionSchema = z.object({
+  option_id: id.optional(),
+  reply_text: z.string().min(1).max(2000).optional(),
+  value: z.string().min(1).max(2000),
+  version: z.number().int().positive(),
+  digest,
+  idempotency_key: id,
+}).strict().refine((decision) => (decision.option_id === undefined) !== (decision.reply_text === undefined));
 
 export type AgentChoiceDecisionInput = {
   choiceId: string;
@@ -102,6 +116,26 @@ export function projectAgentChoiceCard(context: unknown): AgentChoiceCard | null
   try { value = JSON.parse(raw); } catch { return null; }
   const parsed = agentChoiceCardSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
+}
+
+/** The negotiated v2 view anchors one public card to its assistant message.
+ * Stored command values and free-text replies deliberately never cross this boundary. */
+export function projectAgentChoiceCardDetails(message: Pick<AgentMessageRecord, 'id' | 'context'>): AgentChoiceCardDetails | null {
+  const card = projectAgentChoiceCard(message.context);
+  if (card === null) return null;
+  const rawContext = typeof message.context === 'object' && message.context !== null && !Array.isArray(message.context)
+    ? message.context as Record<string, unknown> : null;
+  const rawDecision = rawContext?.choice_decision;
+  if (typeof rawDecision !== 'string') return { ...card, message_id: message.id, answered: false };
+  let candidate: unknown;
+  try { candidate = JSON.parse(rawDecision); } catch { return { ...card, message_id: message.id, answered: false }; }
+  const decision = storedChoiceDecisionSchema.safeParse(candidate);
+  if (!decision.success) return { ...card, message_id: message.id, answered: false };
+  if (decision.data.option_id === undefined) return { ...card, message_id: message.id, answered: true };
+  if (!card.options.some((option) => option.id === decision.data.option_id)) {
+    return { ...card, message_id: message.id, answered: false };
+  }
+  return { ...card, message_id: message.id, answered: true, selected_option_id: decision.data.option_id };
 }
 
 export function parseStoredAgentChoiceCard(serialized: string): z.infer<typeof storedChoiceCardSchema> {

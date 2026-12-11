@@ -17,6 +17,7 @@ import type {
 import { toAgentProposalDigestPayload } from './AgentRepository.js';
 import { AgentMutationService } from './AgentMutationService.js';
 import { agentCommandApproval } from './AgentCreativeToolRegistry.js';
+import { assertOrihimePageCountPolicy } from '../../domain/agent/OrihimePageCountPolicy.js';
 
 export interface AgentProposalPricingPort {
   quote(input: {
@@ -113,6 +114,9 @@ export class AgentProposalService {
       operation.command.operation === 'update_settings'
       && operation.command.payload.max_self_regenerations > 2)) {
       throw new ValidationError('Orihime v2 allows at most two self-regenerations');
+    }
+    if (input.protocolVersion === 2) {
+      input.plan.operations.forEach((operation) => assertOrihimePageCountPolicy(operation.command));
     }
     if (input.continuationStepId !== undefined) {
       const previous = (await this.repository.listSteps({...input.scope,runId:input.claim.run.id})).find((step) => step.id === input.continuationStepId);

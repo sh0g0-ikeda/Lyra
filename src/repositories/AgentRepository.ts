@@ -31,6 +31,7 @@ interface ChatRow extends QueryResultRow {
   id: string; work_id: string; chapter_id: string | null; episode_id: string | null;
   scope_type: 'work' | 'chapter' | 'episode'; max_self_regenerations: number; settings_version: number;
   created_at: Date; updated_at: Date;
+  retired_at: Date | null;
 }
 interface MessageRow extends QueryResultRow {
   id: string; chat_id: string; sequence: number; role: 'user' | 'assistant' | 'system';
@@ -102,14 +103,14 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
         await client.query(
           `INSERT INTO agent_chats(work_id,chapter_id,episode_id,scope_type,created_by_user_id)
            VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5::uuid)
-           ON CONFLICT (work_id,chapter_id,episode_id) DO NOTHING`,
+           ON CONFLICT (work_id,chapter_id,episode_id) WHERE retired_at IS NULL DO NOTHING`,
           [target.workId, target.chapterId, target.episodeId, input.scope.type, input.actorUserId],
         );
       }
       const result = await client.query<ChatRow>(
         `SELECT * FROM agent_chats
          WHERE work_id=$1::uuid AND chapter_id IS NOT DISTINCT FROM $2::uuid
-           AND episode_id IS NOT DISTINCT FROM $3::uuid`,
+            AND episode_id IS NOT DISTINCT FROM $3::uuid AND retired_at IS NULL`,
         [target.workId, target.chapterId, target.episodeId],
       );
       const row = result.rows[0];
@@ -118,6 +119,75 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
         throw new ConflictError('Agent chat could not be resolved');
       }
       return mapChat(row);
+    });
+  }
+
+  public async resetEpisodeChat(input: AgentActorScope & { chatId: string; idempotencyKey: string }): Promise<AgentChatRecord> {
+    assertUuid(input.chatId, 'Agent chat ID');
+    assertUuid(input.idempotencyKey, 'Agent chat reset idempotency key');
+    return this.database.transaction(async (client) => {
+      // Authorization deliberately precedes receipt lookup so a valid key never
+      // reveals another actor's retired conversation or replacement chat.
+      const chat = await findAuthorizedChatForReset(client, input);
+      if (chat === null || chat.scope_type !== 'episode') throw new NotFoundError('Agent chat not found');
+      if (chat.retired_at !== null) {
+        const replay = await client.query<ChatRow>(`SELECT replacement.* FROM agent_chat_resets receipt
+          JOIN agent_chats replacement ON replacement.id=receipt.new_chat_id AND replacement.retired_at IS NULL
+          WHERE receipt.old_chat_id=$1::uuid AND receipt.actor_user_id=$2::uuid
+            AND receipt.organization_id IS NOT DISTINCT FROM $3::uuid AND receipt.idempotency_key=$4::uuid`,
+        [input.chatId, input.actorUserId, input.organizationId, input.idempotencyKey]);
+        const row = replay.rows[0];
+        if (row === undefined) throw new NotFoundError('Agent chat not found');
+        return mapChat(row);
+      }
+      const reused = await client.query(`SELECT 1 FROM agent_chat_resets WHERE actor_user_id=$1::uuid
+        AND organization_id IS NOT DISTINCT FROM $2::uuid AND idempotency_key=$3::uuid`,
+      [input.actorUserId, input.organizationId, input.idempotencyKey]);
+      if ((reused.rowCount ?? 0) > 0) throw new ConflictError('Agent chat reset idempotency key was reused');
+      const busy = await client.query<{ busy: boolean }>(`SELECT (
+        EXISTS(SELECT 1 FROM agent_runs run WHERE run.chat_id=$1::uuid
+          AND run.status NOT IN ('completed','partially_completed','failed','cancelled'))
+        OR EXISTS(SELECT 1 FROM orihime_budget_reservations reservation JOIN agent_runs run ON run.id=reservation.run_id
+          WHERE run.chat_id=$1::uuid AND reservation.status IN ('reserved','held'))
+        OR EXISTS(SELECT 1 FROM agent_image_artifacts artifact JOIN generation_jobs job ON job.id=artifact.generation_job_id
+          WHERE artifact.chat_id=$1::uuid AND job.status IN ('queued','processing'))
+        OR EXISTS(SELECT 1 FROM agent_run_steps step JOIN agent_runs run ON run.id=step.run_id
+          JOIN agent_step_generation_jobs link ON link.step_id=step.id JOIN generation_jobs job ON job.id=link.job_id
+          WHERE run.chat_id=$1::uuid AND job.status IN ('queued','processing'))
+        OR EXISTS(SELECT 1 FROM agent_generation_quote_receipts receipt
+          JOIN agent_generation_dispatches dispatch ON dispatch.quote_id=receipt.quote_id
+          WHERE receipt.chat_id=$1::uuid AND dispatch.status IN ('pending','dispatching'))
+        OR EXISTS(SELECT 1 FROM agent_run_steps step JOIN agent_runs run ON run.id=step.run_id
+          JOIN episode_export_jobs job ON job.id::text=step.result->>'job_id'
+          WHERE run.chat_id=$1::uuid AND job.status IN ('queued','processing'))
+        OR EXISTS(SELECT 1 FROM agent_image_artifacts artifact
+          WHERE artifact.chat_id=$1::uuid AND artifact.kind='reference' AND artifact.upload_state='pending')
+        OR EXISTS(SELECT 1 FROM agent_image_artifacts artifact
+          JOIN work_storage_operations operation ON operation.id=artifact.id AND operation.work_id=artifact.work_id
+          WHERE artifact.chat_id=$1::uuid AND operation.status IN ('executing','unresolved'))
+        OR EXISTS(SELECT 1 FROM agent_notification_outbox outbox
+          JOIN agent_notification_deliveries delivery ON delivery.outbox_id=outbox.id
+          WHERE outbox.chat_id=$1::uuid AND delivery.status='processing')
+      ) AS busy`, [input.chatId]);
+      if (busy.rows[0]?.busy !== false) {
+        throw new ConflictError('処理を停止し、完了してから会話をリセットしてください。');
+      }
+      await client.query(`UPDATE agent_chats SET retired_at=NOW(),retired_by_user_id=$2::uuid,updated_at=NOW()
+        WHERE id=$1::uuid AND retired_at IS NULL`, [chat.id, input.actorUserId]);
+      const created = await client.query<ChatRow>(`INSERT INTO agent_chats(
+          work_id,chapter_id,episode_id,scope_type,created_by_user_id,max_self_regenerations,settings_version)
+        VALUES($1::uuid,$2::uuid,$3::uuid,'episode',$4::uuid,$5,$6) RETURNING *`,
+      [chat.work_id, chat.chapter_id, chat.episode_id, input.actorUserId, chat.max_self_regenerations, chat.settings_version]);
+      const replacement = created.rows[0];
+      if (replacement === undefined) throw new ConflictError('Agent chat replacement could not be created');
+      await client.query(`INSERT INTO agent_chat_resets(old_chat_id,new_chat_id,actor_user_id,organization_id,idempotency_key)
+        VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid)`,
+      [chat.id, replacement.id, input.actorUserId, input.organizationId, input.idempotencyKey]);
+      await client.query(`UPDATE agent_notification_deliveries delivery SET status='cancelled',lease_token=NULL,locked_at=NULL,
+          error_code='chat_retired',updated_at=NOW()
+        FROM agent_notification_outbox outbox WHERE outbox.id=delivery.outbox_id AND outbox.chat_id=$1::uuid
+          AND delivery.status IN ('pending','processing')`, [chat.id]);
+      return mapChat(replacement);
     });
   }
 
@@ -432,7 +502,7 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
     validateLease(input.workerId, input.leaseDurationMs);
     return this.database.transaction(async (client) => {
       const candidate = await client.query<Pick<RunRow, 'id' | 'chat_id'>>(
-        `SELECT runs.* FROM agent_runs runs JOIN agent_chats claim_chats ON claim_chats.id=runs.chat_id
+        `SELECT runs.* FROM agent_runs runs JOIN agent_chats claim_chats ON claim_chats.id=runs.chat_id AND claim_chats.retired_at IS NULL
           WHERE NOT EXISTS (SELECT 1 FROM agent_run_worker_failures failure
             WHERE failure.run_id=runs.id AND (failure.terminal OR failure.next_attempt_at>NOW())) AND (
            (runs.status='queued'
@@ -454,7 +524,8 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
       const located = candidate.rows[0];
       if (located === undefined) return null;
       const locked = await client.query<RunRow>(
-        `SELECT runs.* FROM agent_runs runs WHERE runs.id=$1::uuid AND
+         `SELECT runs.* FROM agent_runs runs WHERE runs.id=$1::uuid
+          AND EXISTS(SELECT 1 FROM agent_chats current_chat WHERE current_chat.id=runs.chat_id AND current_chat.retired_at IS NULL) AND
           NOT EXISTS (SELECT 1 FROM agent_run_worker_failures failure
             WHERE failure.run_id=runs.id AND (failure.terminal OR failure.next_attempt_at>NOW())) AND (
            (runs.status='queued'
@@ -516,7 +587,7 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
     if(input.pricingVersion.trim().length<1 || input.pricingVersion.length>100)throw new ValidationError('Invalid Orihime pricing recovery version');
     const result=await this.database.query(`WITH candidates AS (
       SELECT runs.id FROM agent_runs runs
-      JOIN agent_chats chats ON chats.id=runs.chat_id JOIN works work ON work.id=chats.work_id
+      JOIN agent_chats chats ON chats.id=runs.chat_id AND chats.retired_at IS NULL JOIN works work ON work.id=chats.work_id
       JOIN users actor ON actor.id=runs.actor_user_id
       JOIN agent_chat_messages request ON request.id=runs.request_message_id
         AND request.chat_id=runs.chat_id AND request.actor_user_id=runs.actor_user_id AND request.role='user'
@@ -672,7 +743,7 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
       INNER JOIN agent_run_steps steps ON steps.id=links.step_id
       INNER JOIN agent_runs runs ON runs.id=steps.run_id
       INNER JOIN agent_chat_messages requests ON requests.id=runs.request_message_id
-      INNER JOIN agent_chats chats ON chats.id=runs.chat_id
+      INNER JOIN agent_chats chats ON chats.id=runs.chat_id AND chats.retired_at IS NULL
       INNER JOIN generation_jobs jobs ON jobs.id=links.job_id
       INNER JOIN works work ON work.id=chats.work_id
       INNER JOIN users actor ON actor.id=runs.actor_user_id
@@ -713,7 +784,7 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
   public async listOrihimeBudgetWaits(input: AgentActorScope & { limit: number; includeBudgetLimit?: boolean }): Promise<string[]> {
     assertLimit(input.limit, 100);
     const result = await this.database.query<{ id: string }>(`SELECT runs.id FROM agent_runs runs
-      INNER JOIN agent_chats chats ON chats.id=runs.chat_id
+      INNER JOIN agent_chats chats ON chats.id=runs.chat_id AND chats.retired_at IS NULL
       INNER JOIN works authorized_works ON authorized_works.id=chats.work_id
       INNER JOIN users authorized_actor ON authorized_actor.id=$1::uuid
       LEFT JOIN organizations authorized_org ON authorized_org.id=authorized_works.organization_id
@@ -1346,11 +1417,35 @@ async function findAuthorizedTarget(
 }
 
 function authorizedWorkJoins(workReference: string): string {
-  return `INNER JOIN works authorized_works ON authorized_works.id=${workReference}.work_id
+  return `INNER JOIN works authorized_works ON authorized_works.id=${workReference}.work_id AND ${workReference}.retired_at IS NULL
     INNER JOIN users authorized_actor ON authorized_actor.id=$2::uuid
     LEFT JOIN organizations authorized_org ON authorized_org.id=authorized_works.organization_id
     LEFT JOIN organization_members authorized_member
       ON authorized_member.organization_id=authorized_works.organization_id AND authorized_member.user_id=$2::uuid`;
+}
+
+async function findAuthorizedChatForReset(
+  client: DatabaseClient,
+  input: AgentActorScope & { chatId: string },
+): Promise<(ChatRow & { retired_at: Date | null }) | null> {
+  const authorized = await client.query<{ work_id: string }>(
+    `SELECT chats.* FROM agent_chats chats
+     INNER JOIN works authorized_works ON authorized_works.id=chats.work_id
+     INNER JOIN users authorized_actor ON authorized_actor.id=$2::uuid
+     LEFT JOIN organizations authorized_org ON authorized_org.id=authorized_works.organization_id
+     LEFT JOIN organization_members authorized_member
+       ON authorized_member.organization_id=authorized_works.organization_id AND authorized_member.user_id=$2::uuid
+     WHERE chats.id=$1::uuid AND ${authorizedWorkPredicate(2, 3)}`,
+    [input.chatId, input.actorUserId, input.organizationId],
+  );
+  const located = authorized.rows[0];
+  if (located === undefined
+    || !await lockActorAccessForWork(client, input.actorUserId, input.organizationId, located.work_id)) return null;
+  const locked = await client.query<ChatRow & { retired_at: Date | null }>(
+    `SELECT * FROM agent_chats WHERE id=$1::uuid AND work_id=$2::uuid FOR UPDATE`,
+    [input.chatId, located.work_id],
+  );
+  return locked.rows[0] ?? null;
 }
 
 function authorizedWorkPredicate(actorParameter: number, organizationParameter: number): string {

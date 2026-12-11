@@ -9,12 +9,14 @@ import {
 import {
   orihimeChargeRequestSchema,
   orihimeChargeV2RequestSchema,
+  orihimeChatResetRequestSchema,
   orihimeChoiceDecisionSchema,
   orihimeChoiceReplySchema,
   orihimeMessagesResponseSchema,
   orihimeSettingsRequestSchema,
   type OrihimeBalance,
   type OrihimeChargeRequest,
+  type OrihimeChatResetRequest,
   type OrihimeChoiceDecision,
   type OrihimeChoiceReply,
   type OrihimeMessagesResponse,
@@ -29,10 +31,11 @@ import type { OrihimeBudgetService } from './OrihimeBudgetService.js';
 
 export interface OrihimeLegacyAgentPort {
   resolve(scope: AgentActorScope, target: { type: 'episode'; id: string }): Promise<AgentChat>;
+  resetEpisodeChat(scope: AgentActorScope, chatId: string, input: OrihimeChatResetRequest): Promise<AgentChat>;
   episodeMessagesWithChoiceCards(
     scope: AgentActorScope,
     chatId: string,
-    query: { limit: number; cursor: string | null },
+    query: { limit: number; cursor: string | null; choiceDetails?: boolean },
   ): Promise<OrihimeMessagesResponse>;
   sendOrihime(scope: AgentActorScope, chatId: string, input: AgentSendMessage, budgetPolicyVersion?: 1 | 2): Promise<AgentMessageReceipt>;
   getRun(scope: AgentActorScope, runId: string): Promise<AgentRun>;
@@ -87,13 +90,18 @@ export class OrihimeApplicationService implements OrihimeApplicationPort {
   public async messages(
     scope: AgentActorScope,
     chatId: string,
-    query: { limit: number; cursor: string | null },
+    query: { limit: number; cursor: string | null; choiceDetails?: boolean },
   ): Promise<OrihimeMessagesResponse> {
     this.requireAvailable();
     const response = await this.dependencies.legacy.episodeMessagesWithChoiceCards(scope, chatId, query);
     // The strict public schema rejects a stored option value or any other
     // internal context accidentally surviving the legacy projection.
     return orihimeMessagesResponseSchema.parse(response);
+  }
+
+  public async reset(scope: AgentActorScope, chatId: string, input: OrihimeChatResetRequest): Promise<AgentChat> {
+    this.requireAvailable();
+    return this.dependencies.legacy.resetEpisodeChat(scope, chatId, orihimeChatResetRequestSchema.parse(input));
   }
 
   public async send(scope: AgentActorScope, chatId: string, input: AgentSendMessage, budgetPolicyVersion: 1 | 2 = 1): Promise<AgentMessageReceipt> {

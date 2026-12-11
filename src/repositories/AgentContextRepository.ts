@@ -98,13 +98,17 @@ export class PostgresAgentContextRepository {
   public async searchChats(scope: AgentWorkScope, targetId: string | null, query: string, cursor: string | null): Promise<AgentContextPage> {
     await this.authorize(scope);
     if (targetId !== null) {
-      const chat = await this.database.query('SELECT id FROM agent_chats WHERE id=$1::uuid AND work_id=$2::uuid', [targetId, scope.workId]);
+      const chat = await this.database.query(
+        'SELECT id FROM agent_chats WHERE id=$1::uuid AND work_id=$2::uuid AND retired_at IS NULL',
+        [targetId, scope.workId],
+      );
       if (chat.rowCount !== 1) throw new NotFoundError('Related chat not found');
     }
     const offset = parseAgentCursor(cursor);
     const result = await this.database.query(`SELECT m.id,m.chat_id,m.sequence,m.role,m.text,m.attachment_ids,m.created_at,
       c.scope_type,c.chapter_id,c.episode_id,r.status AS run_status
-      FROM agent_chat_messages m JOIN agent_chats c ON c.id=m.chat_id LEFT JOIN agent_runs r ON r.id=m.run_id
+      FROM agent_chat_messages m JOIN agent_chats c ON c.id=m.chat_id AND c.retired_at IS NULL
+      LEFT JOIN agent_runs r ON r.id=m.run_id
       WHERE c.work_id=$1::uuid AND ($2::uuid IS NULL OR c.id=$2::uuid) AND m.text ILIKE $3 ESCAPE '\\'
       ORDER BY m.created_at DESC,m.id DESC LIMIT $4 OFFSET $5`,
     [scope.workId, targetId, searchPattern(query), AGENT_CONTEXT_PAGE_SIZE + 1, offset]);

@@ -1,3 +1,65 @@
+## Orihime story dialogue and image interaction (2026-12-11)
+
+Orihime consultation choices are one set per stored assistant message. New Mobile
+requests choice_details=1 for message identity, answered state and the selected
+option; omission preserves released strict response shapes. Only the latest
+unanswered clarification is eligible for button or free-text submission. Stable
+request keys are preserved for uncertain retries. Selected options use a light
+purple background and black text. Active progress is a separate tail activity.
+The Orihime avatar opens the existing image preview on tap.
+
+Before character extraction, require actual names and concrete physical appearance
+grounded in the active saved manuscript. The internal story_setup proof is bounded
+and validated with the same named-source and appearance-ownership rules as editor
+autofill. The verified episode version is passed into provider preparation.
+Names or appearance discussed only in chat, unaccepted draft suggestions,
+personality alone, forged quotes and other-character evidence do not satisfy it.
+Normal editor APIs and already prepared provider replay remain unchanged.
+
+When assembling an episode, obtain names, appearance, scene place/time, visual
+action and attributed dialogue through consultation before proposing manuscript
+input. The output begins with タイトル： and 登場人物 with physical cast profiles,
+then ○場所（時間）, indented staging and 名前「台詞」. Every speaker must belong to
+the opening cast. Persist the manuscript only after its proposal is reviewed.
+Offer the two-way checkpoint ストーリーをもっと深ぼる / いったん今の設定でストーリーを作る
+after sustained direction consultation; do not restart direction questions after
+the user chooses drafting. Do not force this flow on factual answers.
+
+For four pages, aim for the reference density: roughly 850–1,000 non-whitespace
+Japanese characters, 20–30 dialogue lines and 15–20 staging lines. These are
+calibration targets, not rigid quotas or page-count guarantees. Use a requested
+page target only when the user explicitly states it. Ignore the editor's default
+estimated page setting, even four pages, while writing. Preserve explicit authored
+boundaries and a complete, drawable story. After the manuscript proposal is reviewed
+and saved, Orihime invokes estimate_episode_pages using the same estimation service
+as 話の長さから推定. Only its authoritative result can update estimated_pages;
+the planner cannot assign a count. Applying the prepared estimate is revision-fenced
+and atomic with the action receipt. The ordinary editor estimation API stays read-only.
+Orihime speaks in a bright, friendly schoolgirl style ending in コト！; manuscript
+character dialogue, exact option labels and technical/billing terms retain their
+own content and meaning.
+
+Image adoption is enabled only when the candidate is ready/reviewed and its run
+is waiting for image adoption or is terminal under the existing server contract.
+Refresh state after adoption and conflicts; preserve target revisions, ownership,
+terminal adoption compatibility and uncertain-request idempotency.
+
+The gear menu offers an explicitly confirmed トークルームをリセット action.
+It retires the current episode chat and creates a fresh chat in one transaction;
+the old conversation cannot be read by users or any model context/search tool.
+Billing and provider audit records remain internal. Work content, manuscript,
+official adopted images and wallet balances remain intact. Reset requires scoped
+editing permission and an idempotency key. Running/waiting work, unsettled provider
+reservations or unfinished jobs block reset until stopped and finalized. Replaying
+the same reset key returns the same new chat. All old chat/run/choice/artifact and
+notification entry points reject retired rooms; search excludes retired rooms.
+Shared organization rooms explicitly warn that reset affects all their editors.
+
+Long, variable-height conversations remain scrollable through the last row with
+the keyboard and composer visible. Loading older history preserves its anchor;
+tail updates follow only when already near the bottom. Pending activity remains
+at the tail and does not duplicate choice sets.
+
 # Lyra Unified Specification v4
 
 ## OrihimeAI production feedback revision (2026-12-10)

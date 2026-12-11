@@ -51,6 +51,29 @@ describe('AgentCreativeToolService', () => {
       result: { job_id: jobId, status: 'completed' } });
     expect(dependencies.pageSkeleton.enqueueEpisodePageSkeleton).not.toHaveBeenCalled();
   });
+
+  it('原稿根拠の検証に失敗した場合はprovider準備を呼ばない', async () => {
+    const dependencies = mocks();
+    dependencies.characterSetup.verify.mockRejectedValue(new Error('saved evidence is missing'));
+    const command: AgentAutofillCommand = { operation: 'autofill_episode_characters', target_id: randomUUID(),
+      payload: { include_appearance_review: true } };
+    await expect(new AgentCreativeToolService(dependencies).execute(context(command))).rejects.toThrow('saved evidence is missing');
+    expect(dependencies.characterAutofill.prepareEpisodeCharacters).not.toHaveBeenCalled();
+  });
+
+  it('検証済み原稿versionをprovider準備へ渡す', async () => {
+    const dependencies = mocks();
+    dependencies.characterSetup.verify.mockResolvedValue(7);
+    const command: AgentAutofillCommand = { operation: 'autofill_episode_characters', target_id: randomUUID(),
+      payload: { include_appearance_review: false, story_setup: { characters: [{ name: '愛', name_quote: '愛は黒髪だ。', entity_type: 'character',
+        appearance: [{ field: 'hair.color', value: '黒髪', quote: '愛は黒髪だ。' }] }] } } };
+    const input = context(command);
+    dependencies.characterAutofill.prepareEpisodeCharacters.mockResolvedValue({ userId: input.scope.actorUserId, episodeId: command.target_id,
+      version: 7, organizationId: null, includeAppearanceReview: false, candidates: [], unresolved: [] });
+    await new AgentCreativeToolService(dependencies).execute(input);
+    expect(dependencies.characterSetup.verify).toHaveBeenCalledWith(input.scope, command.target_id, command.payload.story_setup);
+    expect(dependencies.characterAutofill.prepareEpisodeCharacters).toHaveBeenCalledWith(input.scope.actorUserId, command.target_id, 7, null, false);
+  });
 });
 
 function mocks() {
@@ -63,6 +86,7 @@ function mocks() {
     jobs: { read: vi.fn() },
     existingActions: { supports: vi.fn(() => true), execute: vi.fn() },
     admission: { persist: vi.fn() },
+    characterSetup: { verify: vi.fn(async () => 1) },
   } satisfies AgentCreativeToolDependencies;
 }
 

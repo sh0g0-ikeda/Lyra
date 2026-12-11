@@ -204,6 +204,7 @@ pgDescribe('作品チャットagentの永続run実行', () => {
       pageSkeleton: { enqueueEpisodePageSkeleton: vi.fn() },
       storyAutofill: { enqueueEpisodeStoryAutofill: vi.fn(), retryEpisodeStoryAutofill: vi.fn() },
       jobs: { read: vi.fn() }, admission: { persist: vi.fn() }, existingActions: { supports: () => false, execute: vi.fn() },
+      characterSetup: { verify: vi.fn(async () => 1) },
     });
     const operation = new AgentOperationService(repository, new AgentMutationService(), { execute: vi.fn() }, tools);
     return { f, provider, operation, input: { scope: f, chat, claim, proposal } };
@@ -411,6 +412,59 @@ pgDescribe('作品チャットagentの永続run実行', () => {
     }] });
     await importantHarness.processor.process(important);
     expect(await repository.findRun({ ...f, runId: important.run.id })).toMatchObject({ status: 'waiting_user', waitReason: 'approval' });
+  });
+
+  it('保存済みの全文脚本には再開時に一度だけ既存ページ数推定を実行してから応答する', async () => {
+    const f = await fixture(); const claim = await enqueue(f, '脚本を入力してページ数を見積もって', { origin: 'orihime_v2' });
+    const manuscript = 'タイトル：雨上がりの約束\n登場人物：紬（黒髪の高校生）\n○駅前（夕方）\n  雨上がりの道を紬が歩く。\n紬「明日もここで待っている」';
+    const fullScriptPlan: AgentPlan = { kind: 'propose', message: '脚本案を確認してください', summary: '全文脚本を入力', impact: '保存後に実測のページ数を反映します', operations: [{
+      id: randomUUID(), label: '全文脚本を入力', dependsOn: [], command: { operation: 'update_story', target_id: f.episodeId,
+        payload: { layer: 'episode', fields: { story_input_mode: 'full', story_full_draft: manuscript } } },
+    }] };
+    const estimateAction = vi.fn<AgentActionExecutionPort['execute']>(async (context) => {
+      expect(context.command).toEqual({ operation: 'execute_work_action', target_id: f.episodeId,
+        payload: { action: 'estimate_episode_pages', language: 'ja' } });
+      const saved = await pool.query<{ story_full_draft: string | null }>(
+        'SELECT story_full_draft FROM episodes WHERE id=$1', [f.episodeId]);
+      expect(saved.rows[0]?.story_full_draft).toBe(manuscript);
+      return { kind: 'completed', afterRevision: 'episode:estimated', result: { workflow: 'estimate_episode_pages', estimated_pages: 4 } };
+    });
+    const harness = processor(fullScriptPlan, undefined, true, { execute: estimateAction });
+    harness.planner.mockResolvedValueOnce(fullScriptPlan)
+      .mockResolvedValue({ kind: 'respond', message: '保存済み本文からページ数を推定しました。', summary: '', impact: '', operations: [] });
+
+    await harness.processor.process(claim);
+    expect(estimateAction).not.toHaveBeenCalled();
+    await approve(f, claim, harness.proposals);
+    const approved = await repository.findLatestProposal({ ...f, runId: claim.run.id });
+    const chat = await repository.findChat({ ...f, chatId: f.chatId });
+    const writeClaim = await repository.claimNextRun({ workerId: 'full-manuscript-write-test', leaseDurationMs: 120_000 });
+    if (approved === null || chat === null || writeClaim === null) throw new Error('approved full manuscript run was unavailable');
+    await new AgentOperationService(repository, new AgentMutationService(), { execute: async () => { throw new Error('unexpected generation'); } })
+      .executeApproved({ scope: f, chat, claim: writeClaim, proposal: approved });
+    expect((await pool.query<{ story_full_draft: string | null }>('SELECT story_full_draft FROM episodes WHERE id=$1', [f.episodeId]))
+      .rows[0]?.story_full_draft).toBe(manuscript);
+    expect(estimateAction).not.toHaveBeenCalled();
+
+    await harness.processor.process(writeClaim);
+    const proposals = await repository.listProposals({ ...f, runId: claim.run.id });
+    const estimateProposals = proposals.filter((proposal) => proposal.items.some((item) => {
+      const command = parseStoredCommand(item.command);
+      return command.operation === 'execute_work_action' && command.payload.action === 'estimate_episode_pages';
+    }));
+    expect(estimateProposals).toHaveLength(1);
+    expect(estimateProposals[0]?.items[0]?.command).toMatchObject({ required_followup_step_id: expect.any(String) });
+    expect(estimateAction).toHaveBeenCalledTimes(1);
+    expect(harness.planner).toHaveBeenCalledTimes(2);
+    expect(harness.planner.mock.results[1]?.value).resolves.toMatchObject({ kind: 'respond' });
+    expect(await repository.findRun({ ...f, runId: claim.run.id })).toMatchObject({ status: 'completed' });
+
+    await harness.processor.process(writeClaim);
+    expect(estimateAction).toHaveBeenCalledTimes(1);
+    expect((await repository.listProposals({ ...f, runId: claim.run.id })).filter((proposal) => proposal.items.some((item) => {
+      const command = parseStoredCommand(item.command);
+      return command.operation === 'execute_work_action' && command.payload.action === 'estimate_episode_pages';
+    }))).toHaveLength(1);
   });
 
   it('v2会話から再生成上限を2より大きく変更する提案を拒否する', async () => {

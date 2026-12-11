@@ -61,7 +61,12 @@ const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 // Native widgets, planner/provider, private image storage, queue and renderer are
 // the only fakes; AgentChatScreen, AgentApi, Hono and the backend runtime are real.
 suite('モバイルチャット画面と実バックエンドの3つの受け入れシナリオ', () => {
-  it('story相談では正式データを変えず、後続指示の話内原稿更新を自律的に保存する', async () => {
+  it('story相談では正式データを変えず、全文脚本は承認後に既存見積を強制実行して保存する', async () => {
+    const approvedManuscript = [
+      'タイトル：赤髪の決意', '登場人物：主人公（黒髪の高校生）', '【本文】',
+      '＃1ページ。朝の教室で主人公が窓際に立つ。＃', '主人公は赤髪を新たな決意の象徴として受け入れ、朝の教室へ向かう。', '主人公「今日から変わる」',
+      '===', '＃2ページ。校庭へ踏み出す主人公を引きで描く。＃', '主人公は教室を出て、光の差す校庭へ歩き出す。', '主人公「行こう」',
+    ].join('\n');
     const harness = await createHarness((fixture) => ({
       plan: vi.fn<AgentPlannerPort['plan']>().mockImplementation(async (input) => {
         if (input.instruction.includes('複数案')) {
@@ -71,7 +76,7 @@ suite('モバイルチャット画面と実バックエンドの3つの受け入
         }
         return { kind: 'propose', message: '選択した案をstoryに反映します。', summary: 'episode原稿の更新', impact: 'episodeのstory原稿', operations: [{
           id: 'story', label: '選択したA案を反映', dependsOn: [], command: { operation: 'update_story', target_id: fixture.episodeId,
-            payload: { layer: 'episode', fields: { story_full_draft: '主人公は赤髪を新たな決意の象徴として受け入れ、朝の教室へ向かう。' } } },
+            payload: { layer: 'episode', fields: { story_input_mode: 'full', story_full_draft: approvedManuscript } } },
         }] };
       }),
       review: async () => { throw new Error('consultation and story edits do not review images'); },
@@ -92,7 +97,14 @@ suite('モバイルチャット画面と実バックエンドの3つの受け入
       }
       const editRunId = await send(harness, '相談したA案を正式のstoryへ反映して');
       await processNext(harness); await refresh(harness);
-      expect(await storyDraft(harness)).toBe('主人公は赤髪を新たな決意の象徴として受け入れ、朝の教室へ向かう。');
+      await eventually(() => expect(findButton(harness, '承認').props.disabled).toBe(false));
+      expect(await storyDraft(harness)).toBe('原本では黒髪の主人公が教室で振り返る。');
+      expect(await runStatus(harness, editRunId)).toBe('waiting_user');
+      await click(harness, '承認');
+      await eventuallyAsync(async () => expect(await runStatus(harness, editRunId)).toBe('queued'));
+      await processNext(harness); await refresh(harness);
+      expect(await storyDraft(harness)).toBe(approvedManuscript);
+      expect((await harness.pool.query<{ estimated_pages: number }>('SELECT estimated_pages FROM episodes WHERE id=$1', [harness.fixture.episodeId])).rows[0]?.estimated_pages).toBe(2);
       expect(await runStatus(harness, editRunId)).toBe('completed');
       await eventually(() => expect(harness.queries.getQueryState(editorKey)?.isInvalidated).toBe(true));
       expect(harness.queries.getQueryState(otherSessionKey)?.isInvalidated).toBe(false);

@@ -25,6 +25,8 @@ import { AgentChoiceCards } from "@/components/agent/AgentChoiceCards";
 import { AgentChatComposer } from "@/components/agent/AgentChatComposer";
 import { AgentDownloadCards } from "@/components/agent/AgentDownloadCards";
 import { AgentTypingIndicator } from "@/components/agent/AgentTypingIndicator";
+import { canAdoptCandidateForRun } from "@/components/agent/adoptionEligibility";
+import { restorePrependOffset } from "@/components/agent/chatScrollAnchor";
 import { orihimeAvatar } from "@/components/agent/OrihimeAvatar";
 import {
   OrihimeBalanceButton,
@@ -183,6 +185,13 @@ function AgentChatSession(): React.JSX.Element {
     null,
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [staleAdoptionKeys, setStaleAdoptionKeys] = useState<Set<string>>(
+    new Set(),
+  );
+  const [preflightingAdoptionKeys, setPreflightingAdoptionKeys] = useState<
+    Set<string>
+  >(new Set());
+  const preflightAdoptionKeyRefs = useRef(new Set<string>());
   const activeChatIdRef = useRef<string | null>(null);
   const previousExecutionInProgress = useRef(false);
   // A notification deliberately carries only work/chat IDs. Capture the already
@@ -356,14 +365,22 @@ function AgentChatSession(): React.JSX.Element {
         query.queryKey.includes(organizationId ?? "personal"),
     });
   }, [clientSessionKey, organizationId, queryClient, savedReceipt]);
-  const clarificationChoice = allChoiceCards.find((card) =>
-    effectiveRuns.some(
-      (run) =>
-        run.id === card.run_id &&
-        run.status === "waiting_user" &&
-        run.wait_reason === "clarification",
-    ),
-  );
+  const clarificationChoice = [...allChoiceCards]
+    .filter(
+      (card) =>
+        card.answered !== true &&
+        effectiveRuns.some(
+          (run) =>
+            run.id === card.run_id &&
+            run.status === "waiting_user" &&
+            run.wait_reason === "clarification",
+        ),
+    )
+    .sort((left, right) => {
+      const leftSequence = left.message_id === undefined ? -1 : allMessages.find((message) => message.id === left.message_id)?.sequence ?? -1;
+      const rightSequence = right.message_id === undefined ? -1 : allMessages.find((message) => message.id === right.message_id)?.sequence ?? -1;
+      return rightSequence - leftSequence || right.version - left.version || right.id.localeCompare(left.id);
+    })[0];
   const executionInProgress = runsForComposer.some(
     (run) =>
       ["queued", "running", "waiting_job", "cancel_requested"].includes(
@@ -436,7 +453,8 @@ function AgentChatSession(): React.JSX.Element {
       operation: string,
       chatId: string,
       work: (idempotencyKey: string) => Promise<T>,
-      onSuccess?: (result: T) => void,
+      onSuccess?: (result: T) => boolean | void,
+      onError?: (error: unknown) => Promise<boolean> | boolean,
     ): Promise<void> => {
       if (busyActionIds.current.has(operation)) return;
       busyActionIds.current.add(operation);
@@ -449,12 +467,15 @@ function AgentChatSession(): React.JSX.Element {
         idempotencyKeys.current.delete(operation);
         if (activeChatIdRef.current !== chatId) return;
         setActionError(null);
-        onSuccess?.(result);
-        await refresh(chatId);
+        const skipRefresh = onSuccess?.(result) === true;
+        if (!skipRefresh) await refresh(chatId);
       } catch (error) {
+        const handled = await onError?.(error);
         if (activeChatIdRef.current === chatId)
           setActionError(
-            error instanceof ApiError
+            handled
+              ? "この候補はすでに更新されています。会話を更新して別の候補を確認してください。"
+              : error instanceof ApiError
               ? error.message
               : "通信に失敗しました。もう一度お試しください。",
           );
@@ -483,11 +504,12 @@ function AgentChatSession(): React.JSX.Element {
     )
       return;
     const chatId = activeChatId;
-    const requestText = text;
+    const requestText = text.trim();
     const requestAttachments = attachments;
     if (clarificationChoice !== undefined) {
       if (requestAttachments.length > 0 || requestText.trim().length === 0)
         return;
+      if (isChoiceActionBusy(clarificationChoice.id)) return;
       await mutation(
         `choice-reply:${clarificationChoice.id}:${requestText}`,
         chatId,
@@ -640,10 +662,63 @@ function AgentChatSession(): React.JSX.Element {
       return;
     await action(run, "cancel");
   };
-  const adopt = async (artifact: AgentArtifact): Promise<void> => {
+  const adopt = async (
+    artifact: AgentArtifact,
+    displayedRun: AgentRun | undefined,
+  ): Promise<void> => {
     const chatId = artifact.chat_id;
+    const adoptionKey = `${artifact.id}:${artifact.revision}:${artifact.target_revision ?? ""}`;
+    if (
+      staleAdoptionKeys.has(adoptionKey) ||
+      preflightAdoptionKeyRefs.current.has(adoptionKey)
+    )
+      return;
+    if (!canAdoptCandidateForRun(displayedRun)) {
+      setActionError("採用の準備中です。画像生成が完了するまでお待ちください。");
+      await refresh(chatId);
+      return;
+    }
+    preflightAdoptionKeyRefs.current.add(adoptionKey);
+    setPreflightingAdoptionKeys((current) => new Set(current).add(adoptionKey));
+    let freshMessages: AgentMessages;
+    try {
+      freshMessages = await agentApi.getMessages(chatId);
+    } catch {
+      if (activeChatIdRef.current === chatId)
+        setActionError("採用の確認に失敗しました。もう一度お試しください。");
+      return;
+    } finally {
+      preflightAdoptionKeyRefs.current.delete(adoptionKey);
+      if (activeChatIdRef.current === chatId)
+        setPreflightingAdoptionKeys((current) => {
+          const next = new Set(current);
+          next.delete(adoptionKey);
+          return next;
+        });
+    }
+    const freshRun = freshMessages.runs.find((run) => run.id === artifact.run_id);
+    const freshArtifact = [
+      ...freshMessages.artifacts,
+      ...freshMessages.runs.flatMap((run) => run.candidates),
+    ].find((candidate) => candidate.id === artifact.id);
+    if (
+      freshArtifact !== undefined &&
+      (freshArtifact.status !== "candidate" ||
+        freshArtifact.revision !== artifact.revision ||
+        freshArtifact.target_revision !== artifact.target_revision)
+    ) {
+      setStaleAdoptionKeys((current) => new Set(current).add(adoptionKey));
+      setActionError("この候補はすでに更新されています。会話を更新して別の候補を確認してください。");
+      await refresh(chatId);
+      return;
+    }
+    if (!canAdoptCandidateForRun(freshRun)) {
+      setActionError("採用の準備中です。会話を更新して候補の状態を確認してください。");
+      await refresh(chatId);
+      return;
+    }
     await mutation(
-      `adopt:${artifact.id}:${artifact.revision}:${artifact.target_revision ?? ""}`,
+      `adopt:${adoptionKey}`,
       chatId,
       (idempotencyKey) =>
         agentApi.adopt(artifact.id, {
@@ -651,15 +726,45 @@ function AgentChatSession(): React.JSX.Element {
           expected_target_revision: artifact.target_revision ?? "",
           idempotency_key: idempotencyKey,
         }),
+      undefined,
+      async (error) => {
+        if (!(error instanceof ApiError) || error.status !== 409) return false;
+        try {
+          const latestMessages = await agentApi.getMessages(chatId);
+          const latestArtifact = [
+            ...latestMessages.artifacts,
+            ...latestMessages.runs.flatMap((run) => run.candidates),
+          ].find((candidate) => candidate.id === artifact.id);
+          const confirmedStale =
+            latestArtifact !== undefined &&
+            (latestArtifact.status !== "candidate" ||
+              latestArtifact.revision !== artifact.revision ||
+              latestArtifact.target_revision !== artifact.target_revision);
+          if (confirmedStale)
+            setStaleAdoptionKeys((current) => new Set(current).add(adoptionKey));
+          await refresh(chatId);
+          return confirmedStale;
+        } catch {
+          await refresh(chatId).catch(() => undefined);
+          return false;
+        }
+      },
     );
   };
   const choiceBusy = useCallback(
     (cardId: string): boolean =>
       [...busyActions].some((operation) =>
-        operation.startsWith(`choice:${cardId}:`),
+        operation.startsWith(`choice:${cardId}:`) ||
+        operation.startsWith(`choice-reply:${cardId}:`),
       ),
     [busyActions],
   );
+  const isChoiceActionBusy = (cardId: string): boolean =>
+    [...busyActionIds.current].some(
+      (operation) =>
+        operation.startsWith(`choice:${cardId}:`) ||
+        operation.startsWith(`choice-reply:${cardId}:`),
+    );
   const choose = async (
     card: AgentChoiceCard,
     optionId: string,
@@ -667,10 +772,9 @@ function AgentChatSession(): React.JSX.Element {
     const runForChoice = allRuns.find((run) => run.id === card.run_id);
     if (
       runForChoice === undefined ||
+      card.answered === true ||
       runForChoice.status !== "waiting_user" ||
-      [...busyActionIds.current].some((operation) =>
-        operation.startsWith(`choice:${card.id}:`),
-      )
+      isChoiceActionBusy(card.id)
     )
       return;
     await mutation(
@@ -727,6 +831,37 @@ function AgentChatSession(): React.JSX.Element {
       orihimeApi.charge({ credits, idempotency_key: idempotencyKey }),
     );
   };
+  const resetChat = async (): Promise<void> => {
+    if (activeChatId === null) return;
+    const retiringChatId = activeChatId;
+    await mutation(
+      `reset-chat:${retiringChatId}`,
+      retiringChatId,
+      (idempotencyKey) => agentApi.resetChat(retiringChatId, idempotencyKey),
+      (result) => {
+        activeChatIdRef.current = null;
+        setHistoryPages([]);
+        setSubmittedRun(null);
+        setAttachments([]);
+        setText("");
+        setPreviewUri(null);
+        setUndoPreview(null);
+        setSelectedUndoChanges([]);
+        setStaleAdoptionKeys(new Set());
+        setPreflightingAdoptionKeys(new Set());
+        queryClient.removeQueries({ queryKey: ["agent-messages", organizationId, retiringChatId] });
+        if (pushedChatId !== undefined)
+          navigation.setParams({ agentChatId: undefined, agentRunId: undefined });
+        else if (scope !== null)
+          queryClient.setQueryData(
+            ["agent-chat", organizationId, scope.type, scope.id],
+            { chat: result.chat },
+          );
+        setSettingsOpen(false);
+        return true;
+      },
+    );
+  };
   const confirmUndo = async (): Promise<void> => {
     if (undoPreview === null || selectedUndoChanges.length === 0) return;
     const chatId =
@@ -762,12 +897,17 @@ function AgentChatSession(): React.JSX.Element {
       `history:${chatId}:${cursor}`,
       chatId,
       () => agentApi.getMessages(chatId, cursor),
-      (older) =>
+      (older) => {
+        prependAnchor.current = {
+          contentHeight: scrollMetrics.current.contentHeight,
+          offset: scrollMetrics.current.offset,
+        };
         setHistoryPages((current) =>
           current.some((page) => page.cursor === cursor)
             ? current
             : [...current, { cursor, data: older }],
-        ),
+        );
+      },
     );
   };
   const disabled = capability.data === null || !runtimeAvailable;
@@ -780,6 +920,10 @@ function AgentChatSession(): React.JSX.Element {
       }
     }
   }
+  const isTypingRun = (run: AgentRun): boolean =>
+    ["queued", "running", "waiting_job", "cancel_requested"].includes(
+      run.status,
+    );
   const conversation = [
     ...allMessages.map((message) => ({
       kind: "message" as const,
@@ -787,7 +931,7 @@ function AgentChatSession(): React.JSX.Element {
       message,
     })),
     ...allRuns
-      .filter((run) => !runMessageAnchors.has(run.id))
+      .filter((run) => !runMessageAnchors.has(run.id) || isTypingRun(run))
       .map((run, index) => ({
         kind: "activity" as const,
         sequence: Number.MAX_SAFE_INTEGER - allRuns.length + index,
@@ -797,6 +941,8 @@ function AgentChatSession(): React.JSX.Element {
   const conversationList =
     useRef<FlatList<(typeof conversation)[number]>>(null);
   const followLatest = useRef(true);
+  const scrollMetrics = useRef({ contentHeight: 0, offset: 0 });
+  const prependAnchor = useRef<{ contentHeight: number; offset: number } | null>(null);
   if (acceptedDeletion !== undefined) {
     const returnToWorks = async (): Promise<void> => {
       if (selection.workId === acceptedDeletion.work_id) {
@@ -867,6 +1013,7 @@ function AgentChatSession(): React.JSX.Element {
         disabled ||
         chatUnavailable ||
         executionInProgress ||
+        (clarificationChoice !== undefined && choiceBusy(clarificationChoice.id)) ||
         (!allowNew && clarificationChoice === undefined) ||
         activeChatId === null ||
         (text.trim().length === 0 && attachments.length === 0) ||
@@ -942,13 +1089,30 @@ function AgentChatSession(): React.JSX.Element {
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
           scrollEventThrottle={100}
-          maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
           onScroll={({ nativeEvent }) => {
+            scrollMetrics.current = {
+              contentHeight: nativeEvent.contentSize.height,
+              offset: nativeEvent.contentOffset.y,
+            };
             followLatest.current =
               nativeEvent.contentSize.height - nativeEvent.contentOffset.y -
                 nativeEvent.layoutMeasurement.height < 96;
           }}
-          onContentSizeChange={() => {
+          onContentSizeChange={(_, contentHeight) => {
+            scrollMetrics.current.contentHeight = contentHeight;
+            const anchor = prependAnchor.current;
+            if (anchor !== null) {
+              prependAnchor.current = null;
+              conversationList.current?.scrollToOffset({
+                animated: false,
+                offset: restorePrependOffset(
+                  anchor.offset,
+                  anchor.contentHeight,
+                  scrollMetrics.current.contentHeight,
+                ),
+              });
+              return;
+            }
             if (followLatest.current)
               conversationList.current?.scrollToEnd({ animated: false });
           }}
@@ -963,21 +1127,25 @@ function AgentChatSession(): React.JSX.Element {
           contentContainerStyle={styles.messageContent}
           renderItem={({ item }) =>
             item.kind === "activity" ? (
-              <AssistantRow>
+              <AssistantRow onPreview={() => setPreviewUri(orihimeAvatar)}>
                 <RunList
                   runs={[item.run]}
                   artifacts={allArtifacts}
-                  choices={allChoiceCards}
+                  choices={allChoiceCards.filter(
+                    (card) => card.message_id === undefined,
+                  )}
                   onAction={action}
                   onAdopt={adopt}
                   onChoose={choose}
                   isBusy={isBusy}
                   isChoiceBusy={choiceBusy}
+                  staleAdoptionKeys={staleAdoptionKeys}
+                  preflightingAdoptionKeys={preflightingAdoptionKeys}
                   onPreview={setPreviewUri}
                 />
               </AssistantRow>
             ) : item.message.role === "assistant" ? (
-              <AssistantRow>
+              <AssistantRow onPreview={() => setPreviewUri(orihimeAvatar)}>
                 <Text style={styles.role}>OrihimeAI</Text>
                 <Text style={styles.message}>
                   {presentAssistantText(item.message.text)}
@@ -987,17 +1155,36 @@ function AgentChatSession(): React.JSX.Element {
                   artifacts={allArtifacts}
                   onPreview={setPreviewUri}
                 />
+                <AgentChoiceCards
+                  cards={allChoiceCards.filter(
+                    (card) => card.message_id === item.message.id,
+                  )}
+                  busy={choiceBusy}
+                  onChoose={(card, optionId) => void choose(card, optionId)}
+                  isActive={(card) => {
+                    const cardRun = effectiveRuns.find(
+                      (run) => run.id === card.run_id,
+                    );
+                    return card.answered !== true && cardRun?.status === "waiting_user";
+                  }}
+                />
                 <RunList
                   runs={allRuns.filter(
-                    (run) => runMessageAnchors.get(run.id) === item.message.id,
+                    (run) =>
+                      runMessageAnchors.get(run.id) === item.message.id &&
+                      !isTypingRun(run),
                   )}
                   artifacts={allArtifacts}
-                  choices={allChoiceCards}
+                  choices={allChoiceCards.filter(
+                    (card) => card.message_id === undefined,
+                  )}
                   onAction={action}
                   onAdopt={adopt}
                   onChoose={choose}
                   isBusy={isBusy}
                   isChoiceBusy={choiceBusy}
+                  staleAdoptionKeys={staleAdoptionKeys}
+                  preflightingAdoptionKeys={preflightingAdoptionKeys}
                   onPreview={setPreviewUri}
                 />
               </AssistantRow>
@@ -1021,20 +1208,28 @@ function AgentChatSession(): React.JSX.Element {
                   />
                 </View>
                 {allRuns.some(
-                  (run) => runMessageAnchors.get(run.id) === item.message.id,
+                  (run) =>
+                    runMessageAnchors.get(run.id) === item.message.id &&
+                    !isTypingRun(run),
                 ) ? (
-                  <AssistantRow>
+                  <AssistantRow onPreview={() => setPreviewUri(orihimeAvatar)}>
                     <RunList
                       runs={allRuns.filter(
-                        (run) => runMessageAnchors.get(run.id) === item.message.id,
+                        (run) =>
+                          runMessageAnchors.get(run.id) === item.message.id &&
+                          !isTypingRun(run),
                       )}
                       artifacts={allArtifacts}
-                      choices={allChoiceCards}
+                      choices={allChoiceCards.filter(
+                        (card) => card.message_id === undefined,
+                      )}
                       onAction={action}
                       onAdopt={adopt}
                       onChoose={choose}
                       isBusy={isBusy}
                       isChoiceBusy={choiceBusy}
+                      staleAdoptionKeys={staleAdoptionKeys}
+                      preflightingAdoptionKeys={preflightingAdoptionKeys}
                       onPreview={setPreviewUri}
                     />
                   </AssistantRow>
@@ -1117,7 +1312,10 @@ function AgentChatSession(): React.JSX.Element {
         busy={walletBusy}
         onCharge={(credits) => void charge(credits)}
         onClose={() => setSettingsOpen(false)}
+        onResetChat={() => void resetChat()}
         onUpdateAutoCharge={(enabled) => void updateAutoCharge(enabled)}
+        organizationScoped={organizationId !== null}
+        resetBusy={isBusy(`reset-chat:${activeChatId ?? ""}`)}
         visible={settingsOpen}
       />
       <ImagePreviewModal
@@ -1135,16 +1333,24 @@ function uniqueById<T extends { id: string }>(records: T[]): T[] {
 
 function AssistantRow({
   children,
+  onPreview,
 }: {
   children: React.ReactNode;
+  onPreview: () => void;
 }): React.JSX.Element {
   return (
     <View style={styles.assistantRow}>
-      <Image
-        accessibilityLabel="OrihimeAI"
-        source={orihimeAvatar}
-        style={styles.avatar}
-      />
+      <Pressable
+        accessibilityLabel="Orihimeのアイコンを拡大"
+        accessibilityRole="button"
+        onPress={onPreview}
+      >
+        <Image
+          accessibilityLabel="OrihimeAI"
+          source={orihimeAvatar}
+          style={styles.avatar}
+        />
+      </Pressable>
       <View style={styles.assistantContent}>{children}</View>
     </View>
   );
@@ -1246,6 +1452,8 @@ function RunList({
   onChoose,
   isBusy,
   isChoiceBusy,
+  staleAdoptionKeys,
+  preflightingAdoptionKeys,
   onPreview,
 }: {
   runs: AgentRun[];
@@ -1255,10 +1463,12 @@ function RunList({
     run: AgentRun,
     kind: "approve" | "reject" | "cancel" | "undo",
   ) => Promise<void>;
-  onAdopt: (artifact: AgentArtifact) => Promise<void>;
+  onAdopt: (artifact: AgentArtifact, run: AgentRun | undefined) => Promise<void>;
   onChoose: (card: AgentChoiceCard, optionId: string) => Promise<void>;
   isBusy: (operation: string) => boolean;
   isChoiceBusy: (cardId: string) => boolean;
+  staleAdoptionKeys: ReadonlySet<string>;
+  preflightingAdoptionKeys: ReadonlySet<string>;
   onPreview: (uri: string) => void;
 }): React.JSX.Element | null {
   if (runs.length === 0) return null;
@@ -1300,7 +1510,9 @@ function RunList({
               cards={choices.filter((card) => card.run_id === run.id)}
               busy={isChoiceBusy}
               onChoose={(card, optionId) => void onChoose(card, optionId)}
-              runStatus={run.status}
+              isActive={(card) =>
+                card.answered !== true && run.status === "waiting_user"
+              }
             />
             {!running && run.proposal?.status === "pending" ? (
               <>
@@ -1351,8 +1563,13 @@ function RunList({
           </View>
         );
       })}
-      {candidates.map((artifact) => (
-        <View key={artifact.id} style={styles.run}>
+      {candidates.map((artifact) => {
+        const candidateRun = runs.find((run) => run.id === artifact.run_id);
+        const adoptionKey = `${artifact.id}:${artifact.revision}:${artifact.target_revision ?? ""}`;
+        const readyForAdoption = canAdoptCandidateForRun(candidateRun);
+        const stale = staleAdoptionKeys.has(adoptionKey);
+        const preflighting = preflightingAdoptionKeys.has(adoptionKey);
+        return <View key={artifact.id} style={styles.run}>
           {artifact.image_url ? (
             <Pressable
               accessibilityLabel={
@@ -1386,25 +1603,36 @@ function RunList({
             ))
           )}
           {artifact.status === "candidate" ? (
+            <>
+            {!readyForAdoption && !stale ? (
+              <Text style={styles.hint}>採用の準備中です。画像生成が完了するまでお待ちください。</Text>
+            ) : null}
+            {stale ? (
+              <Text style={styles.error}>この候補はすでに更新されています。会話を更新して別の候補を確認してください。</Text>
+            ) : null}
             <PrimaryButton
               label={
                 artifact.review?.passed === false
                   ? "課題を確認して採用"
                   : "この候補を採用"
               }
-              onPress={() => void onAdopt(artifact)}
+              onPress={() => void onAdopt(artifact, candidateRun)}
               disabled={
                 artifact.target_revision === null ||
                 artifact.image_url === null ||
                 artifact.review === null ||
+                !readyForAdoption ||
+                stale ||
+                preflighting ||
                 isBusy(
                   `adopt:${artifact.id}:${artifact.revision}:${artifact.target_revision ?? ""}`,
                 )
               }
             />
+            </>
           ) : null}
         </View>
-      ))}
+      })}
     </View>
   );
 }

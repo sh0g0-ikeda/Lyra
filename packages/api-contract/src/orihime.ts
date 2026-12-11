@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { agentMessagesResponseSchema } from './workAgent.js';
+import { agentChatSchema, agentMessagesResponseSchema } from './workAgent.js';
 
 const id = z.string().uuid();
 const finiteNumber = z.number().finite();
@@ -39,10 +39,16 @@ export const orihimeChoiceCardSchema = z.object({
   prompt: z.string().max(4000),
   options: z.array(z.object({ id, label: z.string().min(1).max(200), description: z.string().max(500).optional() }).strict()).min(2).max(6),
   expires_at: timestamp,
+  /** Opt-in only: omitted for released APK card compatibility. */
+  message_id: id.optional(),
+  answered: z.boolean().optional(),
+  selected_option_id: id.optional(),
 }).strict();
 export const orihimeChoiceDecisionSchema = z.object({ option_id: id, expected_version: z.number().int().positive(), choice_digest: digest, idempotency_key: id }).strict();
 export const orihimeChoiceReplySchema = z.object({ text: z.string().min(1).max(2000).refine(value => value.trim().length > 0),
   expected_version: z.number().int().positive(), choice_digest: digest, idempotency_key: id }).strict();
+export const orihimeChatResetRequestSchema = z.object({ confirm: z.literal(true), idempotency_key: id }).strict();
+export const orihimeChatResetResponseSchema = z.object({ chat: agentChatSchema }).strict();
 export const orihimeDownloadCardSchema = z.object({ id, run_id: id, job_id: id,
   filename: z.string().min(1).max(512), format: z.enum(['pdf', 'zip']) }).strict();
 export const orihimeMessagesResponseSchema = agentMessagesResponseSchema.extend({
@@ -55,5 +61,6 @@ export type OrihimeChargeRequest = z.infer<typeof orihimeChargeRequestSchema>;
 export type OrihimeChoiceCard = z.infer<typeof orihimeChoiceCardSchema>;
 export type OrihimeChoiceDecision = z.infer<typeof orihimeChoiceDecisionSchema>;
 export type OrihimeChoiceReply = z.infer<typeof orihimeChoiceReplySchema>;
+export type OrihimeChatResetRequest = z.infer<typeof orihimeChatResetRequestSchema>;
 export type OrihimeMessagesResponse = z.infer<typeof orihimeMessagesResponseSchema>;
 export type OrihimeDownloadCard = z.infer<typeof orihimeDownloadCardSchema>;

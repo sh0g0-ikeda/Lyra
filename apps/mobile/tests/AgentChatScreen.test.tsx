@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AgentChatScreen } from '@/screens/AgentChatScreen';
 import { ImagePreviewModal } from '@/components/ImagePreviewModal';
+import { orihimeAvatar } from '@/components/agent/OrihimeAvatar';
 import { ApiError } from '@/lib/api';
 import { encodeUint8ArrayToBase64 } from '@/lib/encodeUint8ArrayToBase64';
 
@@ -16,8 +17,8 @@ vi.mock('expo-crypto', () => ({ randomUUID: () => id }));
 vi.mock('expo-image-picker', () => ({ launchImageLibraryAsync: mocks.pickImage }));
 vi.mock('@/lib/prepareEntityReferenceImage', () => ({ prepareEntityReferenceImage: mocks.prepareImage }));
 vi.mock('@/lib/download', () => ({ downloadAuthenticatedFile: vi.fn() }));
-const cacheMocks = vi.hoisted(() => ({ invalidate: vi.fn(async (input: unknown) => { void input; }) }));
-vi.mock('@tanstack/react-query', () => ({ useQuery: mocks.queries, useQueryClient: () => ({ invalidateQueries: cacheMocks.invalidate }) }));
+const cacheMocks = vi.hoisted(() => ({ invalidate: vi.fn(async (input: unknown) => { void input; }), remove: vi.fn(), set: vi.fn() }));
+vi.mock('@tanstack/react-query', () => ({ useQuery: mocks.queries, useQueryClient: () => ({ invalidateQueries: cacheMocks.invalidate, removeQueries: cacheMocks.remove, setQueryData: cacheMocks.set }) }));
 vi.mock('@react-navigation/native', () => ({ useNavigation: () => ({ setParams: mocks.setParams, navigate: mocks.navigate }), useRoute: () => ({ params: mocks.routeParams }) }));
 vi.mock('react-native', () => ({ AppState: { addEventListener: () => ({ remove: vi.fn() }) }, FlatList: ({ data, renderItem, ListFooterComponent, ListEmptyComponent }: { data: unknown[]; renderItem: (input: { item: unknown }) => React.ReactNode; ListFooterComponent?: React.ReactNode; ListEmptyComponent?: React.ReactNode }) => <>{data.map((item) => renderItem({ item }))}{data.length === 0 ? ListEmptyComponent : null}{ListFooterComponent}</>, Image: 'image', Modal: ({ children, visible }: { children: React.ReactNode; visible: boolean }) => visible ? <>{children}</> : null, Pressable: ({ children, onPress, ...props }: { children: React.ReactNode; onPress?: () => void }) => <button {...props} onClick={onPress}>{children}</button>, ScrollView: 'scroll-view', StyleSheet: { create: <T,>(value: T): T => value }, Switch: ({ accessibilityLabel, disabled, onValueChange, value }: { accessibilityLabel: string; disabled?: boolean; onValueChange: (value: boolean) => void; value: boolean }) => <button {...{ accessibilityLabel }} disabled={disabled} onClick={() => onValueChange(!value)}>{value ? 'オン' : 'オフ'}</button>, Text: 'text', TextInput: 'input', View: 'view' }));
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
@@ -63,7 +64,7 @@ function idleConversation(): void {
 
 describe('AgentChatScreen 操作受入', () => {
   beforeEach(() => {
-    cacheMocks.invalidate.mockClear();
+    cacheMocks.invalidate.mockClear(); cacheMocks.remove.mockClear(); cacheMocks.set.mockClear();
     mocks.request.mockReset(); mocks.queries.mockReset(); mocks.balanceRefetch.mockReset(); mocks.pickImage.mockReset(); mocks.prepareImage.mockReset(); mocks.setParams.mockReset(); mocks.navigate.mockReset(); mocks.updateSelection.mockReset(); mocks.updateSelection.mockResolvedValue(true); mocks.routeParams = undefined; mocks.workspaceWorkId = id; mocks.workspaceChapterId = null; mocks.workspaceEpisodeId = id;
     mocks.queries.mockImplementation(({ queryKey }: { queryKey: unknown[] }) => {
       const key = String(queryKey[0]);
@@ -207,6 +208,58 @@ describe('AgentChatScreen 操作受入', () => {
     for (const label of labels) expect(renderer.root.findAll(node => node.type === 'button' && node.props.accessibilityLabel === label)).toHaveLength(1);
   });
 
+  it('Orihimeのアイコンをタップすると元の画像を拡大し、閉じれば会話へ戻る', async () => {
+    const renderer = await render();
+    await act(async () => { button(renderer, 'Orihimeのアイコンを拡大').props.onClick(); });
+    expect(renderer.root.findByType(ImagePreviewModal).props.uri).toBe(orihimeAvatar);
+    await act(async () => { renderer.root.findByType(ImagePreviewModal).props.onClose(); });
+    expect(renderer.root.findByType(ImagePreviewModal).props.uri).toBeNull();
+  });
+
+  it('トークルームresetは明示確認を取り、取り消しではPOSTしない', async () => {
+    const renderer = await render();
+    await act(async () => { button(renderer, 'OrihimeAIの設定を開く').props.onClick(); });
+    await act(async () => { button(renderer, 'トークルームをリセット').props.onClick(); });
+    const texts = renderer.root.findAllByType('text').map((node) => node.children.join(''));
+    expect(texts.some((text) => text.includes('以前の会話は参照できなくなります'))).toBe(true);
+    await act(async () => { button(renderer, '取り消し').props.onClick(); });
+    expect(mocks.request.mock.calls.some(([path]) => String(path).includes('/reset'))).toBe(false);
+  });
+
+  it('トークルームreset成功時は旧会話cacheを消して新chatを解決し、旧refreshを再開しない', async () => {
+    const oldMessagesRefetch = vi.fn();
+    const prior = mocks.queries.getMockImplementation()!;
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [{ id: choiceId, chat_id: id, sequence: 1, role: 'assistant', text: '古い会話', run_id: id, attachment_ids: [], created_at: at }], runs: [run], artifacts: [], next_cursor: null, choice_cards: [] }, refetch: oldMessagesRefetch }
+      : prior(input));
+    const newChat = { ...chat, id: candidateId };
+    mocks.request.mockImplementation((path: string) => String(path).includes('/reset') ? Promise.resolve({ chat: newChat }) : Promise.resolve({ run, artifact }));
+    const renderer = await render();
+    await act(async () => { renderer.root.findByType('input').props.onChangeText('下書き'); button(renderer, 'OrihimeAIの設定を開く').props.onClick(); });
+    await act(async () => { button(renderer, 'トークルームをリセット').props.onClick(); });
+    await act(async () => { button(renderer, '会話をリセットする').props.onClick(); });
+    expect(cacheMocks.remove).toHaveBeenCalledWith({ queryKey: ['agent-messages', null, id] });
+    expect(cacheMocks.set).toHaveBeenCalledWith(['agent-chat', null, 'episode', id], { chat: newChat });
+    expect(oldMessagesRefetch).not.toHaveBeenCalled();
+  });
+
+  it('トークルームreset失敗時は旧会話を残し、同じ冪等keyで再試行する', async () => {
+    let rejectReset: ((reason?: unknown) => void) | undefined;
+    mocks.request.mockImplementation((path: string) => String(path).includes('/reset')
+      ? new Promise((_, reject) => { rejectReset = reject; })
+      : Promise.resolve({ run, artifact }));
+    const renderer = await render();
+    await act(async () => { button(renderer, 'OrihimeAIの設定を開く').props.onClick(); });
+    await act(async () => { button(renderer, 'トークルームをリセット').props.onClick(); });
+    await act(async () => { button(renderer, '会話をリセットする').props.onClick(); });
+    rejectReset?.(new Error('offline'));
+    await act(async () => { await Promise.resolve(); });
+    expect(cacheMocks.remove).not.toHaveBeenCalled();
+    await act(async () => { button(renderer, '会話をリセットする').props.onClick(); });
+    const resets = mocks.request.mock.calls.filter(([path]) => String(path).includes('/reset'));
+    expect((resets[0]?.[2] as { body: { idempotency_key: string } }).body.idempotency_key).toBe((resets[1]?.[2] as { body: { idempotency_key: string } }).body.idempotency_key);
+  });
+
   it('runに紐づく選択肢をボタンで送り、同じrunを再開して新規messageを作らない', async () => {
     const prior = mocks.queries.getMockImplementation()!;
     const choiceCard = { id: choiceId, run_id: id, version: 2, digest: 'b'.repeat(64), prompt: 'どちらの雰囲気にしますか？', options: [{ id: candidateId, label: '静かな夜', description: '青い月明かり' }, { id: secondChoiceId, label: '明るい朝' }], expires_at: at };
@@ -238,6 +291,80 @@ describe('AgentChatScreen 操作受入', () => {
     const reply = mocks.request.mock.calls.find(([path]) => String(path).includes(`/v2/choices/${choiceId}/reply`));
     expect(reply?.[2]).toMatchObject({ body: { text: '雨上がりの夜にしたい', expected_version: 2, choice_digest: 'b'.repeat(64), idempotency_key: id } });
     expect(mocks.request.mock.calls.some(([path]) => String(path).includes(`/chats/${id}/messages`))).toBe(false);
+  });
+
+  it('自由文返信の送信中は同じcardのoptionを送らず、入力本文を残す', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    const choiceCard = { id: choiceId, run_id: id, version: 2, digest: 'b'.repeat(64), prompt: '雰囲気を教えてください', options: [{ id: candidateId, label: '静かな夜' }, { id: secondChoiceId, label: '明るい朝' }], expires_at: at };
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [], next_cursor: null, runs: [{ ...run, proposal: null, candidates: [], wait_reason: 'clarification' }], choice_cards: [choiceCard] }, refetch: vi.fn() }
+      : prior(input));
+    let rejectReply: ((reason?: unknown) => void) | undefined;
+    mocks.request.mockImplementation((path: string) => String(path).includes(`/v2/choices/${choiceId}/reply`)
+      ? new Promise((_, reject) => { rejectReply = reject; })
+      : Promise.resolve({ run }));
+    const renderer = await render();
+    await act(async () => { renderer.root.findByType('input').props.onChangeText('雨上がりの夜'); });
+    await act(async () => { button(renderer, '送信').props.onClick(); button(renderer, '静かな夜').props.onClick(); });
+    expect(mocks.request.mock.calls.filter(([path]) => String(path).includes(`/v2/choices/${choiceId}/`))).toHaveLength(1);
+    expect(mocks.request.mock.calls.some(([path]) => String(path).includes('/decision'))).toBe(false);
+    expect(renderer.root.findByType('input').props.value).toBe('雨上がりの夜');
+    rejectReply?.(new Error('offline'));
+  });
+
+  it('option送信中は同じcardへの自由文replyを送らない', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    const choiceCard = { id: choiceId, run_id: id, version: 2, digest: 'b'.repeat(64), prompt: '雰囲気を教えてください', options: [{ id: candidateId, label: '静かな夜' }, { id: secondChoiceId, label: '明るい朝' }], expires_at: at };
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [], next_cursor: null, runs: [{ ...run, proposal: null, candidates: [], wait_reason: 'clarification' }], choice_cards: [choiceCard] }, refetch: vi.fn() }
+      : prior(input));
+    mocks.request.mockImplementation((path: string) => String(path).includes('/decision')
+      ? new Promise(() => undefined)
+      : Promise.resolve({ run }));
+    const renderer = await render();
+    await act(async () => { button(renderer, '静かな夜').props.onClick(); renderer.root.findByType('input').props.onChangeText('雨上がりの夜'); });
+    expect(mocks.request.mock.calls.filter(([path]) => String(path).includes(`/v2/choices/${choiceId}/`))).toHaveLength(1);
+    expect(mocks.request.mock.calls.some(([path]) => String(path).includes('/reply'))).toBe(false);
+    expect((button(renderer, '送信') as unknown as { props: { disabled: boolean } }).props.disabled).toBe(true);
+  });
+
+  it('同一runの複数choiceでは最新の未回答カードへ自由文を返し、回答済みカードは再送しない', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    const firstCard = { id: choiceId, run_id: id, version: 3, digest: 'a'.repeat(64), prompt: '最初の質問', options: [{ id: candidateId, label: '夜' }, { id: secondChoiceId, label: '朝' }], expires_at: at, answered: true, selected_option_id: candidateId };
+    const latestCard = { id: secondChoiceId, run_id: id, version: 4, digest: 'b'.repeat(64), prompt: '次の質問', options: [{ id: candidateId, label: '雨' }, { id: choiceId, label: '晴れ' }], expires_at: at, answered: false };
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [], next_cursor: null, runs: [{ ...run, proposal: null, candidates: [], wait_reason: 'clarification' }], choice_cards: [firstCard, latestCard] }, refetch: vi.fn() }
+      : prior(input));
+    const renderer = await render();
+    const selected = button(renderer, '夜') as unknown as { props: { disabled: boolean; style: (state: { pressed: boolean }) => unknown[] } };
+    expect(selected.props.disabled).toBe(true);
+    expect(selected.props.style({ pressed: false })).not.toContainEqual(expect.objectContaining({ opacity: 0.45 }));
+    expect(selected.props.style({ pressed: false })).toContainEqual(expect.objectContaining({ backgroundColor: '#D9C7FF' }));
+    const selectedLabel = renderer.root.findAllByType('text').find((node) => node.children.join('') === '夜');
+    expect(selectedLabel?.props.style).toContainEqual(expect.objectContaining({ color: '#000000' }));
+    await act(async () => { renderer.root.findByType('input').props.onChangeText('雨の後の静けさ'); });
+    await act(async () => { button(renderer, '送信').props.onClick(); });
+    expect(mocks.request.mock.calls.some(([path]) => String(path).includes(`/v2/choices/${choiceId}/reply`))).toBe(false);
+    const reply = mocks.request.mock.calls.find(([path]) => String(path).includes(`/v2/choices/${secondChoiceId}/reply`));
+    expect(reply?.[2]).toMatchObject({ body: { text: '雨の後の静けさ', expected_version: 4, choice_digest: 'b'.repeat(64) } });
+  });
+
+  it('choice詳細のmessage_idごとにカードを該当assistant message直後へ表示し、実行中表示は末尾に置く', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [
+        { id: candidateId, chat_id: id, sequence: 1, role: 'assistant', text: '一つ目の案内', run_id: id, attachment_ids: [], created_at: at },
+        { id: choiceId, chat_id: id, sequence: 2, role: 'assistant', text: '二つ目の案内', run_id: id, attachment_ids: [], created_at: at },
+      ], artifacts: [], next_cursor: null, runs: [{ ...run, proposal: null, candidates: [], status: 'running', wait_reason: null }], choice_cards: [
+        { id: secondChoiceId, run_id: id, version: 1, digest: 'a'.repeat(64), prompt: '一つ目のカード', options: [{ id, label: '夜' }, { id: candidateId, label: '朝' }], expires_at: at, message_id: candidateId, answered: false },
+        { id: '33333333-3333-4333-8333-333333333333', run_id: id, version: 2, digest: 'b'.repeat(64), prompt: '二つ目のカード', options: [{ id, label: '雨' }, { id: choiceId, label: '晴れ' }], expires_at: at, message_id: choiceId, answered: false },
+      ] }, refetch: vi.fn() }
+      : prior(input));
+    const renderer = await render();
+    const texts = renderer.root.findAllByType('text').map((node) => node.children.join(''));
+    expect(texts.indexOf('一つ目の案内')).toBeLessThan(texts.indexOf('一つ目のカード'));
+    expect(texts.indexOf('一つ目のカード')).toBeLessThan(texts.indexOf('二つ目の案内'));
+    expect(texts.indexOf('二つ目の案内')).toBeLessThan(texts.indexOf('二つ目のカード'));
   });
 
   it('新しいchoice/cancel receiptを古いpollより優先し、新しい終端pollでは送信へ戻す', async () => {
@@ -499,10 +626,118 @@ describe('AgentChatScreen 操作受入', () => {
   });
 
   it('候補採用は会話中の承認操作として送信し、再生成設定を露出しない', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    const adoptionRun = { ...run, wait_reason: 'image_adoption' as const, proposal: null };
+    const messagesRefetch = vi.fn();
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [artifact], next_cursor: null, runs: [adoptionRun], choice_cards: [] }, refetch: messagesRefetch }
+      : prior(input));
+    mocks.request.mockImplementation((path: string) => String(path).includes('/messages?')
+      ? Promise.resolve({ chat, messages: [], artifacts: [artifact], next_cursor: null, runs: [adoptionRun], choice_cards: [] })
+      : Promise.resolve({ artifact }));
     const renderer = await render();
     await act(async () => { button(renderer, 'この候補を採用').props.onClick(); });
     expect(mocks.request.mock.calls.some(([path]) => String(path).includes(`/candidates/${candidateId}/adopt`))).toBe(true);
+    expect(messagesRefetch).toHaveBeenCalled();
     expect(mocks.request.mock.calls.some(([path]) => String(path).includes('/settings'))).toBe(false);
+  });
+
+  it('画像生成待ちの候補は採用POSTを送らず、準備中の説明を表示する', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    const generatingRun = { ...run, status: 'waiting_job' as const, wait_reason: null, proposal: null };
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [artifact], next_cursor: null, runs: [generatingRun], choice_cards: [] }, refetch: vi.fn() }
+      : prior(input));
+    const renderer = await render();
+    expect((button(renderer, 'この候補を採用') as unknown as { props: { disabled: boolean } }).props.disabled).toBe(true);
+    expect(renderer.root.findAllByType('text').some((node) => node.children.join('').includes('採用の準備中'))).toBe(true);
+    await act(async () => { button(renderer, 'この候補を採用').props.onClick(); });
+    expect(mocks.request.mock.calls.some(([path]) => String(path).includes('/adopt'))).toBe(false);
+  });
+
+  it('終端runの候補は採用可能として残す', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    const terminalRun = { ...run, status: 'completed' as const, wait_reason: null, proposal: null };
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [artifact], next_cursor: null, runs: [terminalRun], choice_cards: [] }, refetch: vi.fn() }
+      : prior(input));
+    const renderer = await render();
+    expect((button(renderer, 'この候補を採用') as unknown as { props: { disabled: boolean } }).props.disabled).toBe(false);
+  });
+
+  it('採用成功と確定409の後に会話を更新し、stale候補の連打を止める', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    const adoptionRun = { ...run, wait_reason: 'image_adoption' as const, proposal: null };
+    const messagesRefetch = vi.fn();
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [artifact], next_cursor: null, runs: [adoptionRun], choice_cards: [] }, refetch: messagesRefetch }
+      : prior(input));
+    let adoptAttempts = 0;
+    mocks.request.mockImplementation((path: string) => {
+      if (String(path).includes('/messages?')) return Promise.resolve({ chat, messages: [], artifacts: adoptAttempts === 0 ? [artifact] : [{ ...artifact, status: 'adopted' }], next_cursor: null, runs: [adoptionRun], choice_cards: [] });
+      if (String(path).includes('/adopt')) {
+        adoptAttempts += 1;
+        return Promise.reject(new ApiError('candidate is stale', 409, 'CONFLICT'));
+      }
+      return Promise.resolve({ artifact });
+    });
+    const renderer = await render();
+    await act(async () => { button(renderer, 'この候補を採用').props.onClick(); });
+    expect(adoptAttempts).toBe(1);
+    expect(messagesRefetch).toHaveBeenCalled();
+    expect(renderer.root.findAllByType('text').some((node) => node.children.join('').includes('すでに更新されています'))).toBe(true);
+    expect((button(renderer, 'この候補を採用') as unknown as { props: { disabled: boolean } }).props.disabled).toBe(true);
+    await act(async () => { button(renderer, 'この候補を採用').props.onClick(); });
+    expect(adoptAttempts).toBe(1);
+  });
+
+  it('採用preflightの通信失敗はPOSTせず連打を抑止し、再試行できる', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    const adoptionRun = { ...run, wait_reason: 'image_adoption' as const, proposal: null };
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [artifact], next_cursor: null, runs: [adoptionRun], choice_cards: [] }, refetch: vi.fn() }
+      : prior(input));
+    let messageReads = 0;
+    mocks.request.mockImplementation((path: string) => {
+      if (String(path).includes('/messages?')) {
+        messageReads += 1;
+        return messageReads === 1
+          ? Promise.reject(new Error('offline'))
+          : Promise.resolve({ chat, messages: [], artifacts: [artifact], next_cursor: null, runs: [adoptionRun], choice_cards: [] });
+      }
+      if (String(path).includes('/adopt')) return Promise.resolve({ artifact });
+      return Promise.resolve({ artifact });
+    });
+    const renderer = await render();
+    await act(async () => { button(renderer, 'この候補を採用').props.onClick(); button(renderer, 'この候補を採用').props.onClick(); });
+    expect(messageReads).toBe(1);
+    expect(mocks.request.mock.calls.some(([path]) => String(path).includes('/adopt'))).toBe(false);
+    expect(renderer.root.findAllByType('text').some((node) => node.children.join('').includes('採用の確認に失敗しました'))).toBe(true);
+    await act(async () => { button(renderer, 'この候補を採用').props.onClick(); });
+    expect(messageReads).toBe(2);
+    expect(mocks.request.mock.calls.some(([path]) => String(path).includes('/adopt'))).toBe(true);
+  });
+
+  it('一時的に採用待ちでないrunでも同じ候補が後に待機へ遷移すれば採用できる', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    const adoptionRun = { ...run, wait_reason: 'image_adoption' as const, proposal: null };
+    let shownRun = adoptionRun;
+    let freshRun: typeof adoptionRun | { status: 'running'; wait_reason: null } = { ...adoptionRun, status: 'running', wait_reason: null };
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [artifact], next_cursor: null, runs: [shownRun], choice_cards: [] }, refetch: vi.fn() }
+      : prior(input));
+    mocks.request.mockImplementation((path: string) => String(path).includes('/messages?')
+      ? Promise.resolve({ chat, messages: [], artifacts: [artifact], next_cursor: null, runs: [freshRun], choice_cards: [] })
+      : Promise.resolve({ artifact }));
+    const renderer = await render();
+    await act(async () => { button(renderer, 'この候補を採用').props.onClick(); });
+    expect(mocks.request.mock.calls.some(([path]) => String(path).includes('/adopt'))).toBe(false);
+    shownRun = adoptionRun;
+    freshRun = adoptionRun;
+    await act(async () => { renderer.update(<AgentChatScreen />); });
+    expect((button(renderer, 'この候補を採用') as unknown as { props: { disabled: boolean } }).props.disabled).toBe(false);
+    await act(async () => { button(renderer, 'この候補を採用').props.onClick(); });
+    expect(mocks.request.mock.calls.some(([path]) => String(path).includes('/adopt'))).toBe(true);
   });
 
   it('採用済みの生成画像も会話に残り、拡大できるが再採用ボタンは出さない', async () => {
@@ -536,6 +771,14 @@ describe('AgentChatScreen 操作受入', () => {
   });
 
   it('AIが挙げた課題を見たうえでユーザー自身が候補を採用できる', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    const adoptionRun = { ...run, wait_reason: 'image_adoption' as const, proposal: null };
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [artifact], next_cursor: null, runs: [adoptionRun], choice_cards: [] }, refetch: vi.fn() }
+      : prior(input));
+    mocks.request.mockImplementation((path: string) => String(path).includes('/messages?')
+      ? Promise.resolve({ chat, messages: [], artifacts: [artifact], next_cursor: null, runs: [adoptionRun], choice_cards: [] })
+      : Promise.resolve({ artifact }));
     const original = artifact.review;
     artifact.review = {passed:false,issues:['髪色に青みが残っています']};
     try {
