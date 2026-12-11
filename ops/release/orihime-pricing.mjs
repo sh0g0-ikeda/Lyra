@@ -4,7 +4,9 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const FROZEN_SERVER_SOURCE_SHA256 = 'df0540b3d5fdda5eeed1810392f7d9267085274fbf27843deafec41726180785';
-export const FROZEN_OFFICIAL_PRICING_SHA256 = 'c78ae71a88b175dad7559ac2afe9a6eddf60f3ef320c51db43527d22303a6aca';
+// Reviewed 2026-12-11: the official document changed (obsolete gpt-5/o3 rows and links),
+// but Orihime tariffs are unchanged; retain the full-document exact-match guard.
+export const FROZEN_OFFICIAL_PRICING_SHA256 = 'c6c9c17e954a943539af5515df40d85abedecccf7297084bbea4b8b2d197b0dc';
 export const FROZEN_MODEL_CATALOG_SHA256 = '66d6b7daf4ea01b23f463949c52a94a8ac68e1777400ffdc6e77098626c75847';
 export const DEFAULT_VALIDITY_MS = 48 * 60 * 60 * 1000;
 export const MAX_VALIDITY_MS = 72 * 60 * 60 * 1000;
