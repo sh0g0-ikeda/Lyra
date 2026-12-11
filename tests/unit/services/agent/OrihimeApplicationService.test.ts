@@ -87,7 +87,7 @@ describe('OrihimeApplicationService', () => {
     expect(dependencies.legacy.resolve).toHaveBeenCalledWith(personalScope, { type: 'episode', id: episodeId });
   });
 
-  it('drain中は新規resolveとsendを拒否し、既存messagesは読める', async () => {
+  it('drain中は新規resolveとsendを拒否し、既存messagesと会話リセットは使える', async () => {
     const dependencies = fakeDependencies();
     const service = new OrihimeApplicationService(dependencies, {
       costCapPerCreditMicroJpy: 7_000_000n, enabled: false, drainEnabled: true,
@@ -100,6 +100,11 @@ describe('OrihimeApplicationService', () => {
     })).rejects.toThrow('unavailable');
     await expect(service.messages(personalScope, chatId, { limit: 20, cursor: null }))
       .resolves.toMatchObject({ chat: publicChat });
+    await expect(service.reset(personalScope, chatId, { confirm: true, idempotency_key: idempotencyKey }))
+      .resolves.toEqual(publicChat);
+    expect(dependencies.legacy.resetEpisodeChat).toHaveBeenCalledWith(
+      personalScope, chatId, { confirm: true, idempotency_key: idempotencyKey },
+    );
     expect(dependencies.legacy.resolve).not.toHaveBeenCalled();
     expect(dependencies.legacy.sendOrihime).not.toHaveBeenCalled();
   });
@@ -110,6 +115,8 @@ describe('OrihimeApplicationService', () => {
       costCapPerCreditMicroJpy: 7_000_000n, enabled: false, drainEnabled: false,
     });
     await expect(service.messages(personalScope, chatId, { limit: 20, cursor: null })).rejects.toThrow('unavailable');
+    await expect(service.reset(personalScope, chatId, { confirm: true, idempotency_key: idempotencyKey }))
+      .rejects.toThrow('unavailable');
     await expect(service.decideChoice(personalScope, choiceId, {
       option_id: optionId, expected_version: 2, choice_digest: 'b'.repeat(64), idempotency_key: idempotencyKey,
     })).rejects.toThrow('unavailable');
@@ -123,6 +130,35 @@ describe('OrihimeApplicationService', () => {
     expect(result.choice_cards[0]?.options[0]).not.toHaveProperty('value');
     expect(dependencies.legacy.episodeMessagesWithChoiceCards)
       .toHaveBeenCalledWith(organizationScope, chatId, { limit: 20, cursor: null });
+  });
+
+  it('choice_detailsを明示した場合だけ各カードを保存元messageと安全な回答状態へ紐付ける', async () => {
+    // Design: old APK cards stay byte-shape compatible; the opt-in projection
+    // carries only durable public identifiers, never stored command/reply values.
+    const dependencies = fakeDependencies();
+    const secondMessageId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const secondChoiceId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    dependencies.legacy.episodeMessagesWithChoiceCards.mockResolvedValue({
+      ...messagesResponse(),
+      messages: [publicMessage, { ...publicMessage, id: secondMessageId, sequence: 2 }],
+      choice_cards: [
+        { ...publicChoice, message_id: messageId, answered: true, selected_option_id: optionId },
+        { ...publicChoice, id: secondChoiceId, message_id: secondMessageId, answered: true },
+      ],
+    });
+    const result = await createService(dependencies).messages(organizationScope, chatId, { limit: 20, cursor: null, choiceDetails: true });
+    expect(result.choice_cards).toEqual([
+      { ...publicChoice, message_id: messageId, answered: true, selected_option_id: optionId },
+      { ...publicChoice, id: secondChoiceId, message_id: secondMessageId, answered: true },
+    ]);
+    expect(JSON.stringify(result)).not.toContain('hidden-command');
+  });
+
+  it('choice_detailsを省略した場合は既存カード形状を完全に維持する', async () => {
+    const result = await createService(fakeDependencies()).messages(personalScope, chatId, { limit: 20, cursor: null, choiceDetails: false });
+    expect(result.choice_cards).toEqual([publicChoice]);
+    expect(result.choice_cards[0]).not.toHaveProperty('message_id');
+    expect(result.choice_cards[0]).not.toHaveProperty('answered');
   });
 
   it('内部choice valueが混ざったprojectionは公開せず拒否する', async () => {
@@ -295,7 +331,8 @@ function snapshot(availableMicroJpy: bigint, scope: typeof personalScope | typeo
 }
 
 function fakeDependencies(): OrihimeApplicationDependencies & {
-  legacy: { resolve: ReturnType<typeof vi.fn>; episodeMessagesWithChoiceCards: ReturnType<typeof vi.fn>;
+  legacy: { resolve: ReturnType<typeof vi.fn>; resetEpisodeChat: ReturnType<typeof vi.fn>;
+    episodeMessagesWithChoiceCards: ReturnType<typeof vi.fn>;
     sendOrihime: ReturnType<typeof vi.fn>; getRun: ReturnType<typeof vi.fn> };
   choices: { decide: ReturnType<typeof vi.fn> };
   budget: { ensure: ReturnType<typeof vi.fn>; readBalance: ReturnType<typeof vi.fn>;
@@ -305,6 +342,7 @@ function fakeDependencies(): OrihimeApplicationDependencies & {
   return {
     legacy: {
       resolve: vi.fn(async () => publicChat),
+      resetEpisodeChat: vi.fn(async () => publicChat),
       episodeMessagesWithChoiceCards: vi.fn(async () => messagesResponse()),
       sendOrihime: vi.fn(async () => ({ message: publicMessage, run: publicRun })),
       getRun: vi.fn(async () => publicRun),

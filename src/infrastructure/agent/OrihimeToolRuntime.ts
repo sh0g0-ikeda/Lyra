@@ -88,6 +88,7 @@ import { ENTITY_REFERENCE_UPLOAD_PRESIGN_TTL_SECONDS } from '../../domain/consta
 import { S3EntityReferenceUploadStorage } from '../aws/S3EntityReferenceUploadStorage.js';
 import type { EntityReferenceUploadStoragePort } from '../../services/entity/EntityReferenceUploadStorage.js';
 import { bindTransaction } from '../../repositories/TransactionBoundDatabase.js';
+import { validateOrihimeStorySetup } from '../../services/agent/OrihimeStorySetup.js';
 
 export interface OrihimeAdditionalAction { handler: AgentWorkActionHandlerPort; pricing?: AgentProposalPricingPort }
 
@@ -274,6 +275,15 @@ export function createOrihimeToolRuntime(dependencies: OrihimeToolRuntimeDepende
     messages: dependencies.messages, admission, imports:referenceImports,appearances,
     story: new StoryCollaborationService(story, new OpenAIStoryAiClient(client)),
     repository: story,
+    pageCountApply: { readRevision: async ({ scope, episodeId }) => snapshotRevision(await readCommandSnapshot(database, scope, {
+      operation: 'update_story', target_id: episodeId, payload: { layer: 'episode', fields: { estimated_pages: 1 } },
+    }, mutation)), apply: async (transactionClient, input) => {
+      const receipt = await mutation.execute(transactionClient, input.scope, {
+        operation: 'update_story', target_id: input.episodeId,
+        payload: { layer: 'episode', fields: { estimated_pages: input.estimatedPages } },
+      }, input.expectedRevision);
+      return { afterRevision: receipt.afterRevision, result: receipt.result };
+    } },
   }, revisions);
   const additionalActions = [...(dependencies.additionalActions ?? []),
     ...(dependencies.additionalActionFactory?.(revisions) ?? []), ...builtInReferenceStory];
@@ -293,6 +303,13 @@ export function createOrihimeToolRuntime(dependencies: OrihimeToolRuntimeDepende
     },
   };
   const actions = new AgentCreativeToolService({ characterAutofill, page, pageSkeleton, storyAutofill, revisions, admission, existingActions,
+    characterSetup: { verify: async (scope, episodeId, setup) => {
+      await new PostgresAgentWorkRepository(database).snapshot(scope, 'episode', episodeId);
+      const episode = await story.findEpisodeByIdAndUserId(episodeId, scope.actorUserId, scope.organizationId);
+      if (episode === null) throw new NotFoundError('Episode not found');
+      validateOrihimeStorySetup(episode, setup);
+      return episode.version;
+    } },
     jobs: { read: async (scope, jobId) => {
       const job = await jobs.findByIdAndUserId(jobId, scope.actorUserId, scope.organizationId);
       if (job === null || (job.jobType !== 'episode_story_autofill' && job.jobType !== 'episode_page_skeleton')) throw new NotFoundError('Creative job not found');

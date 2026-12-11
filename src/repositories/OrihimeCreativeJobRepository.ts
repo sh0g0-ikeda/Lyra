@@ -108,7 +108,7 @@ export class PostgresOrihimeCreativeJobRepository implements OrihimeCreativeJobR
         if ((run.rowCount ?? 0) !== 1) return false;
         const sequence = await client.query<{latest_sequence:number}>(`UPDATE agent_chats
           SET latest_sequence=latest_sequence+1,updated_at=NOW()
-          WHERE id=(SELECT chat_id FROM agent_runs WHERE id=$1::uuid) RETURNING latest_sequence`,[context.runId]);
+          WHERE id=(SELECT chat_id FROM agent_runs WHERE id=$1::uuid) AND retired_at IS NULL RETURNING latest_sequence`,[context.runId]);
         if(sequence.rows[0] === undefined)throw new ConflictError('Orihime paused chat is unavailable');
         const text = reason === 'output_incomplete' ? ORIHIME_OUTPUT_INCOMPLETE_MESSAGE
           : reason === 'budget_limit' ? ORIHIME_BUDGET_LIMIT_MESSAGE

@@ -75,7 +75,8 @@ suite('同期autofillのprovider応答と補充後再開', () => {
       new PostgresCharacterAutofillRepository(database), async () => { await provider(); return { candidates: [{name:'追加人物',entityType:'character',freeDescription:null,structuredFields:{},changes:[]}],unresolved:[] }; });
     const actions = new AgentCreativeToolService({ characterAutofill, page: { autofillFromScenes: vi.fn(), prepareAutofillFromScenes: vi.fn(), applyPreparedAutofillFromScenes: vi.fn() },
       pageSkeleton: { enqueueEpisodePageSkeleton: vi.fn() }, storyAutofill: {enqueueEpisodeStoryAutofill:vi.fn(),retryEpisodeStoryAutofill:vi.fn()},
-      revisions: { read: async () => 'after', readEpisodeVersion: async () => 1 }, jobs:{read:vi.fn()},admission:{persist:vi.fn()},existingActions:{supports:()=>false,execute:vi.fn()} });
+      revisions: { read: async () => 'after', readEpisodeVersion: async () => 1 }, jobs:{read:vi.fn()},admission:{persist:vi.fn()},existingActions:{supports:()=>false,execute:vi.fn()},
+      characterSetup:{verify:vi.fn(async()=>1)} });
     const operation = new AgentOperationService(repository, mutation, {execute:vi.fn()}, actions);
     const execution = new OrihimeExecutionContext(budget, pricing, store);
     const input = { scope, chat, claim, proposal };

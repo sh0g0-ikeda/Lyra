@@ -1,17 +1,22 @@
+import { randomUUID } from 'node:crypto';
+import type { AgentCommand, AgentWorkActionCommand } from '../../domain/agent/AgentCommand.js';
 import { ORIHIME_BUDGET_LIMIT_MESSAGE, ORIHIME_OUTPUT_INCOMPLETE_MESSAGE } from '../../domain/agent/OrihimeBudget.js';
 import { ConflictError, NotFoundError, ResourceStaleError, ValidationError } from '../../domain/errors/index.js';
 import { z } from 'zod';
 import { parseAgentCommand } from '../../domain/agent/AgentCommand.js';
 import { AGENT_RUN_LEASE_MS, isTerminalAgentRun } from '../../domain/agent/AgentPolicy.js';
-import type { AgentReadRequest, AgentReadResult, AgentPlannerPort } from './AgentPlanner.js';
+import type { AgentReadRequest, AgentReadResult, AgentPlannerPort, AgentPlan } from './AgentPlanner.js';
 import type {
   AgentActorScope, AgentChatRecord, AgentMessageRecord, AgentProposalRecord, AgentRepositoryPort,
   AgentRunClaim, AgentRunRecord,
 } from './AgentRepository.js';
 import type { AgentWorkScope } from '../../repositories/AgentWorkRepository.js';
-import { AgentProposalService } from './AgentProposalService.js';
+import { assertOrihimePageCountPolicy } from '../../domain/agent/OrihimePageCountPolicy.js';
+import { AgentProposalService, parseStoredCommand } from './AgentProposalService.js';
 import { AgentOperationService } from './AgentOperationService.js';
 import type { AgentChoiceCreationPort } from './AgentChoiceService.js';
+
+import { presentOrihimeMessage } from './OrihimeStoryDialogue.js';
 
 export const AGENT_SETTINGS_CONTEXT_ORIGIN = 'agent_settings_endpoint';
 const requiredFollowupSchema = z.object({
@@ -83,6 +88,7 @@ export class AgentRunProcessor {
     try {
       if (claim.run.status === 'cancel_requested' || requestContext.run.cancelRequestedAt !== null) throw new ConflictError('Agent cancellation recovery did not claim a cancelled run');
       if (executionProtocol.metered && await this.ensureRequiredApproval(scope, claim, requestContext.chat)) return;
+      if (executionProtocol.metered && await this.ensureStoryPageEstimate(scope, claim, requestContext.chat, executionProtocol)) return;
       const allProposals = await this.repository.listProposals({ ...scope, runId: claim.run.id });
       const latest = allProposals.at(-1) ?? null;
       if (latest === null) {
@@ -179,7 +185,7 @@ export class AgentRunProcessor {
       },
       }));
     if (plan.kind === 'respond') {
-      await this.finishWithMessage(claim, plan.message, priorSteps.some((step) => step.status === 'completed') ? 'partially_completed' : 'completed');
+      await this.finishWithMessage(claim, plan.message, priorSteps.some((step) => step.status === 'completed') ? 'partially_completed' : 'completed', resolveAgentExecutionProtocol(request.context).metered);
       return;
     }
     if (plan.kind === 'choose') {
@@ -188,7 +194,7 @@ export class AgentRunProcessor {
       return;
     }
     const protocol = resolveAgentExecutionProtocol(request.context);
-    const proposal = await this.proposals.create({ scope, chat, claim, plan, automatic: protocol.metered,
+    const proposal = await this.proposals.create({ scope, chat, claim, plan, automatic: shouldAutomaticallyApplyAgentPlan(plan, protocol),
       protocolVersion: protocol.protocolVersion });
     if (proposal.status === 'approved') await this.resumeProposal(scope, claim, chat, proposal, protocol);
   }
@@ -218,7 +224,9 @@ export class AgentRunProcessor {
       await this.waitForReview(claim, proposal.status === 'stale' ? 'conflict' : 'approval');
       return;
     }
-    if (proposal.status === 'executed') return this.finishWithMessage(claim, '承認された変更はすべて完了しました。', 'completed');
+    if (proposal.status === 'executed') return this.finishWithMessage(claim, '承認された変更はすべて完了しました。', 'completed', executionProtocol.metered);
+    // Previously approved v2 commands also obey the trusted estimator boundary.
+    if (executionProtocol.metered) proposal.items.forEach(item => assertOrihimePageCountPolicy(parseStoredCommand(item.command)));
     let outcome: Awaited<ReturnType<AgentOperationService['executeApproved']>>;
     try {
       const selectedStep = selectedItemId === undefined ? null
@@ -243,6 +251,7 @@ export class AgentRunProcessor {
       return;
     }
     if (executionProtocol.metered && await this.ensureRequiredApproval(scope, claim, chat)) return;
+    if (executionProtocol.metered && await this.ensureStoryPageEstimate(scope, claim, chat, executionProtocol)) return;
     if (this.planner.next !== undefined && outcome.completedStep !== null) {
       await this.decideAfterTool(scope, claim, chat, proposal, outcome.steps);
       return;
@@ -339,7 +348,7 @@ export class AgentRunProcessor {
     }
     if (plan.kind === 'propose') {
       const protocol = resolveAgentExecutionProtocol(requestContext.request.context);
-      const nextProposal = await this.proposals.create({ scope, chat, claim, plan, automatic: protocol.metered,
+      const nextProposal = await this.proposals.create({ scope, chat, claim, plan, automatic: shouldAutomaticallyApplyAgentPlan(plan, protocol),
         protocolVersion: protocol.protocolVersion });
       if (nextProposal.status === 'approved') await this.resumeProposal(scope, claim, chat, nextProposal, protocol);
       return;
@@ -350,7 +359,43 @@ export class AgentRunProcessor {
       return;
     }
     await this.finishWithMessage(claim, plan.message,
-      allSteps.some((step) => step.status === 'completed') ? 'completed' : 'partially_completed');
+      allSteps.some((step) => step.status === 'completed') ? 'completed' : 'partially_completed', resolveAgentExecutionProtocol(requestContext.request.context).metered);
+  }
+
+  /** Recover the saved-manuscript -> real estimator transition even if the worker
+   * crashed after saving. The model cannot skip it or substitute its own count. */
+  private async ensureStoryPageEstimate(scope: AgentWorkScope, claim: AgentRunClaim, chat: AgentChatRecord,
+    protocol: AgentExecutionProtocol): Promise<boolean> {
+    const steps = await this.repository.listSteps({ ...scope, runId: claim.run.id });
+    const proposals = await this.repository.listProposals({ ...scope, runId: claim.run.id });
+    for (const step of steps) {
+      if (step.status !== 'completed' || step.operation !== 'update_story') continue;
+      const owning = proposals.find(candidate => candidate.items.some(item => item.id === step.proposalItemId));
+      const item = owning?.items.find(candidate => candidate.id === step.proposalItemId);
+      if (item === undefined) continue;
+      const command = requiredStoryEstimateCommand(parseStoredCommand(item.command));
+      if (command === null) continue;
+      const covered = proposals.some(candidate => candidate.status !== 'stale' && candidate.status !== 'superseded'
+        && candidate.items.some(followup => {
+          if (typeof followup.command !== 'object' || followup.command === null
+            || !('required_followup_step_id' in followup.command) || followup.command.required_followup_step_id !== step.id) return false;
+          const stored = parseStoredCommand(followup.command);
+          return stored.operation === 'execute_work_action' && stored.payload.action === 'estimate_episode_pages'
+            && stored.target_id === command.target_id;
+        }));
+      if (covered) continue;
+      if (owning !== undefined && owning.items.every(candidate => steps.some(value => value.proposalItemId === candidate.id && isFinishedStep(value.status)))) {
+        await this.markProposalExecuted(claim, owning);
+      }
+      const proposal = await this.proposals.create({ scope, chat, claim, protocolVersion: 2, automatic: true,
+        requiredFollowupStepId: step.id,
+        plan: { kind:'propose',message:'脚本を入力できたよ。話の長さからページ数を推定するコト！',
+          summary:'話の長さからページ数を推定',impact:'保存済み本文を既存の推定処理で調べ、返されたページ数を反映します。',
+          operations:[{id:randomUUID(),label:'話の長さから推定',command,dependsOn:[]}] } });
+      if (proposal.status === 'approved') await this.resumeProposal(scope, claim, chat, proposal, protocol);
+      return true;
+    }
+    return false;
   }
 
   /** A generated state/reference image carries a server-authored confirmation
@@ -485,11 +530,11 @@ export class AgentRunProcessor {
   }
 
   private async finishWithMessage(
-    claim: AgentRunClaim, text: string, status: 'completed' | 'partially_completed',
+    claim: AgentRunClaim, text: string, status: 'completed' | 'partially_completed', orihime = false,
   ): Promise<void> {
     await this.repository.transaction(async (transaction) => {
       const locked = requireRun(await transaction.lockRunForStep({ runId: claim.run.id, leaseToken: claim.leaseToken }));
-      await transaction.appendAssistantMessage({ runId: claim.run.id, leaseToken: claim.leaseToken, text, attachmentIds: [] });
+      await transaction.appendAssistantMessage({ runId: claim.run.id, leaseToken: claim.leaseToken, text: orihime ? presentOrihimeMessage(text) : text, attachmentIds: [] });
       if (await transaction.transitionRun({ runId: claim.run.id, leaseToken: claim.leaseToken,
         expectedStateVersion: locked.stateVersion, status, waitReason: null }) === null) {
         throw new ConflictError('Agent terminal response is stale');
@@ -565,4 +610,19 @@ function classifyAgentBudgetPause(error: unknown): 'insufficient' | 'pricing_una
   if (code === 'ORIHIME_BUDGET_INSUFFICIENT' || code === 'INSUFFICIENT_CREDITS') return 'insufficient';
   if (code === 'ORIHIME_PRICING_UNAVAILABLE') return 'pricing_unavailable';
   return null;
+}
+
+/** Assembling a manuscript is a reviewable proposal, even in the automatic
+ * Orihime harness. Preserve the existing behavior for other authorized tools. */
+export function shouldAutomaticallyApplyAgentPlan(plan: AgentPlan, protocol: AgentExecutionProtocol): boolean {
+  return protocol.metered && !plan.operations.some(({ command }) => command.operation === 'update_story'
+    && command.payload.layer === 'episode' && typeof command.payload.fields.story_full_draft === 'string'
+    && command.payload.fields.story_full_draft.trim().length > 0);
+}
+
+/** Every completed full-manuscript write is followed by the editor's estimator. */
+export function requiredStoryEstimateCommand(command: AgentCommand): AgentWorkActionCommand | null {
+  if (command.operation !== 'update_story' || command.payload.layer !== 'episode'
+    || typeof command.payload.fields.story_full_draft !== 'string' || command.payload.fields.story_full_draft.trim().length === 0) return null;
+  return {operation:'execute_work_action',target_id:command.target_id,payload:{action:'estimate_episode_pages',language:'ja'}};
 }

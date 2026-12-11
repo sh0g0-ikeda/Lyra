@@ -5,6 +5,7 @@ import {
   orihimeChoiceDecisionSchema, orihimeMessagesResponseSchema, orihimeSettingsRequestSchema,
   orihimeBalanceV2ResponseSchema, orihimeChargeV2RequestSchema,
   orihimeChoiceReplySchema,
+  orihimeChatResetRequestSchema, orihimeChatResetResponseSchema,
 } from '../../packages/api-contract/src/orihime.js';
 import { AGENT_MAX_UPLOAD_BYTES, agentChatSchema, agentMessageReceiptSchema, agentRunSchema, agentSendMessageSchema } from '../../packages/api-contract/src/workAgent.js';
 import { NotFoundError, ValidationError } from '../domain/errors/index.js';
@@ -20,7 +21,8 @@ import { readJsonBody, REQUEST_BODY_LIMITS } from './requestBody.js';
 const identifier = z.string().uuid();
 const budgetPolicySchema = z.enum(['1', '2']).default('1');
 const resolveSchema = z.object({ scope: z.object({ type: z.literal('episode'), id: identifier }).strict() }).strict();
-const messageQuerySchema = z.object({ limit: z.coerce.number().int().min(1).max(100).default(100), cursor: z.string().regex(/^\d+$/u).max(256).nullable().default(null) }).strict();
+const messageQuerySchema = z.object({ limit: z.coerce.number().int().min(1).max(100).default(100), cursor: z.string().regex(/^\d+$/u).max(256).nullable().default(null),
+  choice_details: z.literal('1').optional().transform((value) => value === '1') }).strict();
 
 /** Mounted after the parent agent router's authentication/rate-limit middleware. */
 export function createOrihimeRoutes(dependencies: AgentRouteDependencies): Hono<AppEnv> {
@@ -33,8 +35,16 @@ export function createOrihimeRoutes(dependencies: AgentRouteDependencies): Hono<
   });
   app.get('/v2/chats/:id/messages', async (c) => {
     const scope = await actorScope(c, dependencies);
-    const query = parse(messageQuerySchema, { limit: c.req.query('limit'), cursor: c.req.query('cursor') ?? null });
-    return c.json(assertMobileResponseContract(orihimeMessagesResponseSchema, await service(dependencies).messages(scope, parse(identifier, c.req.param('id')), query)));
+    const query = parse(messageQuerySchema, { limit: c.req.query('limit'), cursor: c.req.query('cursor') ?? null, choice_details: c.req.query('choice_details') });
+    return c.json(assertMobileResponseContract(orihimeMessagesResponseSchema, await service(dependencies).messages(scope, parse(identifier, c.req.param('id')), {
+      limit: query.limit, cursor: query.cursor, choiceDetails: query.choice_details,
+    })));
+  });
+  app.post('/v2/chats/:id/reset', async (c) => {
+    const scope = await actorScope(c, dependencies, 'edit_work');
+    const input = parse(orihimeChatResetRequestSchema, await body(c));
+    return c.json(assertMobileResponseContract(orihimeChatResetResponseSchema,
+      { chat: await service(dependencies).reset(scope, parse(identifier, c.req.param('id')), input) }));
   });
   app.post('/v2/chats/:id/messages', async (c) => {
     const scope = await actorScope(c, dependencies); const input = parse(agentSendMessageSchema, await body(c));

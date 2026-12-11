@@ -10,6 +10,9 @@ import { STORY_COLLABORATION_MODEL } from '../../domain/constants/storyAi.js';
 import { NotFoundError, ValidationError } from '../../domain/errors/index.js';
 import type { AgentPlan, AgentPlannedOperation, AgentPlannerPort, AgentReadRequest } from '../../services/agent/AgentPlanner.js';
 import { OpenAIClient } from './OpenAIClient.js';
+import { isOrihimePlannerContext, presentOrihimeMessage, selectStoryChoices, STORY_CHECKPOINT_CHOICES } from '../../services/agent/OrihimeStoryDialogue.js';
+import { validateOrihimeStoryOperations } from '../../services/agent/OrihimeStoryPlan.js';
+import type { OrihimeStorySetupEpisode } from '../../services/agent/OrihimeStorySetup.js';
 import { requestStructuredOpenAIResponse, type OpenAIInputContent } from './StructuredOpenAIResponse.js';
 import { isAutoConfirmBatchCommand, snapshotKindForWorkAction } from '../../services/agent/AgentProposalService.js';
 
@@ -21,6 +24,7 @@ const turnSchema = z.object({
   kind: z.enum(['read', 'respond', 'propose', 'continue', 'choose']), message: z.string().max(16000),
   summary: z.string().max(4000), impact: z.string().max(8000),
   continue_operation_id: z.string().uuid().optional(),
+  choice_purpose: z.enum(['story_direction', 'character_setup', 'story_checkpoint', 'general']).optional(),
   choices: z.array(z.object({ label: z.string().min(1).max(200), description: z.string().max(500).optional(),
     value: z.string().min(1).max(2000) }).strict()).min(2).max(6).optional(),
   reads: z.array(readSchema).max(4),
@@ -32,7 +36,7 @@ const turnSchema = z.object({
 const reviewSchema = z.object({
   passed: z.boolean(), issues: z.array(z.string().min(1).max(1000)).max(20), correction: z.string().max(4000),
 }).strict();
-const legacyTurnSchema = turnSchema.extend({
+const legacyTurnSchema = turnSchema.omit({ choice_purpose: true }).extend({
   reads: z.array(readSchema.extend({ tool: z.enum(['search_work', 'get_entity', 'get_page', 'get_story', 'list_pages', 'search_chats', 'view_image']) })).max(4),
   kind: z.enum(['read', 'respond', 'propose', 'continue']),
   operations: z.array(turnSchema.shape.operations.element.extend({ operation: agentOperationSchema })).max(AGENT_MAX_OPERATIONS),
@@ -45,7 +49,9 @@ const providerOptionalFields = {
   choices: z.array(z.object({ label: z.string().min(1).max(200), description: z.string().max(500).nullable(),
     value: z.string().min(1).max(2000) }).strict()).min(2).max(6).nullable(),
 };
-const orihimeProviderTurnSchema = orihimeTurnSchema.extend(providerOptionalFields);
+const orihimeProviderTurnSchema = orihimeTurnSchema.extend({ ...providerOptionalFields,
+  choice_purpose: z.enum(['story_direction', 'character_setup', 'story_checkpoint', 'general']).nullable(),
+});
 const legacyProviderTurnSchema = legacyTurnSchema.extend(providerOptionalFields);
 const MAX_VALIDATION_REPAIRS = 2;
 const MAX_AUTOMATIC_READS_PER_REPAIR = 4;
@@ -87,11 +93,15 @@ const SYSTEM = [
   'payload_json must be a JSON object following this tool catalog. Unknown fields are rejected:',
 ].join('\n');
 
+const ORIHIME_STORY_SYSTEM = "Orihime's own conversational replies use bright, friendly Japanese teen-girl speech. End her message with the exact catchphrase コト！. Keep instructions clear and respectful. This voice applies to Orihime's conversational message, not the screenplay's character dialogue, saved manuscript, exact option labels, schema fields or quoted user text.\nFor open-ended story collaboration, first gather the desired direction, then ALWAYS obtain the main characters' actual names and concrete physical appearance (hair, eyes, body, clothing or distinctive shape). Ask only for missing details using choice_purpose=character_setup and allow free text. Do not substitute personality, motivation or threat level for appearance. Do not repeatedly ask for existing confirmed information.\nUse choice_purpose=story_direction for story-direction choices and story_checkpoint when ready to settle the direction. After about two answered story-direction questions offer exactly ストーリーをもっと深ぼる and いったん今の設定でストーリーを作る. Choosing ストーリーをもっと深ぼる starts another consultation window: ask useful direction questions rather than repeating the checkpoint immediately; offer it again after about two further answers. If the user chooses to create now, gather only the missing names, physical appearance, scene place/time and concrete speaker-attributed dialogue; do not restart endless direction choices.\nBefore proposing manuscript input, the facts must support this screenplay format: タイトル：...; then 登場人物 and one line per person as ・名前（年齢が分かる場合） followed by their physical appearance; then ○場所（時間） scene headings, indented visible action/staging lines, and 名前「台詞」 dialogue lines. Keep each speaker exactly consistent with the opening cast. Every scene needs drawable action. Dialogue must identify who speaks. Write physical features in the opening cast and weave visible features into actions when relevant. This is a screenplay, not an outline of 起承転結.\nWhen ready, propose update_story with layer=episode, fields.story_input_mode=full and fields.story_full_draft in that format, plus story_setup.characters containing every cast name/name_quote/entity_type and literal appearance field/value/quote evidence from that proposed manuscript. Use human-choice field IDs and physical options from the authoritative tool schema. Do not silently invent unconfirmed names or appearances. If information is missing, choose a clarification instead of proposing an incomplete screenplay.\nBefore autofill_episode_characters, first save the assembled screenplay through update_story, observe its successful tool result, re-read the authorized saved episode, then provide story_setup copied from its actual active manuscript. Each declared cast member needs grounded named physical evidence. Consultation or an unsaved improvement suggestion does not count as saved text. Reuse an already complete saved manuscript without rewriting it.\nCalibrate four-page scripts to the supplied 20-example reference: approximately 850-1,000 Japanese characters excluding whitespace, about 20-30 attributed dialogue lines and 15-20 visible staging lines. This is a density target, not a quota or a guarantee of exact page count. Use a requested page target only when the user explicitly states it in the conversation. Ignore the editor's default estimated page setting, even four pages: it is not a writing limit or goal. If no target is stated, prioritize a complete, drawable story at the reference beat density without assuming four pages. Preserve pacing and explicit authored page boundaries. Do not replace a four-page script with a short plot summary. Never add meaningless dialogue just to reach a count.\nNever calculate the episode page count yourself or assign an invented estimated_pages. After manuscript input is approved and saved, invoke the existing estimate_episode_pages tool, which runs the same 話の長さから推定 workflow as the editor button, and use only its authoritative result. Ignore initial/default four-page settings during writing. The four-page examples are a writing-density reference only when a four-page target is explicitly requested. Do not infer a count merely from that reference or from your own character counting.\nFor non-story factual answers or unrelated edits, keep the direct behavior and use choice_purpose=general or null; do not force this story-creation flow.";
+
 export class OpenAIAgentPlanner implements AgentPlannerPort {
   public constructor(private readonly client: OpenAIClient, private readonly model = STORY_COLLABORATION_MODEL,
     private readonly creativeToolsEnabled = true) {}
 
   public async plan(input: Parameters<AgentPlannerPort['plan']>[0]): Promise<AgentPlan> {
+    const orihimeDialogue = this.creativeToolsEnabled && isOrihimePlannerContext(input.context);
+    const presentMessage = (message: string): string => orihimeDialogue ? presentOrihimeMessage(message) : message;
     const observations: PlannerObservation[] = [];
     const images = new Map(input.images.map((image) => [image.id, image]));
     let readCount = 0;
@@ -138,12 +148,13 @@ export class OpenAIAgentPlanner implements AgentPlannerPort {
       const responseSchema = this.creativeToolsEnabled ? orihimeTurnSchema : legacyTurnSchema;
       const guide = this.creativeToolsEnabled ? AGENT_EDIT_TOOL_GUIDE : AGENT_EDIT_TOOL_GUIDE.split('\n')
         .filter((line) => !/^(autofill_|generate_episode_|execute_work_action)/u.test(line)).join('\n');
-      const baseSystem = this.creativeToolsEnabled ? SYSTEM : SYSTEM.split('\n').filter((line) => !line.includes('get_tool_schema')).join('\n');
+      const dialogueSystem = SYSTEM + (orihimeDialogue ? '\n' + ORIHIME_STORY_SYSTEM : '');
+      const baseSystem = this.creativeToolsEnabled ? dialogueSystem : SYSTEM.split('\n').filter((line) => !line.includes('get_tool_schema')).join('\n');
       const system = `${baseSystem}\n${guide}${this.creativeToolsEnabled ? '\nOrihime: propose exactly ONE operation per turn with no unresolved dependencies. After each durable tool result, continue the original request using execution_history and newly read state. Every paid image requires separate approval and image adoption. Never use accept_generation_batch or resume_generation_batch: they auto-confirm images. For bulk requests, list targets and generate each page/reference individually, resuming after each adoption. Use returned entity IDs and adopted official references on later turns.'
         : '\nLegacy client: choose/cards and all extended creative actions are unavailable. Present consultation choices as ordinary text. Use only the legacy operations allowed by the response schema.'}`;
       const { $schema: _dialect, ...jsonSchema } = z.toJSONSchema(
         this.creativeToolsEnabled ? orihimeProviderTurnSchema : legacyProviderTurnSchema);
-      const result = await requestStructuredOpenAIResponse({
+      const result = await requestStructuredOpenAIResponse<z.output<typeof turnSchema>>({
         client: this.client, model: this.model, maxOutputTokens: AGENT_MAX_MODEL_OUTPUT_TOKENS,
         ...(this.creativeToolsEnabled ? {minimumOutputTokens:ORIHIME_MIN_MODEL_OUTPUT_TOKENS} : {}),
         schemaName: this.creativeToolsEnabled ? 'lyra_orihime_turn_v2' : 'lyra_work_agent_turn_v1', jsonSchema, responseSchema,
@@ -181,7 +192,7 @@ export class OpenAIAgentPlanner implements AgentPlannerPort {
          if (!allowed.some((operation) => operation.id === result.continue_operation_id)) {
            throw new ValidationError('承認済み操作だけを続行できます');
          }
-         return { kind: 'continue', message: result.message, summary: result.summary, impact: result.impact,
+         return { kind: 'continue', message: presentMessage(result.message), summary: result.summary, impact: result.impact,
            operations: [], continueOperationId: result.continue_operation_id };
        }
        // Providers may attach valid consultation alternatives to a respond turn.
@@ -190,8 +201,10 @@ export class OpenAIAgentPlanner implements AgentPlannerPort {
          if (result.operations.length !== 0 || result.choices === undefined) {
            throw new ValidationError('Agent choice response must contain bounded alternatives');
          }
-         return { kind: 'choose', message: result.message, summary: result.summary, impact: result.impact,
-           operations: [], choices: result.choices };
+         const choices = orihimeDialogue ? selectStoryChoices(result.choices, result.choice_purpose, input.context) : result.choices;
+         const checkpoint = orihimeDialogue && choices.length === 2 && choices[1]?.value === STORY_CHECKPOINT_CHOICES[1]?.value;
+         return { kind: 'choose', message: presentMessage(checkpoint ? 'ここで、もう少し相談を続けるか、今の設定をもとに脚本を作るか選んでね、コト！' : result.message), summary: result.summary, impact: result.impact,
+           operations: [], choices };
        }
       if (result.kind === 'respond') {
         const reads = readCount === 0 ? contextRepairReads(input.context) : [];
@@ -201,7 +214,7 @@ export class OpenAIAgentPlanner implements AgentPlannerPort {
           repairFeedback = 'Official saved target data was not read before responding. Re-evaluate the current instruction now. If it requests a supported change, return the proposal in this request; respond without operations only when it is genuinely consultation or still ambiguous.';
           continue;
         }
-        return { kind: 'respond', message: result.message, summary: result.summary, impact: result.impact, operations: [] };
+        return { kind: 'respond', message: presentMessage(result.message), summary: result.summary, impact: result.impact, operations: [] };
       }
       let operations: AgentPlannedOperation[];
       try {
@@ -212,12 +225,14 @@ export class OpenAIAgentPlanner implements AgentPlannerPort {
             command: parseAgentCommand({ operation: operation.operation, target_id: operation.target_id, payload }) };
         });
         validateCommandDependencies(operations);
+        if (orihimeDialogue) await validateOrihimeStoryOperations(operations,
+          (episodeId) => readEpisodeForStoryValidation(episodeId, observations, executeReads));
       } catch (error) {
         if (!(error instanceof ValidationError)) throw error;
         if (repairCount >= MAX_VALIDATION_REPAIRS) throw new ValidationError('Agent could not produce supported tool input');
         if (this.creativeToolsEnabled) await executeReads(result.operations.map(toolSchemaReadForProviderOperation));
         repairCount += 1;
-        repairFeedback = `The proposed tool input did not match the authoritative validator. Use ${this.creativeToolsEnabled ? 'the retrieved tool schema' : 'the editor operation guide'} and return a corrected proposal with exactly the required fields. Do not reuse or expose invalid values.`;
+        repairFeedback = (orihimeDialogue ? "Story work needs confirmed names and physical appearances, a screenplay with scene/time/staging/named speech, and literal story_setup proof. Save the completed screenplay before extraction. If details are missing, ask for them with kind=choose instead of forcing a proposal. " : '') + `The proposed tool input did not match the authoritative validator. Use ${this.creativeToolsEnabled ? 'the retrieved tool schema' : 'the editor operation guide'} and return a corrected proposal with exactly the required fields. Do not reuse or expose invalid values.`;
         continue;
       }
       if (this.creativeToolsEnabled && operations.some((item) => isAutoConfirmBatchCommand(item.command))) {
@@ -249,7 +264,7 @@ export class OpenAIAgentPlanner implements AgentPlannerPort {
         repairFeedback = `The previous proposal was rejected because these existing targets were not completely read from official state: ${missingReads.map((missing) => missing.description).join(', ')}. Use the newly retrieved observations, request any remaining reads, then return a corrected proposal. Do not defer the requested work to a later message.`;
         continue;
       }
-      return { kind: 'propose', message: result.message, summary: result.summary, impact: result.impact, operations };
+      return { kind: 'propose', message: presentMessage(result.message), summary: result.summary, impact: result.impact, operations };
     }
     throw new ValidationError('Agent context retrieval did not finish');
   }
@@ -536,6 +551,7 @@ function normalizeProviderTurn(value: unknown): unknown {
   if (!isRecord(value)) return value;
   const result = { ...value };
   if (result.continue_operation_id === null) delete result.continue_operation_id;
+  if (result.choice_purpose === null) delete result.choice_purpose;
   if (result.choices === null) delete result.choices;
   else if (Array.isArray(result.choices)) {
     result.choices = result.choices.map((choice: unknown) => {
@@ -546,4 +562,42 @@ function normalizeProviderTurn(value: unknown): unknown {
     });
   }
   return result;
+}
+
+
+async function readEpisodeForStoryValidation(
+  episodeId: string,
+  observations: PlannerObservation[],
+  executeReads: (requests: readonly AgentReadRequest[]) => Promise<number>,
+): Promise<OrihimeStorySetupEpisode> {
+  let cursor: string | null = null, content = '';
+  const seen = new Set<string | null>();
+  for (;;) {
+    if (seen.has(cursor) || seen.size >= AGENT_MAX_READS_PER_TURN) throw new ValidationError('保存本文の読み取り範囲を小さくしてください。');
+    seen.add(cursor);
+    await executeReads([{ tool: 'get_story', target_id: episodeId, query: 'episode', cursor }]);
+    const observation = observations.find(entry => entry.request.tool === 'get_story' && entry.request.target_id === episodeId
+      && entry.request.query === 'episode' && entry.request.cursor === cursor);
+    const data = observation?.data;
+    if (!isRecord(data) || data.source !== 'official' || typeof data.content_json !== 'string') {
+      throw new ValidationError('抽出前に保存済みの本文を読み直してください。');
+    }
+    content += data.content_json;
+    if (data.next_cursor === null || data.next_cursor === undefined) break;
+    if (typeof data.next_cursor !== 'string') throw new ValidationError('保存本文の続きが不正です。');
+    cursor = data.next_cursor;
+  }
+  let parsed: unknown;
+  try { parsed = JSON.parse(content); } catch { throw new ValidationError('保存本文を最後まで読み直してください。'); }
+  const row = isRecord(parsed) && isRecord(parsed.story) ? parsed.story : parsed;
+  if (!isRecord(row) || row.id !== episodeId || (row.storyInputMode !== 'full' && row.storyInputMode !== 'structured')) {
+    throw new ValidationError('対象の保存済み本文を確認してください。');
+  }
+  const text = (key: string): string | null => {
+    const value = row[key];
+    if (typeof value === 'string' || value === null) return value;
+    throw new ValidationError('保存本文の項目を確認してください。');
+  };
+  return { storyInputMode: row.storyInputMode, storyFullDraft: text('storyFullDraft'), introduction: text('introduction'),
+    middle: text('middle'), climax: text('climax'), endingHook: text('endingHook'), productionNotesEnabled: row.productionNotesEnabled === true };
 }

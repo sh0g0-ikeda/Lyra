@@ -1685,3 +1685,5 @@ page generation area, never in the page thumbnail list; preserve both admission
 and recovery contracts when moving controls.
 Story editors show the manuscript-command instructions without a production-note
 toggle; preserve existing sidecar flags/data and automatic inline-command intent.
+
+Orihime story-dialogue changes follow the 2026-12-11 Unified Spec contract: preserve released response defaults with opt-in choice details, keep source-grounded named physical cast setup and manuscript review before extraction, and retain adoption/revision/idempotency fences.

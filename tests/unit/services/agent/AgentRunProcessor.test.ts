@@ -1,8 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { buildAgentPlannerRequest, effectiveAgentChat, resolveAgentExecutionProtocol } from '../../../../src/services/agent/AgentRunProcessor.js';
+import { requiredStoryEstimateCommand, buildAgentPlannerRequest, effectiveAgentChat, resolveAgentExecutionProtocol, shouldAutomaticallyApplyAgentPlan } from '../../../../src/services/agent/AgentRunProcessor.js';
 
 describe('AgentRunProcessor の実行プロトコル境界', () => {
+  it('保存済み脚本の次には既存推定actionを要求し推定action自体では再要求しない', () => {
+    const target_id = randomUUID();
+    const next = requiredStoryEstimateCommand({ operation:'update_story', target_id,
+      payload:{layer:'episode',fields:{story_input_mode:'full',story_full_draft:'保存された脚本'}} });
+    expect(next).toEqual({operation:'execute_work_action',target_id,payload:{action:'estimate_episode_pages',language:'ja'}});
+    expect(requiredStoryEstimateCommand(next!)).toBeNull();
+    expect(requiredStoryEstimateCommand({operation:'update_story',target_id,payload:{layer:'episode',fields:{title:'新しい名前'}}})).toBeNull();
+  });
+  it('脚本本文を入力する前はv2でもユーザーの確認を待つ', () => {
+    const plan = { kind: 'propose' as const, message: '脚本案', summary: '入力案', impact: '本文を更新', operations: [{
+      id: randomUUID(), label: '脚本入力', dependsOn: [], command: { operation: 'update_story' as const, target_id: randomUUID(),
+      payload: { layer: 'episode' as const, fields: { story_input_mode: 'full' as const, story_full_draft: '脚本案' } } },
+    }] };
+    expect(shouldAutomaticallyApplyAgentPlan(plan, resolveAgentExecutionProtocol({ origin: 'orihime_v2' }))).toBe(false);
+    expect(shouldAutomaticallyApplyAgentPlan({ ...plan, operations: [] }, resolveAgentExecutionProtocol({ origin: 'orihime_v2' }))).toBe(true);
+    expect(shouldAutomaticallyApplyAgentPlan({ ...plan, operations: [] }, resolveAgentExecutionProtocol({}))).toBe(false);
+  });
   it('永続化された v2 origin の場合だけ課金対象になる', () => {
     expect(resolveAgentExecutionProtocol({ origin: 'orihime_v2' })).toEqual({
       protocolVersion: 2,

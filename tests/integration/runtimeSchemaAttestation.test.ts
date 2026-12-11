@@ -14,6 +14,7 @@ import {
   readRuntimeSchemaCatalog,
   ORIHIME_BUDGET_POLICY_RUNTIME_MIGRATIONS,
   ORIHIME_BUDGET_RUNTIME_MIGRATIONS,
+  AGENT_CHAT_RESET_RUNTIME_MIGRATIONS,
   WORK_CHAT_AGENT_RUNTIME_MIGRATIONS,
   WORK_BOOTSTRAP_RUNTIME_MIGRATIONS,
 } from '../../src/lib/runtimeSchemaAttestation.js';
@@ -308,7 +309,7 @@ describePostgres('runtime schema attestation PostgreSQL boundary', () => {
       expect(afterStripeEvidence.repositoryProfile).toBe(before.repositoryProfile);
       expect(afterStripeEvidence.capabilities).toHaveProperty('stripeCreditGrantEvidence', true);
       expect(afterStripeEvidence.capabilities.orihimeBudgetPolicyV2).toBeUndefined();
-      expect(() => assertAttestedRuntimeCapabilities(afterStripeEvidence, { ORIHIME_ENABLED: true })).not.toThrow();
+      expect(() => assertAttestedRuntimeCapabilities(afterStripeEvidence, { ORIHIME_ENABLED: true })).toThrow('065');
       await copyFile(
         join(process.cwd(), 'migrations', '064_expand_orihime_budget_policy.sql'),
         join(directory, '064_expand_orihime_budget_policy.sql'),
@@ -322,6 +323,17 @@ describePostgres('runtime schema attestation PostgreSQL boundary', () => {
         '063_add_stripe_credit_grant_evidence.sql',
         '064_expand_orihime_budget_policy.sql',
       ]);
+      expect(() => assertAttestedRuntimeCapabilities(afterBudgetPolicy, { WORK_CHAT_AGENT_ENABLED: true })).toThrow('065');
+      await copyFile(
+        join(process.cwd(), 'migrations', '065_retire_agent_chats.sql'),
+        join(directory, '065_retire_agent_chats.sql'),
+      );
+      await withPostgresTestMigrationLock(admin, () => runPendingMigrations(database, { migrationsDir: directory }));
+      const afterAgentChatReset = await attestRuntimeSchema(database);
+      expect(afterAgentChatReset.repositoryProfile).toBe(before.repositoryProfile);
+      expect(afterAgentChatReset.capabilities).toHaveProperty('agentChatReset', true);
+      expect(AGENT_CHAT_RESET_RUNTIME_MIGRATIONS.at(-1)).toBe('065_retire_agent_chats.sql');
+      expect(() => assertAttestedRuntimeCapabilities(afterAgentChatReset, { WORK_CHAT_AGENT_ENABLED: true })).not.toThrow();
       await pool.query('ALTER TABLE agent_runs DROP CONSTRAINT agent_runs_orihime_budget_policy_version_check');
       await expect(attestRuntimeSchema(database)).rejects.toThrow('SCHEMA_UNSUPPORTED');
     } finally { await rm(directory, { recursive: true, force: true }); }

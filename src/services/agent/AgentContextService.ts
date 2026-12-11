@@ -1,3 +1,4 @@
+import { omitOrihimePageCountHints } from './OrihimeStoryDialogue.js';
 import { z } from 'zod';
 import type { DatabaseClient, TransactionRunner } from '../../lib/db.js';
 import { ValidationError } from '../../domain/errors/index.js';
@@ -69,7 +70,7 @@ export class AgentContextService {
       const value = await this.context.story(scope, request.query, request.target_id);
       const content = this.creativeDetails() ? { story: value,
         related: (await this.works.snapshot(scope, request.query, request.target_id, false, true)).tables } : value;
-      return { data: chunkContent(content, request.cursor), images: [] };
+      return { data: chunkContent(this.creativeDetails() ? omitOrihimePageCountHints(content) : content, request.cursor), images: [] };
     }
     if (request.tool === 'view_image') return this.viewImage(scope, request.target_id, request.query);
     const kind = request.tool === 'get_entity' ? 'entity' : 'page';

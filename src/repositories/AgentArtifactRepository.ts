@@ -143,6 +143,7 @@ export class PostgresAgentArtifactRepository {
     s3Key: string; thumbnailS3Key: string | null;
   }): Promise<AgentArtifactRecord> {
     return this.client.transaction(async (client) => {
+      await this.lockUploadSettlementScope(scope, client);
       const locked = await client.query<ArtifactRow>(
         `SELECT artifact.* FROM agent_image_artifacts artifact
          WHERE artifact.id=$1::uuid AND artifact.chat_id=$2::uuid AND artifact.work_id=$3::uuid
@@ -240,7 +241,7 @@ export class PostgresAgentArtifactRepository {
   ): Promise<AgentArtifactRecord> {
     const result = await client.query<ArtifactRow>(
       `SELECT artifact.* FROM agent_image_artifacts artifact
-       JOIN agent_chats chat ON chat.id=artifact.chat_id AND chat.work_id=artifact.work_id
+       JOIN agent_chats chat ON chat.id=artifact.chat_id AND chat.work_id=artifact.work_id AND chat.retired_at IS NULL
        JOIN works work ON work.id=artifact.work_id
        JOIN users actor ON actor.id=$2::uuid
        WHERE artifact.id=$1::uuid AND artifact.organization_id IS NOT DISTINCT FROM $3::uuid
@@ -449,6 +450,7 @@ export class PostgresAgentArtifactRepository {
     if (ids.length === 0) return [];
     const result = await client.query<ArtifactRow>(
       `SELECT artifact.* FROM agent_image_artifacts artifact
+       JOIN agent_chats chat ON chat.id=artifact.chat_id AND chat.work_id=artifact.work_id AND chat.retired_at IS NULL
        WHERE artifact.id=ANY($1::uuid[]) AND artifact.work_id=$2::uuid
          AND artifact.organization_id IS NOT DISTINCT FROM $3::uuid AND artifact.upload_state='ready'
        ORDER BY artifact.created_at,artifact.id`,
@@ -594,7 +596,8 @@ export class PostgresAgentArtifactRepository {
     const result = await client.query(
       `SELECT chat.id FROM agent_chats chat JOIN works work ON work.id=chat.work_id
        JOIN users actor ON actor.id=$3::uuid
-       WHERE chat.id=$1::uuid AND chat.work_id=$2::uuid AND work.deletion_started_at IS NULL
+       WHERE chat.id=$1::uuid AND chat.work_id=$2::uuid AND chat.retired_at IS NULL
+         AND work.deletion_started_at IS NULL
          AND actor.account_deletion_started_at IS NULL AND actor.account_deleted_at IS NULL
          AND NOT EXISTS(SELECT 1 FROM work_deletion_requests deletion WHERE deletion.work_id=work.id AND deletion.status<>'completed')
          AND (
@@ -607,6 +610,34 @@ export class PostgresAgentArtifactRepository {
       [scope.chatId,scope.workId,scope.actorUserId,scope.organizationId],
     );
     if (result.rows[0] === undefined) throw new NotFoundError('Agent chat not found');
+    if (lock) {
+      const chat = await client.query(
+        `SELECT id FROM agent_chats
+         WHERE id=$1::uuid AND work_id=$2::uuid AND retired_at IS NULL FOR SHARE`,
+        [scope.chatId,scope.workId],
+      );
+      if (chat.rows[0] === undefined) throw new NotFoundError('Agent chat not found');
+    }
+  }
+
+  /** Finalizes only a previously authorized durable upload intent. Deletion or
+   * membership transitions must not strand its external storage operation. */
+  private async lockUploadSettlementScope(scope: AgentArtifactScope, client: DatabaseClient): Promise<void> {
+    const work = await client.query(
+      `SELECT work.id FROM works work JOIN users actor ON actor.id=$2::uuid
+       WHERE work.id=$1::uuid AND (
+         ($3::uuid IS NULL AND work.organization_id IS NULL AND work.user_id=$2::uuid)
+         OR ($3::uuid IS NOT NULL AND work.organization_id=$3::uuid)
+       ) FOR SHARE OF work,actor`,
+      [scope.workId,scope.actorUserId,scope.organizationId],
+    );
+    if (work.rows[0] === undefined) throw new NotFoundError('Agent chat not found');
+    const chat = await client.query(
+      `SELECT id FROM agent_chats
+       WHERE id=$1::uuid AND work_id=$2::uuid AND retired_at IS NULL FOR SHARE`,
+      [scope.chatId,scope.workId],
+    );
+    if (chat.rows[0] === undefined) throw new NotFoundError('Agent chat not found');
   }
 
   private async requireCurrentWork(scope: AgentArtifactWorkScope, client: DatabaseClient): Promise<void> {

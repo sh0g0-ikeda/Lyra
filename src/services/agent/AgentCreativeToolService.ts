@@ -37,6 +37,11 @@ export interface AgentCreativeToolDependencies {
   jobs: AgentCreativeJobObservationPort;
   existingActions: AgentWorkActionHandlerPort;
   admission: AgentQueuedCreativeJobAdmissionPort;
+  characterSetup?: AgentCharacterSetupVerificationPort;
+}
+
+export interface AgentCharacterSetupVerificationPort {
+  verify(scope: AgentWorkScope, episodeId: string, setup: unknown): Promise<number>;
 }
 
 export interface AgentQueuedCreativeJobAdmissionPort {
@@ -76,7 +81,10 @@ export class AgentCreativeToolService implements AgentActionExecutionPort {
     if (linkedJob !== undefined) return this.observeLinkedJob(context, linkedJob.jobId);
     switch (command.operation) {
       case 'autofill_episode_characters': {
-        const version = await this.dependencies.revisions.readEpisodeVersion(scope, command.target_id);
+        if (this.dependencies.characterSetup === undefined) {
+          throw new ValidationError('Orihime character setup verification is unavailable');
+        }
+        const version = await this.dependencies.characterSetup.verify(scope, command.target_id, command.payload.story_setup);
         const prepared = await withOrihimeStepProviderReplay(context.step.id, context.claim.leaseToken, () => this.dependencies.characterAutofill.prepareEpisodeCharacters(
           scope.actorUserId, command.target_id, version, scope.organizationId, command.payload.include_appearance_review,
         ));

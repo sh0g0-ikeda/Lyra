@@ -36,6 +36,17 @@ describe('作品専用のエージェント操作', () => {
     expect(() => parseAgentCommand({ operation: 'update_story', target_id: id, payload: { layer: 'episode', fields: { order: 2 } } })).toThrow();
     expect(parseAgentCommand({ operation: 'update_story', target_id: id, payload: { layer: 'episode', fields: { story_full_draft: '物語' } } })).toMatchObject({ operation: 'update_story' });
   });
+  it('本文更新とキャラクター自動入力だけに、境界付きの原稿根拠を添えられる', () => {
+    const storySetup = { characters: [{ name: '愛', name_quote: '愛は黒髪だ。', entity_type: 'character',
+      appearance: [{ field: 'hair.color', value: '黒髪', quote: '愛は黒髪だ。' }] }] };
+    expect(parseAgentCommand({ operation: 'update_story', target_id: id,
+      payload: { layer: 'episode', fields: { story_full_draft: '愛は黒髪だ。' }, story_setup: storySetup } }))
+      .toMatchObject({ payload: { story_setup: storySetup } });
+    expect(parseAgentCommand({ operation: 'autofill_episode_characters', target_id: id,
+      payload: { include_appearance_review: true, story_setup: storySetup } })).toMatchObject({ payload: { story_setup: storySetup } });
+    expect(() => parseAgentCommand({ operation: 'autofill_episode_characters', target_id: id,
+      payload: { story_setup: { characters: [] } } })).toThrow();
+  });
   it('ページ構造に対象外のIDや重複を渡した場合に拒否する', () => {
     expect(() => parseAgentCommand({ operation: 'page_structure', target_id: id, payload: { type: 'reorder', page_ids: [id, id] } })).toThrow();
     expect(parseAgentCommand({ operation: 'page_structure', target_id: id, payload: { type: 'append', panel_count: 4 } })).toMatchObject({ operation: 'page_structure' });

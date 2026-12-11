@@ -15,7 +15,7 @@ export class PostgresAgentAssistantAttachmentRepository implements AgentAssistan
         throw new ConflictError('Image publication lease is stale');
       }
       const bound = await client.query(`SELECT steps.id FROM agent_run_steps steps
-        JOIN agent_chats chats ON chats.id=$3::uuid AND chats.work_id=$6::uuid
+        JOIN agent_chats chats ON chats.id=$3::uuid AND chats.work_id=$6::uuid AND chats.retired_at IS NULL
         JOIN agent_image_artifacts images ON images.id=$4::uuid AND images.chat_id=chats.id AND images.work_id=chats.work_id
           AND images.owner_user_id=$5::uuid AND images.organization_id IS NOT DISTINCT FROM $7::uuid
           AND images.upload_state='ready' AND images.status<>'discarded' AND images.s3_key IS NOT NULL

@@ -31,13 +31,15 @@ export class PostgresAgentNotificationRepository implements WorkChatAgentPushCap
       await client.query(`INSERT INTO agent_notification_deliveries(outbox_id,push_token_id)
         SELECT outbox.id,$1::uuid FROM agent_notification_outbox outbox JOIN agent_runs runs ON runs.id=outbox.run_id
           AND runs.state_version=outbox.state_version
+        JOIN agent_chats chats ON chats.id=outbox.chat_id AND chats.retired_at IS NULL
         WHERE outbox.user_id=$2::uuid AND outbox.created_at>=NOW()-INTERVAL '5 minutes'
         ON CONFLICT(outbox_id,push_token_id) DO NOTHING`,[id,userId]);});
   }
   public async enqueueForRun(runId:string):Promise<AgentNotificationEnqueueResult|null>{
     return this.database.transaction(async(client)=>{const found=await client.query<RunRow>(`SELECT runs.id AS run_id,runs.chat_id,
       runs.actor_user_id AS user_id,runs.organization_id,chats.work_id,runs.status,runs.wait_reason,runs.state_version
-      FROM agent_runs runs JOIN agent_chats chats ON chats.id=runs.chat_id WHERE runs.id=$1::uuid FOR UPDATE OF runs`,[runId]);
+      FROM agent_runs runs JOIN agent_chats chats ON chats.id=runs.chat_id AND chats.retired_at IS NULL
+      WHERE runs.id=$1::uuid FOR UPDATE OF runs`,[runId]);
       const run=found.rows[0];if(run===undefined)return null;const event=notificationEvent(run.status,run.wait_reason);if(event===null)return null;
       const inserted=await client.query<{id:string}>(`INSERT INTO agent_notification_outbox(run_id,chat_id,user_id,organization_id,
         work_id,event_type,run_status,wait_reason,state_version) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6,$7,$8,$9)
@@ -56,7 +58,8 @@ export class PostgresAgentNotificationRepository implements WorkChatAgentPushCap
   public async recoverMissing(limit:number):Promise<number>{const runIds=await this.listMissingRunIds(limit);let recovered=0;
     for(const runId of runIds){if((await this.enqueueForRun(runId))?.created===true)recovered+=1;}return recovered;}
   public async listMissingRunIds(limit:number):Promise<string[]>{const bounded=Number.isInteger(limit)?Math.max(1,Math.min(100,limit)):1;
-    const result=await this.database.query<{id:string}>(`SELECT runs.id FROM agent_runs runs WHERE
+    const result=await this.database.query<{id:string}>(`SELECT runs.id FROM agent_runs runs
+      JOIN agent_chats chats ON chats.id=runs.chat_id AND chats.retired_at IS NULL WHERE
       (runs.status IN('completed','partially_completed','failed') OR (runs.status='waiting_user' AND runs.wait_reason IS NOT NULL))
       AND NOT EXISTS(SELECT 1 FROM agent_notification_outbox outbox WHERE outbox.run_id=runs.id
         AND outbox.state_version=runs.state_version AND outbox.event_type=CASE WHEN runs.status='waiting_user' THEN 'action_required' ELSE 'terminal' END)
@@ -84,20 +87,28 @@ async function cancelInvalid(client:DatabaseClient):Promise<void>{await client.q
     JOIN users actor ON actor.id=outbox.user_id AND actor.account_deletion_started_at IS NULL AND actor.account_deleted_at IS NULL
     JOIN mobile_push_tokens token ON token.id=deliveries.push_token_id AND token.user_id=outbox.user_id
     JOIN agent_push_capabilities capability ON capability.push_token_id=token.id AND capability.work_chat_agent_v1=true
-    JOIN works work ON work.id=outbox.work_id AND work.deletion_started_at IS NULL WHERE outbox.id=deliveries.outbox_id
+    JOIN works work ON work.id=outbox.work_id AND work.deletion_started_at IS NULL
+    JOIN agent_chats chat ON chat.id=outbox.chat_id AND chat.retired_at IS NULL WHERE outbox.id=deliveries.outbox_id
     AND(outbox.organization_id IS NULL OR EXISTS(SELECT 1 FROM organization_members member WHERE
       member.organization_id=outbox.organization_id AND member.user_id=outbox.user_id AND member.status='active')))`);}
-const claimSql=`WITH candidates AS(SELECT deliveries.id FROM agent_notification_deliveries deliveries
-  WHERE(deliveries.status='pending' AND deliveries.available_at<=NOW()) OR(deliveries.status='processing' AND deliveries.locked_at<NOW()-INTERVAL '5 minutes')
-  ORDER BY deliveries.available_at,deliveries.id FOR UPDATE SKIP LOCKED LIMIT $1),claimed AS(UPDATE agent_notification_deliveries deliveries
+const claimSql=`WITH candidates AS MATERIALIZED(SELECT deliveries.id FROM agent_chats candidate_chat
+  JOIN agent_notification_outbox candidate_outbox ON candidate_outbox.chat_id=candidate_chat.id
+  JOIN agent_notification_deliveries deliveries ON deliveries.outbox_id=candidate_outbox.id
+  WHERE candidate_chat.retired_at IS NULL AND (
+    (deliveries.status='pending' AND deliveries.available_at<=NOW())
+    OR (deliveries.status='processing' AND deliveries.locked_at<NOW()-INTERVAL '5 minutes'))
+  ORDER BY deliveries.available_at,deliveries.id FOR UPDATE OF candidate_chat SKIP LOCKED LIMIT $1),claimed AS(UPDATE agent_notification_deliveries deliveries
   SET status='processing',lease_token=$2::uuid,locked_at=NOW(),attempt_count=attempt_count+1,updated_at=NOW()
-  WHERE deliveries.id IN(SELECT id FROM candidates) RETURNING deliveries.*)
+  WHERE deliveries.id IN(SELECT id FROM candidates)
+    AND ((deliveries.status='pending' AND deliveries.available_at<=NOW())
+      OR (deliveries.status='processing' AND deliveries.locked_at<NOW()-INTERVAL '5 minutes')) RETURNING deliveries.*)
   SELECT claimed.id AS delivery_id,claimed.push_token_id,claimed.lease_token,claimed.attempt_count,token.platform,token.locale,
   token.token_ciphertext,token.encryption_key_id,outbox.organization_id,outbox.work_id,outbox.chat_id,outbox.run_id,
   outbox.event_type,outbox.run_status,outbox.wait_reason FROM claimed JOIN agent_notification_outbox outbox ON outbox.id=claimed.outbox_id
   JOIN mobile_push_tokens token ON token.id=claimed.push_token_id ORDER BY claimed.id`;
 const currentSql=`SELECT deliveries.id FROM agent_notification_deliveries deliveries JOIN agent_notification_outbox outbox ON outbox.id=deliveries.outbox_id
   JOIN agent_runs runs ON runs.id=outbox.run_id AND runs.state_version=outbox.state_version
+  JOIN agent_chats chat ON chat.id=outbox.chat_id AND chat.retired_at IS NULL
   JOIN users actor ON actor.id=outbox.user_id AND actor.account_deletion_started_at IS NULL AND actor.account_deleted_at IS NULL
   JOIN mobile_push_tokens token ON token.id=deliveries.push_token_id AND token.user_id=outbox.user_id
   JOIN agent_push_capabilities capability ON capability.push_token_id=token.id AND capability.work_chat_agent_v1=true

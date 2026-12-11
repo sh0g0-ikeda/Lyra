@@ -15,8 +15,9 @@ import type { AgentArtifactService, AgentArtifactView } from './AgentArtifactSer
 import type { AgentActorScope, AgentChatRecord, AgentMessageRecord, AgentProposalRecord, AgentRepositoryPort, AgentStepRecord } from './AgentRepository.js';
 import { AgentProposalService, parseStoredCommand } from './AgentProposalService.js';
 import { AGENT_SETTINGS_CONTEXT_ORIGIN } from './AgentRunProcessor.js';
-import { projectAgentChoiceCard } from './AgentChoiceService.js';
-import { orihimeDownloadCardSchema, type OrihimeDownloadCard, type OrihimeMessagesResponse } from '../../../packages/api-contract/src/orihime.js';
+import { projectAgentChoiceCard, projectAgentChoiceCardDetails } from './AgentChoiceService.js';
+import { orihimeDownloadCardSchema, type OrihimeChatResetRequest, type OrihimeDownloadCard, type OrihimeMessagesResponse } from '../../../packages/api-contract/src/orihime.js';
+import { AgentChatResetService } from './AgentChatResetService.js';
 
 export interface AgentHumanActionPort {
   adopt(scope: AgentActorScope, artifactId: string, input: AgentAdoptCandidate): Promise<AgentArtifactView>;
@@ -61,11 +62,11 @@ export class AgentApplicationService implements AgentApplicationPort {
     return response;
   }
 
-  public async episodeMessagesWithChoiceCards(scope: AgentActorScope, chatId: string, query: { limit: number; cursor: string | null }): Promise<OrihimeMessagesResponse> {
-    return this.readMessages(scope, chatId, query, true);
+  public async episodeMessagesWithChoiceCards(scope: AgentActorScope, chatId: string, query: { limit: number; cursor: string | null; choiceDetails?: boolean }): Promise<OrihimeMessagesResponse> {
+    return this.readMessages(scope, chatId, query, true, query.choiceDetails === true);
   }
 
-  private async readMessages(scope: AgentActorScope, chatId: string, query: { limit: number; cursor: string | null }, orihime: boolean): Promise<OrihimeMessagesResponse> {
+  private async readMessages(scope: AgentActorScope, chatId: string, query: { limit: number; cursor: string | null }, orihime: boolean, choiceDetails = false): Promise<OrihimeMessagesResponse> {
     const chat = await this.requireChat(scope, chatId);
     if (orihime && chat.scope.type !== 'episode') throw new ValidationError('Orihime requires the current episode');
     if (!Number.isInteger(query.limit) || query.limit < 1 || query.limit > 100) throw new ValidationError('Invalid message page size');
@@ -88,7 +89,7 @@ export class AgentApplicationService implements AgentApplicationPort {
     return { chat: publicAgentChat(chat), messages: messages.map(publicAgentMessage), runs,
       ...(orihime ? { downloads: downloads.slice(-100) } : {}),
       choice_cards: orihime ? messages.flatMap((message) => {
-        const card = projectAgentChoiceCard(message.context);
+        const card = choiceDetails ? projectAgentChoiceCardDetails(message) : projectAgentChoiceCard(message.context);
         return card === null ? [] : [card];
       }) : [],
       artifacts: artifacts.map(publicAgentArtifact), next_cursor: hasMore ? String(messages[0]!.sequence) : null };
@@ -100,6 +101,11 @@ export class AgentApplicationService implements AgentApplicationPort {
 
   public async sendOrihime(scope: AgentActorScope, chatId: string, untrustedInput: AgentSendMessage, budgetPolicyVersion: 1 | 2 = 1): Promise<AgentMessageReceipt> {
     return this.enqueueMessage(scope, chatId, untrustedInput, true, budgetPolicyVersion);
+  }
+
+  public async resetEpisodeChat(scope: AgentActorScope, chatId: string, input: OrihimeChatResetRequest): Promise<AgentChat> {
+    this.requireAvailable();
+    return publicAgentChat(await new AgentChatResetService(this.dependencies.repository).reset(scope, chatId, input));
   }
 
   private async enqueueMessage(scope: AgentActorScope, chatId: string, untrustedInput: AgentSendMessage, orihime: boolean, budgetPolicyVersion: 1 | 2 = 1): Promise<AgentMessageReceipt> {
@@ -253,10 +259,14 @@ export function publicAgentProposal(proposal: AgentProposalRecord): AgentProposa
     changes: proposal.items.map((item) => {
       const envelope = asRecord(item.command);
       const command = parseStoredCommand(item.command);
+      // The review shows the manuscript; its internal grounding proof stays in the signed journal.
+      const displayPayload = Object.fromEntries(Object.entries(command.payload).filter(([key]) => key !== 'story_setup'));
+      const afterSummary = Object.hasOwn(command.payload, 'story_setup')
+        ? canonicalJson({ label: item.label, changes: displayPayload }).slice(0, 4000) : item.afterSummary;
       return { id: item.id, operation: item.operation, label: item.label, target_type: item.targetType,
         target_id: item.targetId, base_revision: item.baseRevision, before_summary: item.beforeSummary,
-        after_summary: item.afterSummary, amount_credits: item.amountCredits, depends_on: item.dependsOn,
-        change_details: canonicalJson({ '変更前': envelope.before_values ?? null, '変更内容': command.payload }) };
+        after_summary: afterSummary, amount_credits: item.amountCredits, depends_on: item.dependsOn,
+        change_details: canonicalJson({ '変更前': envelope.before_values ?? null, '変更内容': displayPayload }) };
     }), created_at: proposal.createdAt.toISOString(), expires_at: proposal.expiresAt.toISOString() };
 }
 function asRecord(value: unknown): Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {}; }

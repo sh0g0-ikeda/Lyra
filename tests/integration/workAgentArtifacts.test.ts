@@ -148,6 +148,7 @@ dbDescribe('work agent image artifacts', () => {
     await expect(repository.finalizeUpload(request,reserved.artifact.id,stored)).rejects.toMatchObject({code:'CONFLICT'});
     expect((await pool.query('SELECT upload_state FROM agent_image_artifacts WHERE id=$1',[reserved.artifact.id])).rows[0].upload_state).toBe('pending');
     expect((await repository.reserveUpload({...request,id:randomUUID()})).shouldStore).toBe(true);
+    await pool.query('UPDATE works SET deletion_started_at=NOW() WHERE id=$1::uuid',[fixture.workId]);
     await expect(repository.finalizeUpload(request,reserved.artifact.id,stored)).resolves.toMatchObject({uploadState:'ready'});
   });
 

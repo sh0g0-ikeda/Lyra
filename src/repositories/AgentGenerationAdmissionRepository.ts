@@ -88,6 +88,7 @@ export class AgentGenerationAdmissionRepository {
       WHERE run.id=$1::uuid AND run.processing_token=$2::uuid AND run.lease_expires_at>NOW()
         AND run.status='running' AND run.cancel_requested_at IS NULL AND run.actor_user_id=$3::uuid
         AND run.organization_id IS NOT DISTINCT FROM $4::uuid AND chat.id=$5::uuid AND chat.work_id=$6::uuid
+        AND chat.retired_at IS NULL
         AND step.id=$7::uuid AND step.status IN ('pending','running') AND item.operation=$8
         AND item.amount_credits=$9 AND proposal.status IN ('approved','executed')
         AND decision.decision='approve' AND decision.proposal_version=proposal.version AND decision.proposal_digest=proposal.digest

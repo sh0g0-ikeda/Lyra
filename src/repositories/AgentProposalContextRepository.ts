@@ -95,7 +95,7 @@ export class AgentProposalContextRepository implements AgentProposalScopePort, A
     const result=await this.database.query<{resource_id:string;after_revision:string;after_fingerprint:string}>(
       `SELECT changes.resource_id,changes.after_revision,changes.after_fingerprint FROM agent_change_items changes
        JOIN agent_run_steps steps ON steps.id=changes.step_id JOIN agent_runs runs ON runs.id=steps.run_id
-       JOIN agent_chats chats ON chats.id=runs.chat_id
+       JOIN agent_chats chats ON chats.id=runs.chat_id AND chats.retired_at IS NULL
        WHERE runs.id=$1::uuid AND chats.work_id=$2::uuid AND steps.id=ANY($3::uuid[])
          AND steps.operation='generate_reference' AND changes.resource_type='entity' AND changes.undo_status='available'
        ORDER BY steps.ordinal,changes.ordinal`,[input.runId,input.scope.workId,input.stepIds]);

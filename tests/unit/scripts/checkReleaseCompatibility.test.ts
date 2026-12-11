@@ -6,7 +6,10 @@ import {
 } from '../../../src/domain/release/ReleaseCompatibilityPolicy.js';
 import { parseEnv } from '../../../src/lib/env.js';
 import type { DatabaseClient, TransactionRunner } from '../../../src/lib/db.js';
-import { STRIPE_CREDIT_GRANT_EVIDENCE_RUNTIME_MIGRATIONS } from '../../../src/lib/runtimeSchemaAttestation.js';
+import {
+  AGENT_CHAT_RESET_RUNTIME_MIGRATIONS,
+  STRIPE_CREDIT_GRANT_EVIDENCE_RUNTIME_MIGRATIONS,
+} from '../../../src/lib/runtimeSchemaAttestation.js';
 import {
   checkReleaseCompatibility,
   parseReleaseCompatibilityArgs,
@@ -40,8 +43,11 @@ function codes(input: Parameters<typeof evaluateReleaseCompatibility>[0]): strin
 }
 
 describe('release compatibility policy', () => {
-  it('現行release migration allowlistは063 Stripe grant evidenceまでを含む', () => {
+  it('063 Stripe grant evidenceの履歴allowlistを維持する', () => {
     expect(STRIPE_CREDIT_GRANT_EVIDENCE_RUNTIME_MIGRATIONS.at(-1)).toBe('063_add_stripe_credit_grant_evidence.sql');
+  });
+  it('現行release migration allowlistは065 agent chat resetまでを含む', () => {
+    expect(AGENT_CHAT_RESET_RUNTIME_MIGRATIONS.at(-1)).toBe('065_retire_agent_chats.sql');
   });
   it('一括生成が有効で停止が無効なら公開前検査で拒否する', () => {
     const environment = parseEnv({

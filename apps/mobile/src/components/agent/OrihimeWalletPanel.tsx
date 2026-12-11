@@ -1,4 +1,5 @@
 import { Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { useState } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { PrimaryButton } from '@/components/PrimaryButton';
@@ -24,11 +25,15 @@ interface OrihimeSettingsModalProps {
   onCharge: (credits: number) => void;
   onClose: () => void;
   onUpdateAutoCharge: (enabled: boolean) => void;
+  onResetChat: () => void;
+  organizationScoped: boolean;
+  resetBusy: boolean;
   visible: boolean;
 }
 
-export function OrihimeSettingsModal({ balance, busy, onCharge, onClose, onUpdateAutoCharge, visible }: OrihimeSettingsModalProps): React.JSX.Element {
+export function OrihimeSettingsModal({ balance, busy, onCharge, onClose, onResetChat, onUpdateAutoCharge, organizationScoped, resetBusy, visible }: OrihimeSettingsModalProps): React.JSX.Element {
   const { bottom } = useSafeAreaInsets();
+  const [resetConfirming, setResetConfirming] = useState(false);
   const fullChargeCredits = balance === null || balance === undefined ? 1 : creditsNeededForFullCharge(balance);
   const totalPercent = balance === null || balance === undefined ? 0 : balance.balance_percent + balance.carry_percent;
   const canCharge = balance !== null && balance !== undefined && balance.can_charge && balance.available_lyra_credits > 0;
@@ -73,6 +78,15 @@ export function OrihimeSettingsModal({ balance, busy, onCharge, onClose, onUpdat
               {balance.can_charge && balance.available_lyra_credits < fullChargeCredits && totalPercent < 100 ? <Text style={styles.warning}>利用可能な残高では満充電できません。</Text> : null}
             </>
           ) : null}
+          <View style={styles.divider} />
+          <Text style={styles.label}>トークルームをリセット</Text>
+          {resetConfirming ? <>
+            <Text style={styles.warning}>この会話を削除して最初から始めます。以前の会話は参照できなくなります。作品・脚本・採用済み画像・残高は残ります。{organizationScoped ? '共有組織では、他の編集者も以前の会話を参照できなくなります。' : ''}</Text>
+            <View style={styles.actions}>
+              <PrimaryButton compact label="会話をリセットする" onPress={onResetChat} disabled={resetBusy} />
+              <PrimaryButton compact label="取り消し" onPress={() => setResetConfirming(false)} disabled={resetBusy} variant="secondary" />
+            </View>
+          </> : <PrimaryButton compact label="トークルームをリセット" onPress={() => setResetConfirming(true)} disabled={resetBusy} variant="secondary" />}
         </View>
         </ScrollView>
       </View>

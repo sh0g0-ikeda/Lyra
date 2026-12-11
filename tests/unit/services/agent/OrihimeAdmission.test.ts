@@ -72,4 +72,30 @@ describe('Orihimeの話単位受付', () => {
     expect(result.messages[0]).not.toHaveProperty('context');
     expect(JSON.stringify(result)).not.toContain('secret-');
   });
+  it('choice_detailsを明示した場合に各カードをassistant messageへ固定し自由回答を漏らさない', async () => {
+    const { service, listMessages } = fixture();
+    const secondMessageId = '22222222-2222-4222-8222-222222222222';
+    const choice = (choiceId: string, optionId: string, value: string) => JSON.stringify({
+      id: choiceId, run_id: id, version: 1, digest: 'a'.repeat(64), prompt: 'どちらにしますか',
+      options: [{ id: optionId, label: '朝', value }, { id: '33333333-3333-4333-8333-333333333333', label: '夜', value: 'secret-night' }], expires_at: now.toISOString(),
+    });
+    const firstChoiceId = '44444444-4444-4444-8444-444444444444';
+    const firstOptionId = id;
+    const secondChoiceId = '66666666-6666-4666-8666-666666666666';
+    const secondOptionId = '77777777-7777-4777-8777-777777777777';
+    listMessages.mockResolvedValue([
+      { ...message, id, role: 'assistant', runId: null, context: { choice_card: choice(firstChoiceId, firstOptionId, 'secret-morning') } },
+      { ...message, id: secondMessageId, sequence: 2, role: 'assistant', runId: null, context: { choice_card: choice(secondChoiceId, secondOptionId, 'secret-evening'),
+        choice_decision: JSON.stringify({ reply_text: '本文にない自由回答', value: '本文にない自由回答', version: 1, digest: 'a'.repeat(64), idempotency_key: '99999999-9999-4999-8999-999999999999' }) } },
+    ]);
+    const result = await service.episodeMessagesWithChoiceCards(actor, id, { limit: 20, cursor: null, choiceDetails: true });
+    expect(result.choice_cards).toMatchObject([
+      { id: firstChoiceId, message_id: id, answered: false },
+      { id: secondChoiceId, message_id: secondMessageId, answered: true },
+    ]);
+    expect(result.choice_cards[0]).not.toHaveProperty('selected_option_id');
+    expect(result.choice_cards[1]).not.toHaveProperty('selected_option_id');
+    expect(JSON.stringify(result)).not.toContain('secret-');
+    expect(JSON.stringify(result)).not.toContain('本文にない自由回答');
+  });
 });

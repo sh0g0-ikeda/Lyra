@@ -17,6 +17,7 @@ import {
   generationBatchRenderStyleSchema,
 } from '../../../packages/api-contract/src/generationBatch.js';
 import { canonicalJson } from './AgentPolicy.js';
+import { orihimeStorySetupSchema } from './OrihimeStorySetup.js';
 
 const id = z.string().uuid();
 const sourceImages = z.array(id).max(4).default([]);
@@ -24,7 +25,8 @@ const noStructureChange = (value: { order?: number }): boolean => value.order ==
 const storyPayload = z.discriminatedUnion('layer', [
   z.object({ layer: z.literal('work'), fields: updateWorkBodySchema }).strict(),
   z.object({ layer: z.literal('chapter'), fields: updateChapterBodySchema.refine(noStructureChange, 'Chapter restructuring is unavailable') }).strict(),
-  z.object({ layer: z.literal('episode'), fields: updateEpisodeV2BodySchema.refine(noStructureChange, 'Episode restructuring is unavailable') }).strict(),
+  z.object({ layer: z.literal('episode'), fields: updateEpisodeV2BodySchema.refine(noStructureChange, 'Episode restructuring is unavailable'),
+    story_setup: orihimeStorySetupSchema.optional() }).strict(),
 ]);
 const pageStructure = z.discriminatedUnion('type', [
   z.object({ type: z.literal('append'), panel_count: z.number().int().min(1).max(8) }).strict(),
@@ -157,6 +159,7 @@ export const agentCommandSchema = z.discriminatedUnion('operation', [
   }).strict() }).strict(),
   z.object({ operation: z.literal('autofill_episode_characters'), target_id: id, payload: z.object({
     include_appearance_review: z.boolean().default(true),
+    story_setup: orihimeStorySetupSchema.optional(),
   }).strict() }).strict(),
   z.object({ operation: z.literal('generate_episode_page_skeleton'), target_id: id, payload: z.object({
     overwrite_existing: z.boolean(), preserve_generated_images: z.boolean().default(true),

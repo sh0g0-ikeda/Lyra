@@ -189,7 +189,8 @@ export class PostgresAgentHumanActionRepository {
     const result = await client.query<SettingsRow>(
       `SELECT chats.id,chats.max_self_regenerations,chats.settings_version FROM agent_chats chats
        JOIN works work ON work.id=chats.work_id JOIN users actor ON actor.id=$2::uuid
-       WHERE chats.id=$1::uuid AND ${authorizedWorkSql('work', 2, 3)} ${lock ? 'FOR UPDATE OF chats' : ''}`,
+       WHERE chats.id=$1::uuid AND chats.retired_at IS NULL
+         AND ${authorizedWorkSql('work', 2, 3)} ${lock ? 'FOR UPDATE OF chats' : ''}`,
       [chatId, scope.actorUserId, scope.organizationId],
     );
     const row = result.rows[0];
@@ -251,7 +252,7 @@ export class PostgresAgentHumanActionRepository {
        JOIN agent_step_generation_jobs job_link ON job_link.step_id=steps.id AND job_link.job_id=$7::uuid
        JOIN generation_jobs jobs ON jobs.id=job_link.job_id
        WHERE runs.id=$1::uuid AND steps.id=$2::uuid AND chats.id=$4::uuid AND chats.work_id=$5::uuid
-         AND ${authorizedWorkSql('work', 3, 6)} FOR UPDATE OF runs,steps`,
+         AND chats.retired_at IS NULL AND ${authorizedWorkSql('work', 3, 6)} FOR UPDATE OF runs,steps`,
       [artifact.runId, artifact.stepId, scope.actorUserId, artifact.chatId, artifact.workId, scope.organizationId,
         artifact.generationJobId],
     );
@@ -341,7 +342,7 @@ async function lockHumanChatAccess(
     const result = await client.query<{ work_id: string }>(
       `SELECT work.id AS work_id FROM agent_chats chats JOIN works work ON work.id=chats.work_id
        JOIN users actor ON actor.id=$2::uuid
-       WHERE chats.id=$1::uuid AND ${authorizedWorkSql('work', 2, 3)}
+       WHERE chats.id=$1::uuid AND chats.retired_at IS NULL AND ${authorizedWorkSql('work', 2, 3)}
        FOR UPDATE OF chats,work FOR SHARE OF actor`, [chatId, scope.actorUserId, scope.organizationId],
     );
     return result.rows[0] === undefined ? null : { workId: result.rows[0].work_id };
@@ -350,7 +351,7 @@ async function lockHumanChatAccess(
     `SELECT work.id AS work_id FROM agent_chats chats JOIN works work ON work.id=chats.work_id
      JOIN users actor ON actor.id=$2::uuid JOIN organizations organization ON organization.id=work.organization_id
      JOIN organization_members member ON member.organization_id=organization.id AND member.user_id=$2::uuid
-     WHERE chats.id=$1::uuid AND work.deletion_started_at IS NULL
+     WHERE chats.id=$1::uuid AND chats.retired_at IS NULL AND work.deletion_started_at IS NULL
        AND actor.account_deletion_started_at IS NULL AND actor.account_deleted_at IS NULL
        AND NOT EXISTS(SELECT 1 FROM work_deletion_requests deletion WHERE deletion.work_id=work.id AND deletion.status<>'completed')
        AND work.organization_id=$3::uuid AND organization.status IN ('active','trialing')

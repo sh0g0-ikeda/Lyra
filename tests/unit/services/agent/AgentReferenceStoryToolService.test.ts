@@ -139,6 +139,42 @@ describe('AgentReferenceToolService', () => {
 });
 
 describe('AgentStoryToolService', () => {
+  it('保存済み本文を既存estimatorで見積もり、prepared applyで結果だけをrevision fenced保存する', async () => {
+    const estimateEpisodePages = vi.fn(async () => ({ panel_count: 12, calculated_pages: 6, estimated_pages: 6, explicit_page_count: 7 }));
+    const apply = vi.fn(async () => ({ afterRevision: 'episode:4', result: { estimated_pages: 7 } }));
+    const service = new AgentStoryToolService({
+      story: { collaborate: vi.fn(), improveEpisodeDraft: vi.fn(), estimateEpisodePages, suggestEpisodeCharacters: vi.fn() },
+      repository: { findEpisodeByIdAndUserId: vi.fn(async () => episode()) },
+      revisions: { read: vi.fn(async () => 'episode:3'), readEpisodeVersion: vi.fn() },
+      pageCountApply: { readRevision: vi.fn(async () => 'episode:3'), apply },
+    });
+    const input = context({ action: 'estimate_episode_pages', language: 'ja' }, episodeId);
+    const prepared = await service.execute(input);
+    expect(prepared.kind).toBe('prepared');
+    if (prepared.kind !== 'prepared') throw new Error('expected prepared');
+    const completed = await prepared.apply({ query: vi.fn() });
+    expect(estimateEpisodePages).toHaveBeenCalledWith(actorUserId, expect.objectContaining({ episodeId, baseDraft: episodeDraft() }), organizationId);
+    expect(apply).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      scope: input.scope, episodeId, estimatedPages: 7, expectedRevision: 'episode:3',
+    }));
+    expect(completed).toMatchObject({ afterRevision: 'episode:4', result: { explicit_page_count: 7, applied: { estimated_pages: 7 } } });
+    const restored = service.restorePrepared(input, prepared.payload);
+    await restored.apply({ query: vi.fn() });
+    expect(estimateEpisodePages).toHaveBeenCalledOnce();
+    expect(apply).toHaveBeenCalledTimes(2);
+  });
+
+  it('不正なestimator結果では保存せず失敗する', async () => {
+    const apply = vi.fn();
+    const service = new AgentStoryToolService({
+      story: { collaborate: vi.fn(), improveEpisodeDraft: vi.fn(), estimateEpisodePages: vi.fn(async () => ({ panel_count: 0, calculated_pages: 0, estimated_pages: 0, explicit_page_count: null })), suggestEpisodeCharacters: vi.fn() },
+      repository: { findEpisodeByIdAndUserId: vi.fn(async () => episode()) },
+      revisions: { read: vi.fn(), readEpisodeVersion: vi.fn() }, pageCountApply: { readRevision: vi.fn(), apply },
+    });
+    await expect(service.execute(context({ action: 'estimate_episode_pages', language: 'ja' }, episodeId))).rejects.toThrow('Episode page estimate is invalid');
+    expect(apply).not.toHaveBeenCalled();
+  });
+
   it('保存済みepisode draftで改善しprepared payloadを復元してproviderを再呼出ししない', async () => {
     const improveEpisodeDraft = vi.fn(async () => ({
       draft: episodeDraft(), compilerProvider: 'openai' as const, compilerModel: 'model',

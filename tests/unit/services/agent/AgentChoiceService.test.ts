@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AgentChoiceService, parseStoredAgentChoiceCard, projectAgentChoiceCard,
+import { AgentChoiceService, parseStoredAgentChoiceCard, projectAgentChoiceCard, projectAgentChoiceCardDetails,
   type AgentChoiceRepositoryPort } from '../../../../src/services/agent/AgentChoiceService.js';
 import type { AgentRunClaim } from '../../../../src/services/agent/AgentRepository.js';
 
@@ -35,5 +35,25 @@ describe('Orihimeの選択カード', () => {
     expect(result.card.options.every((option) => /^[0-9a-f-]{36}$/u.test(option.id))).toBe(true);
     expect(parseStoredAgentChoiceCard(serialized).options.map((option) => option.value)).toEqual(['classic_story', 'twist_story']);
     expect(projectAgentChoiceCard({ choice_card: serialized })).toEqual(result.card);
+  });
+
+  it('回答済みカードは保存元messageと選択IDだけを公開する', async () => {
+    let serialized = '';
+    const repository: AgentChoiceRepositoryPort = {
+      createChoiceCard: vi.fn(async (input) => {
+        serialized = input.serializedCard;
+        return { id: '66666666-6666-4666-8666-666666666666', chatId, sequence: 2, role: 'assistant' as const, actorUserId: null,
+          runId, text: input.prompt, attachmentIds: [], context: { choice_card: input.serializedCard }, createdAt: new Date() };
+      }), decideChoice: vi.fn(),
+    };
+    const created = await new AgentChoiceService(repository, () => new Date('2026-12-10T00:00:00.000Z')).create({ claim,
+      prompt: '選んでください', choices: [{ label: '案A', value: 'hidden-command-a' }, { label: '案B', value: 'hidden-command-b' }] });
+    const stored = parseStoredAgentChoiceCard(serialized);
+    const message = { id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', context: { choice_card: serialized,
+      choice_decision: JSON.stringify({ option_id: stored.options[0]!.id, value: 'hidden-command-a', version: stored.version,
+        digest: stored.digest, idempotency_key: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee' }) } };
+    const result = projectAgentChoiceCardDetails(message);
+    expect(result).toMatchObject({ message_id: message.id, answered: true, selected_option_id: created.card.options[0]!.id });
+    expect(JSON.stringify(result)).not.toContain('hidden-command');
   });
 });
