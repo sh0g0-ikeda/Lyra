@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import sharp from 'sharp';
 import { ConfigurationError } from '../../../../src/domain/errors/index.js';
+import { GenerationJobPreclaimRetryError } from '../../../../src/domain/generation/GenerationJobClaimRetry.js';
 import type { CreditBalanceSnapshot } from '../../../../src/domain/types/credit.js';
 import type { EntityReferenceContext } from '../../../../src/domain/types/entityReference.js';
 import type {
@@ -52,8 +53,10 @@ class FakeExecutionRepository implements EntityGenerationExecutionRepository {
   public completionResult = true;
   public failureResult = true;
   public progressTouches: Array<{ jobId: string; userId: string; message: string; updatedAt: string }> = [];
+  public claimError: Error | null = null;
 
   public async claimQueuedEntityGenerationJob(): Promise<GenerationJob | null> {
+    if (this.claimError !== null) throw this.claimError;
     return this.job;
   }
 
@@ -363,6 +366,14 @@ class FakeOrganizationService {
 }
 
 describe('EntityGenerationWorkerService', () => {
+  it('claim前の一時DB障害ではproviderを呼ばずtyped retryを返す', async () => {
+    const execution = new FakeExecutionRepository();
+    execution.claimError = Object.assign(new Error('private db detail'), { code: '40001' });
+    const generator = new FakeReferenceGenerator();
+    const service = buildService({ executionRepository: execution, referenceGenerator: generator });
+    await expect(service.processJob('job-1')).rejects.toBeInstanceOf(GenerationJobPreclaimRetryError);
+    expect(generator.calls).toBe(0);
+  });
   it('agentの20MB保存referenceはprovider投入時だけ5MB以下のMIME一致画像へ正規化する',async()=>{
     const targetId='00000000-0000-4000-8000-000000000001';
     const referenceId='00000000-0000-4000-8000-000000000002';

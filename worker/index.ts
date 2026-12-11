@@ -1,6 +1,8 @@
 import { parseEpisodeExportQueueMessage } from '../src/domain/episodeExportQueueMessage.js';
+import { AppError } from '../src/domain/errors/index.js';
 import { z } from 'zod';
 import { sanitizePersistedErrorMessage } from '../src/lib/errorSanitizer.js';
+import { GenerationJobPreclaimRetryError, type GenerationJobPreclaimRetryCode } from '../src/domain/generation/GenerationJobClaimRetry.js';
 import { resolveAttestedWorkerDependencies, type WorkerDependencies } from './dependencies.js';
 export type { WorkerDependencies } from './dependencies.js';
 
@@ -25,6 +27,7 @@ export interface WorkerRecordResult {
   jobId: string | null;
   status: 'completed' | 'failed' | 'skipped' | 'retry';
   reason?: string;
+  retryHint?: { phase: 'preclaim'; safeCode: GenerationJobPreclaimRetryCode };
 }
 
 export interface WorkerBatchItemFailure {
@@ -121,6 +124,28 @@ export async function handleGenerationQueue(
       });
     } catch (error) {
       addBatchItemFailure(batchItemFailures, record.messageId);
+      if (error instanceof GenerationJobPreclaimRetryError) {
+        console.warn('[generation-worker] retrying preclaim failure', {
+          job_id: parsedMessage.job_id,
+          job_type: parsedMessage.job_type,
+          phase: error.phase,
+          safe_code: error.safeCode,
+        });
+        results.push({
+          messageId: record.messageId ?? null,
+          jobId: parsedMessage.job_id,
+          status: 'retry',
+          reason: 'Generation job claim will retry',
+          retryHint: { phase: error.phase, safeCode: error.safeCode },
+        });
+        continue;
+      }
+      console.warn('[generation-worker] worker failure', {
+        job_id: parsedMessage.job_id,
+        job_type: parsedMessage.job_type,
+        phase: 'worker',
+        safe_code: classifyWorkerFailureCode(error),
+      });
       results.push({
         messageId: record.messageId ?? null,
         jobId: parsedMessage.job_id,
@@ -138,6 +163,23 @@ export async function handleGenerationQueue(
     batchItemFailures,
     results,
   };
+}
+
+function classifyWorkerFailureCode(error: unknown): string {
+  if (error instanceof AppError) {
+    return error.code;
+  }
+  if (typeof error !== 'object' || error === null || !('code' in error)) {
+    return 'UNCLASSIFIED';
+  }
+  const code = error.code;
+  if (typeof code !== 'string') {
+    return 'UNCLASSIFIED';
+  }
+  if (/^[0-9A-Z]{5}$/u.test(code) || code === 'ECONNRESET' || code === 'ETIMEDOUT') {
+    return code;
+  }
+  return 'UNCLASSIFIED';
 }
 
 function addBatchItemFailure(

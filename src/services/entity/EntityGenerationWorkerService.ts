@@ -3,6 +3,7 @@ import { GPT_IMAGE_25_SUNBURST_SNAPSHOT } from '../../domain/constants/openAIIma
 import { hasGenerationQuote, type QuotedGenerationInputsPort } from '../generation/QuotedGenerationInputs.js';
 import { OPENAI_INPUT_IMAGE_MAX_BYTES } from '../../domain/constants/imageInput.js';
 import { ConfigurationError, ValidationError } from '../../domain/errors/index.js';
+import { claimGenerationJobWithRetry } from '../../domain/generation/GenerationJobClaimRetry.js';
 import {
   requireOpenAIEntityInputCompatible,
   requireOpenAIEntityJobCompatible,
@@ -83,7 +84,7 @@ export class EntityGenerationWorkerService {
       throw new ConfigurationError('Entity generation worker is temporarily disabled');
     }
 
-    const job = await this.executionRepository.claimQueuedEntityGenerationJob(jobId);
+    const job = await claimGenerationJobWithRetry(() => this.executionRepository.claimQueuedEntityGenerationJob(jobId));
     if (job === null) {
       return { status: 'skipped' };
     }

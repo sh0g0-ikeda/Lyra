@@ -1,5 +1,6 @@
 import type { PageGenerationLayoutControl } from './PageGenerationLayoutControl.js';
 import { ConfigurationError, ValidationError } from '../../domain/errors/index.js';
+import { claimGenerationJobWithRetry } from '../../domain/generation/GenerationJobClaimRetry.js';
 import {
   requireOpenAIImageInputCompatible,
   requireOpenAIPageJobCompatible,
@@ -177,7 +178,7 @@ export class PageGenerationWorkerService {
       throw new ConfigurationError('Page generation worker is temporarily disabled');
     }
 
-    const job = await this.executionRepository.claimQueuedPageGenerationJob(jobId);
+    const job = await claimGenerationJobWithRetry(() => this.executionRepository.claimQueuedPageGenerationJob(jobId));
     if (job === null) {
       return this.resolveUnclaimedJobResult(jobId);
     }

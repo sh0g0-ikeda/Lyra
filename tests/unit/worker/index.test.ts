@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ProcessEntityGenerationJobResult } from '../../../src/services/entity/EntityGenerationWorkerService.js';
 import type { ProcessPageGenerationJobResult } from '../../../src/services/page/PageGenerationWorkerService.js';
 import type { ProcessEpisodePageSkeletonJobResult } from '../../../src/services/story/EpisodePageSkeletonWorkerService.js';
 import type { ProcessEpisodeStoryAutofillJobResult } from '../../../src/services/story/EpisodeStoryAutofillWorkerService.js';
+import { GenerationJobPreclaimRetryError } from '../../../src/domain/generation/GenerationJobClaimRetry.js';
 import {
   handleGenerationQueue,
   type WorkerDependencies,
@@ -17,9 +18,11 @@ class FakePageGenerationWorkerService {
   };
   public shouldThrow = false;
   public errorMessage = 'worker unavailable';
+  public error: Error | null = null;
 
   public async processJob(jobId: string): Promise<ProcessPageGenerationJobResult> {
     this.calls.push(jobId);
+    if (this.error !== null) throw this.error;
     if (this.shouldThrow) {
       throw new Error(this.errorMessage);
     }
@@ -34,9 +37,11 @@ class FakeEntityGenerationWorkerService {
     status: 'processed',
     jobStatus: 'completed',
   };
+  public error: Error | null = null;
 
   public async processJob(jobId: string): Promise<ProcessEntityGenerationJobResult> {
     this.calls.push(jobId);
+    if (this.error !== null) throw this.error;
     return this.nextResult;
   }
 }
@@ -68,6 +73,17 @@ class FakeEpisodePageSkeletonWorkerService {
 }
 
 describe('worker queue handler', () => {
+  it('preclaim一時失敗は安全なhintだけを記録しSQS retryに残す', async () => {
+    const pageWorkerService = new FakePageGenerationWorkerService();
+    const entityWorkerService = new FakeEntityGenerationWorkerService();
+    entityWorkerService.error = new GenerationJobPreclaimRetryError('db_serialization');
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const result = await handleGenerationQueue(buildEvent({ job_id: '11111111-1111-4111-8111-111111111111', job_type: 'entity_generate' }), buildDependencies(pageWorkerService, entityWorkerService));
+    expect(result.results[0]).toMatchObject({ status: 'retry', retryHint: { phase: 'preclaim', safeCode: 'db_serialization' } });
+    expect(result.batchItemFailures).toEqual([{ itemIdentifier: 'message-1' }]);
+    expect(warning).toHaveBeenCalledWith('[generation-worker] retrying preclaim failure', expect.objectContaining({ job_type: 'entity_generate', phase: 'preclaim', safe_code: 'db_serialization' }));
+    warning.mockRestore();
+  });
   it('page_generate の場合に page worker service を呼ぶ', async () => {
     const pageWorkerService = new FakePageGenerationWorkerService();
     const entityWorkerService = new FakeEntityGenerationWorkerService();
@@ -196,6 +212,47 @@ describe('worker queue handler', () => {
       reason: 'worker unavailable',
     });
     expect(result.batchItemFailures).toEqual([{ itemIdentifier: 'message-1' }]);
+  });
+
+  it('raw error の機密文言を出さず UNCLASSIFIED として記録する', async () => {
+    const pageWorkerService = new FakePageGenerationWorkerService();
+    const entityWorkerService = new FakeEntityGenerationWorkerService();
+    const secret = 'postgres://user:secret-password@db.example/lyra';
+    pageWorkerService.error = new Error(`provider failed with ${secret}`);
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    const result = await handleGenerationQueue(
+      buildEvent({ job_id: '11111111-1111-4111-8111-111111111111', job_type: 'page_generate' }),
+      buildDependencies(pageWorkerService, entityWorkerService),
+    );
+
+    expect(warning).toHaveBeenCalledWith('[generation-worker] worker failure', {
+      job_id: '11111111-1111-4111-8111-111111111111',
+      job_type: 'page_generate',
+      phase: 'worker',
+      safe_code: 'UNCLASSIFIED',
+    });
+    expect(JSON.stringify(warning.mock.calls)).not.toContain(secret);
+    expect(result.results[0]).toMatchObject({ status: 'failed' });
+    warning.mockRestore();
+  });
+
+  it('SQLSTATE を安全な worker failure code として記録する', async () => {
+    const pageWorkerService = new FakePageGenerationWorkerService();
+    const entityWorkerService = new FakeEntityGenerationWorkerService();
+    pageWorkerService.error = Object.assign(new Error('column does not exist'), { code: '42703' });
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    await handleGenerationQueue(
+      buildEvent({ job_id: '11111111-1111-4111-8111-111111111111', job_type: 'page_generate' }),
+      buildDependencies(pageWorkerService, entityWorkerService),
+    );
+
+    expect(warning).toHaveBeenCalledWith('[generation-worker] worker failure', expect.objectContaining({
+      phase: 'worker',
+      safe_code: '42703',
+    }));
+    warning.mockRestore();
   });
 
   it('page worker が retry を返したら SQS メッセージを削除しない', async () => {
