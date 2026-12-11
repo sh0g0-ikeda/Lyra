@@ -259,10 +259,14 @@ export function publicAgentProposal(proposal: AgentProposalRecord): AgentProposa
     changes: proposal.items.map((item) => {
       const envelope = asRecord(item.command);
       const command = parseStoredCommand(item.command);
+      // The review shows the manuscript; its internal grounding proof stays in the signed journal.
+      const displayPayload = Object.fromEntries(Object.entries(command.payload).filter(([key]) => key !== 'story_setup'));
+      const afterSummary = Object.hasOwn(command.payload, 'story_setup')
+        ? canonicalJson({ label: item.label, changes: displayPayload }).slice(0, 4000) : item.afterSummary;
       return { id: item.id, operation: item.operation, label: item.label, target_type: item.targetType,
         target_id: item.targetId, base_revision: item.baseRevision, before_summary: item.beforeSummary,
-        after_summary: item.afterSummary, amount_credits: item.amountCredits, depends_on: item.dependsOn,
-        change_details: canonicalJson({ '変更前': envelope.before_values ?? null, '変更内容': command.payload }) };
+        after_summary: afterSummary, amount_credits: item.amountCredits, depends_on: item.dependsOn,
+        change_details: canonicalJson({ '変更前': envelope.before_values ?? null, '変更内容': displayPayload }) };
     }), created_at: proposal.createdAt.toISOString(), expires_at: proposal.expiresAt.toISOString() };
 }
 function asRecord(value: unknown): Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {}; }

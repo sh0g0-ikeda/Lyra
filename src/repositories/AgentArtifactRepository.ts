@@ -143,7 +143,7 @@ export class PostgresAgentArtifactRepository {
     s3Key: string; thumbnailS3Key: string | null;
   }): Promise<AgentArtifactRecord> {
     return this.client.transaction(async (client) => {
-      await this.requireCurrentScope(scope, client, true);
+      await this.lockUploadSettlementScope(scope, client);
       const locked = await client.query<ArtifactRow>(
         `SELECT artifact.* FROM agent_image_artifacts artifact
          WHERE artifact.id=$1::uuid AND artifact.chat_id=$2::uuid AND artifact.work_id=$3::uuid
@@ -618,6 +618,26 @@ export class PostgresAgentArtifactRepository {
       );
       if (chat.rows[0] === undefined) throw new NotFoundError('Agent chat not found');
     }
+  }
+
+  /** Finalizes only a previously authorized durable upload intent. Deletion or
+   * membership transitions must not strand its external storage operation. */
+  private async lockUploadSettlementScope(scope: AgentArtifactScope, client: DatabaseClient): Promise<void> {
+    const work = await client.query(
+      `SELECT work.id FROM works work JOIN users actor ON actor.id=$2::uuid
+       WHERE work.id=$1::uuid AND (
+         ($3::uuid IS NULL AND work.organization_id IS NULL AND work.user_id=$2::uuid)
+         OR ($3::uuid IS NOT NULL AND work.organization_id=$3::uuid)
+       ) FOR SHARE OF work,actor`,
+      [scope.workId,scope.actorUserId,scope.organizationId],
+    );
+    if (work.rows[0] === undefined) throw new NotFoundError('Agent chat not found');
+    const chat = await client.query(
+      `SELECT id FROM agent_chats
+       WHERE id=$1::uuid AND work_id=$2::uuid AND retired_at IS NULL FOR SHARE`,
+      [scope.chatId,scope.workId],
+    );
+    if (chat.rows[0] === undefined) throw new NotFoundError('Agent chat not found');
   }
 
   private async requireCurrentWork(scope: AgentArtifactWorkScope, client: DatabaseClient): Promise<void> {
