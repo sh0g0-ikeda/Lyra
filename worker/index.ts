@@ -1,7 +1,6 @@
 import { parseEpisodeExportQueueMessage } from '../src/domain/episodeExportQueueMessage.js';
 import { AppError } from '../src/domain/errors/index.js';
 import { z } from 'zod';
-import { sanitizePersistedErrorMessage } from '../src/lib/errorSanitizer.js';
 import { GenerationJobPreclaimRetryError, type GenerationJobPreclaimRetryCode } from '../src/domain/generation/GenerationJobClaimRetry.js';
 import { resolveAttestedWorkerDependencies, type WorkerDependencies } from './dependencies.js';
 export type { WorkerDependencies } from './dependencies.js';
@@ -150,7 +149,7 @@ export async function handleGenerationQueue(
         messageId: record.messageId ?? null,
         jobId: parsedMessage.job_id,
         status: 'failed',
-        reason: parsedMessage.job_type === 'episode_export' ? 'Episode export worker processing failed' : sanitizePersistedErrorMessage(error, 'Worker processing failed'),
+        reason: parsedMessage.job_type === 'episode_export' ? 'Episode export worker processing failed' : 'Worker processing failed',
       });
     }
   }

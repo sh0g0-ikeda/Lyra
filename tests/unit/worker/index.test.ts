@@ -209,7 +209,7 @@ describe('worker queue handler', () => {
     });
     expect(result.results[0]).toMatchObject({
       status: 'failed',
-      reason: 'worker unavailable',
+      reason: 'Worker processing failed',
     });
     expect(result.batchItemFailures).toEqual([{ itemIdentifier: 'message-1' }]);
   });
@@ -233,6 +233,7 @@ describe('worker queue handler', () => {
       safe_code: 'UNCLASSIFIED',
     });
     expect(JSON.stringify(warning.mock.calls)).not.toContain(secret);
+    expect(JSON.stringify(result)).not.toContain(secret);
     expect(result.results[0]).toMatchObject({ status: 'failed' });
     warning.mockRestore();
   });
@@ -284,7 +285,7 @@ describe('worker queue handler', () => {
     expect(result.batchItemFailures).toEqual([{ itemIdentifier: 'message-1' }]);
   });
 
-  it('worker service 失敗理由は機密値を伏せる', async () => {
+  it('worker service 失敗理由は固定値にする', async () => {
     const pageWorkerService = new FakePageGenerationWorkerService();
     const entityWorkerService = new FakeEntityGenerationWorkerService();
     pageWorkerService.shouldThrow = true;
@@ -304,7 +305,7 @@ describe('worker queue handler', () => {
       throw new Error('worker failure reason was not returned');
     }
     expect(result.results[0]?.status).toBe('failed');
-    expect(reason).toContain('Bearer [redacted]');
+    expect(reason).toBe('Worker processing failed');
     expect(reason.includes(fakeApiKey)).toBe(false);
     expect(reason.length).toBeLessThanOrEqual(300);
     expect(result.batchItemFailures).toEqual([{ itemIdentifier: 'message-1' }]);
