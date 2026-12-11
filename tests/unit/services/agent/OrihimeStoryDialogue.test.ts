@@ -47,6 +47,13 @@ describe('Orihime story dialogue', () => {
       expect(selectStoryChoices(choices, purpose, { current_user_followups: [{}, {}, {}] })).toEqual(choices);
     }
   });
+  it('深掘りを選んだ後は追加の相談を進め、二回答後に再び作成の区切りを提示する', () => {
+    const choices = [{label:'対立を描く',value:'conflict'},{label:'約束を描く',value:'promise'}];
+    const history = [{value:'a'},{value:'b'},{value:STORY_CHECKPOINT_CHOICES[0].value}];
+    expect(selectStoryChoices(choices,'story_direction',{current_user_followups:history})).toEqual(choices);
+    expect(selectStoryChoices(choices,'story_direction',{current_user_followups:[...history,{value:'conflict'}]})).toEqual(choices);
+    expect(selectStoryChoices(choices,'story_direction',{current_user_followups:[...history,{value:'conflict'},{value:'promise'}]})).toEqual(STORY_CHECKPOINT_CHOICES);
+  });
   it('今の設定で作ると回答した後は同じ二択を繰り返さない', () => {
     const choices = [{ label: '名前を決める', value: 'name' }, { label: '外見を決める', value: 'appearance' }];
     expect(selectStoryChoices(choices, 'story_direction', { current_user_followups: [{ value: 'a' }, { value: STORY_CHECKPOINT_CHOICES[1].value }] })).toEqual(choices);

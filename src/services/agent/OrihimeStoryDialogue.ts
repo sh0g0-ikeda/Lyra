@@ -73,8 +73,11 @@ export function isOrihimePlannerContext(context: unknown): boolean {
 export function selectStoryChoices(choices: readonly StoryChoice[], purpose: StoryChoicePurpose | undefined, context: unknown): StoryChoice[] {
   const followUps = record(context)?.current_user_followups;
   const values = Array.isArray(followUps) ? followUps.map(item => record(item)?.value) : [];
-  const draftRequested = values.includes(STORY_CHECKPOINT_CHOICES[1]!.value);
-  if ((purpose === 'story_checkpoint' || (purpose === 'story_direction' && values.length >= 2)) && !draftRequested) {
+  // Choosing deeper opens another consultation window instead of looping back immediately.
+  const lastDecision = Math.max(values.lastIndexOf(STORY_CHECKPOINT_CHOICES[0]!.value), values.lastIndexOf(STORY_CHECKPOINT_CHOICES[1]!.value));
+  const draftRequested = lastDecision >= 0 && values[lastDecision] === STORY_CHECKPOINT_CHOICES[1]!.value;
+  const subsequentAnswers = values.length - lastDecision - 1;
+  if ((purpose === 'story_checkpoint' || (purpose === 'story_direction' && subsequentAnswers >= 2)) && !draftRequested) {
     return STORY_CHECKPOINT_CHOICES.map(choice => ({ ...choice }));
   }
   return choices.map(choice => ({ ...choice }));
