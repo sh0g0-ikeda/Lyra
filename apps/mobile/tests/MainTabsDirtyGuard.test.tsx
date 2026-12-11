@@ -64,6 +64,9 @@ vi.mock('lucide-react-native', () => ({
   UsersRound: (): React.JSX.Element => React.createElement('icon')
 }));
 
+vi.mock('react-native', () => ({ Image: 'image' }));
+vi.mock('@/components/agent/OrihimeAvatar', () => ({ orihimeAvatar: 1 }));
+
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 34 }) }));
 vi.mock('@/screens/MangaScreen', () => ({ MangaScreen: () => null }));
 vi.mock('@/screens/AssetsScreen', () => ({ AssetsScreen: () => null }));
