@@ -33,6 +33,7 @@ export interface GenerationQueuePollerOptions {
   /** Bounded durable orchestration also runs when SQS is empty, under the same
    * task protection as image work. It must not start an unbounded background loop. */
   onProtectedPoll?: () => Promise<void>;
+  preclaimRetryVisibilityTimeoutSeconds?: number;
 }
 
 export interface GenerationQueuePollResult {
@@ -157,6 +158,19 @@ export class GenerationQueuePoller {
       const retryMessageIds = new Set(
         handlerResult.batchItemFailures.map((failure) => failure.itemIdentifier),
       );
+      if (this.options.preclaimRetryVisibilityTimeoutSeconds !== undefined) {
+        const preclaimRetryIds = new Set(handlerResult.results
+          .filter((result) => result.retryHint?.phase === 'preclaim' && result.messageId !== null)
+          .map((result) => result.messageId as string));
+        const preclaimRetryEntries = messages.flatMap((message, index) => (
+          message.MessageId !== undefined && message.ReceiptHandle !== undefined && preclaimRetryIds.has(message.MessageId)
+            ? [{ Id: String(index), ReceiptHandle: message.ReceiptHandle }]
+            : []
+        ));
+        if (preclaimRetryEntries.length > 0) {
+          await this.extendMessageVisibility(preclaimRetryEntries, this.options.preclaimRetryVisibilityTimeoutSeconds);
+        }
+      }
       const messagesToDelete = messages.filter(
         (message) => message.ReceiptHandle !== undefined &&
           (message.MessageId === undefined || !retryMessageIds.has(message.MessageId)),

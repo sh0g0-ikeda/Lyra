@@ -218,7 +218,7 @@ function removeChoiceSpans(text: string, spans: readonly ChoiceSpan[]): string[]
     .filter(part => part.length > 0 && !/^(?:着て(?:いる|いた|おり|いて)|着用(?:している|した|しており)|して(?:いる|おり)|である|ある|あり)[。．.]?$/u.test(part));
 }
 
-function normalizeHumanTrait(field: Field, value: string): NormalizedTrait {
+function normalizeHumanTrait(field: Field, value: string, quote: string): NormalizedTrait {
   if (isHumanChoice(field)) {
     const selected = matchOption(field, value);
     if (selected !== undefined) return { assignments: [{ field, value: selected, source: value }], unmatched: [] };
@@ -230,6 +230,18 @@ function normalizeHumanTrait(field: Field, value: string): NormalizedTrait {
   const spans = collectPatternSpans(value);
   if (exact.length === 1 && spans.length === 0) return { assignments: exact, unmatched: [] };
   const compacted = compactChoiceSpans(spans);
+  // A provider may accurately classify a literal value which is not in the
+  // preset catalog. Character editors accept bounded free text in each choice
+  // field, so retain that grounded value in its declared field. Known fragments
+  // of that same field can form one custom value (for example a two-color
+  // gradient); only decompose compounds which span other editor fields or one
+  // known option plus a modifier belonging in free description.
+  const declaredFragmentValues = new Set(compacted.filter(span => span.field === field).map(span => span.value));
+  const oneDeclaredCustomValue = compacted.length === 0
+    || (compacted.every(span => span.field === field) && declaredFragmentValues.size >= 2);
+  if (isHumanChoice(field) && exact.length === 0 && oneDeclaredCustomValue && hasDeclaredFieldCue(field, quote)) {
+    return { assignments: [{ field, value, source: value }], unmatched: [] };
+  }
   const assignments = compacted.map(span => ({
     field: span.field, value: span.value, source: value.slice(span.start, span.end),
   }));
@@ -258,7 +270,7 @@ export function normalizeHumanAppearanceChoiceEvidence(
   quote: string,
 ): CharacterAutofillChoiceEvidence[] {
   if (!characterAutofillHumanFieldIds.includes(field)) return [];
-  const normalized = normalizeHumanTrait(field as Field, value);
+  const normalized = normalizeHumanTrait(field as Field, value, quote);
   return deduplicateChoiceEvidence(normalized.assignments
     .filter((assignment) => isHumanChoice(assignment.field))
     .map((assignment) => ({ field: assignment.field, value: assignment.value, quote })));
@@ -280,6 +292,29 @@ function literalOccurrences(text: string, literal: string): number[] {
     occurrences.push(at);
   }
   return occurrences;
+}
+
+function hasDeclaredFieldCue(field: keyof typeof humanAppearanceChoices, quote: string): boolean {
+  if (field.startsWith('hair.')) return /髪|前髪|後ろ髪|hair/iu.test(quote);
+  if (field.startsWith('eyes.')) return /目|瞳|眼|eyes?/iu.test(quote);
+  if (field.startsWith('clothing.') || field.startsWith('outfit_')) return /服|服装|衣装|制服|軍服|白衣|上着|コート|パーカー|鎧|甲冑|clothes?|clothing|outfit/iu.test(quote);
+  if (field.startsWith('face_detail.')) return /顔|目|瞳|眼|口|頬|face|eyes?|mouth/iu.test(quote);
+  const cues: Partial<Record<keyof typeof humanAppearanceChoices, RegExp>> = {
+    gender_expression: /性別|男性|女性|少年|少女|男の子|女の子|gender|male|female/iu,
+    age_range: /年齢|歳|才|子供|大人|少年|少女|age|years? old|child|adult/iu,
+    skin_tone: /肌|skin/iu,
+    first_impression: /印象|雰囲気|impression|vibe/iu,
+    standing_style: /立ち姿|姿勢|立ち方|stance|posture/iu,
+    default_expression: /表情|顔つき|expression/iu,
+    height: /身長|背が|長身|低身長|height|tall|short/iu,
+    build: /体格|体型|細身|筋肉質|小柄|build|body type|slender|muscular|petite/iu,
+    art_style: /画風|作風|絵柄|art style/iu,
+    face_shape: /顔|輪郭|face/iu,
+    eyebrow_shape: /眉|eyebrow/iu,
+    nose_shape: /鼻|nose/iu,
+    mouth_shape: /口|唇|mouth|lip/iu,
+  };
+  return cues[field]?.test(quote) === true;
 }
 
 function normalizeNonhumanTrait(field: Field, value: string): NormalizedTrait {
@@ -390,7 +425,7 @@ function fieldValue(
   if (type !== 'character') return undefined;
   if (isHumanText(field)) return pack(values, textFieldLimits[field], ' / ');
   if (isHumanChoice(field)) {
-    const selected = [...new Set(values.map(value => matchOption(field, value)).filter((value): value is string => value !== undefined))];
+    const selected = [...new Set(values.map(value => matchOption(field, value) ?? value))];
     return selected.length === 1 ? selected[0] : undefined;
   }
   return undefined;
@@ -825,7 +860,7 @@ export function buildCharacterAutofillCandidates(source: readonly string[], cast
     const choiceEvidence: CharacterAutofillChoiceEvidence[] = [];
     for (const { field, value, quote } of evidence) {
       const normalized = person.entity_type === 'character'
-        ? normalizeHumanTrait(field, value)
+        ? normalizeHumanTrait(field, value, quote)
         : person.entity_type === 'nonhuman'
           ? normalizeNonhumanTrait(field, value)
           : { assignments: [], unmatched: [value] };

@@ -1,5 +1,6 @@
 import { SQSClient } from '@aws-sdk/client-sqs';
 import { ConfigurationError } from '../src/domain/errors/index.js';
+import { AGENT_PRECLAIM_RETRY_VISIBILITY_TIMEOUT_SECONDS } from '../src/domain/generation/GenerationJobClaimRetry.js';
 import { closeDatabasePool, db } from '../src/lib/db.js';
 import { env } from '../src/lib/env.js';
 import { assertAttestedRuntimeCapabilities, assertProductionRuntimeConfig } from '../src/lib/runtimeGuards.js';
@@ -25,6 +26,7 @@ async function main(): Promise<void> {
     const poller = new GenerationQueuePoller(new SQSClient({ region: env.AWS_REGION }), dependencies, {
       queueUrl, maxNumberOfMessages: env.SQS_GENERATION_MAX_NUMBER_OF_MESSAGES,
       visibilityTimeoutSeconds: env.SQS_GENERATION_VISIBILITY_TIMEOUT_SECONDS,
+      preclaimRetryVisibilityTimeoutSeconds: AGENT_PRECLAIM_RETRY_VISIBILITY_TIMEOUT_SECONDS,
     });
     const stop = (): void => poller.stop();
     process.once('SIGINT', stop);

@@ -3,12 +3,12 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// Release binding: audited f86d89bd server bytes, including migration 065.
+// Release binding: Orihime refinement candidate; schema remains through 065.
 // Tariffs, model catalog, admission safeguards and installed clients are unchanged.
-export const FROZEN_SERVER_SOURCE_SHA256 = '289491ef6cdb80f77846b170d10e6002b6013fe25375a54338f1b22d45fae608';
-// Reviewed 2026-12-11: the official document changed (obsolete gpt-5/o3 rows and links),
-// but Orihime tariffs are unchanged; retain the full-document exact-match guard.
-export const FROZEN_OFFICIAL_PRICING_SHA256 = 'c6c9c17e954a943539af5515df40d85abedecccf7297084bbea4b8b2d197b0dc';
+export const FROZEN_SERVER_SOURCE_SHA256 = '021b01173d909302e597213d782c07657f14694ec83b5cf130e60a762045dbc5';
+// Reviewed 2026-12-12: new model and documentation section changes. Existing
+// Orihime tariffs/catalog remain unchanged; retain the full-document exact-match guard.
+export const FROZEN_OFFICIAL_PRICING_SHA256 = 'd96e48953cb7baeab597b152b6a77feb77782f74f311b81bd426ad4acb2f8b76';
 export const FROZEN_MODEL_CATALOG_SHA256 = '66d6b7daf4ea01b23f463949c52a94a8ac68e1777400ffdc6e77098626c75847';
 export const DEFAULT_VALIDITY_MS = 48 * 60 * 60 * 1000;
 export const MAX_VALIDITY_MS = 72 * 60 * 60 * 1000;

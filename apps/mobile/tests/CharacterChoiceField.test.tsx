@@ -20,6 +20,16 @@ describe('服装候補の検索と既存値保全', () => {
     act(() => search.props.onChangeText('MILITARY')); expect(radios()).toHaveLength(1); expect(onChange).not.toHaveBeenCalled();
     act(() => radios()[0].props.onPress()); expect(onChange).toHaveBeenCalledWith('military');
   });
+  it('自由入力は選んだ項目名を表示し、その項目の値だけを送る', () => {
+    const onChange = render();
+    const custom = root.root.findAllByProps({accessibilityRole:'radio'}).at(-1);
+    expect(custom).toBeDefined();
+    act(() => custom!.props.onPress());
+    const field = root.root.findAllByType('field').find((candidate) => candidate.props.label === '服装の自由入力');
+    expect(field).toBeDefined();
+    act(() => field!.props.onChangeText('宇宙服'));
+    expect(onChange).toHaveBeenLastCalledWith('宇宙服');
+  });
   it('検索が0件でも保存値や選択肢を消さず検索だけでdirtyにしない', () => {
     const onChange = render(vi.fn(), 'school'); const search = root.root.findByProps({label:'選択肢を検索'});
     act(() => search.props.onChangeText('nonexistent')); expect(radios()).toHaveLength(0); expect(JSON.stringify(root.toJSON())).toContain('該当する選択肢はありません');

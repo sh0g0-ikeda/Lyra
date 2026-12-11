@@ -1,5 +1,6 @@
 export const componentTranslations = {
   ja: {
+    'component.characterChoiceField.customInput': '{label}の自由入力',
     'component.characterThumbnailPicker.empty': '候補になる人物はいません',
     'component.characterThumbnailPicker.select': '{name}を選択',
     'component.characterThumbnailPicker.preview': '{name}を拡大表示',
@@ -214,6 +215,7 @@ export const componentTranslations = {
     'component.pageSceneAutofill.confirmation': '参照シーンをもとに、ページとコマの内容を更新します。現在のページ編集は保存または破棄を確認してから置き換わります。'
   },
   en: {
+    'component.characterChoiceField.customInput': 'Custom {label}',
     'component.characterThumbnailPicker.empty': 'No character candidates',
     'component.characterThumbnailPicker.select': 'Select {name}',
     'component.characterThumbnailPicker.preview': 'Enlarge {name}',

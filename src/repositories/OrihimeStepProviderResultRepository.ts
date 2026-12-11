@@ -117,8 +117,15 @@ async function requireStepScope(client: DatabaseClient, scope: OrihimeStepProvid
     JOIN agent_proposal_items item ON item.id=step.proposal_item_id
     WHERE step.id=$1::uuid AND run.id=$2::uuid AND run.actor_user_id=$3::uuid
       AND run.organization_id IS NOT DISTINCT FROM $4::uuid AND message.context->>'origin'='orihime_v2'
-      AND COALESCE(item.command->'approved_command'->>'operation', item.command->>'operation')
-        IN ('autofill_episode_characters','autofill_page_from_scenes')`,
+      AND (
+        COALESCE(item.command->'approved_command'->>'operation', item.command->>'operation')
+          IN ('autofill_episode_characters','autofill_page_from_scenes')
+        OR (
+          COALESCE(item.command->'approved_command'->>'operation', item.command->>'operation')='execute_work_action'
+          AND COALESCE(item.command->'approved_command'->'payload'->>'action', item.command->'payload'->>'action')
+            IN ('suggest_episode_characters','estimate_episode_pages','improve_episode_draft','consult_story')
+        )
+      )`,
   [scope.stepId, scope.runId, scope.actorUserId, scope.organizationId]);
   if (found.rows.length !== 1) throw new NotFoundError('Orihime replay step is unavailable');
 }

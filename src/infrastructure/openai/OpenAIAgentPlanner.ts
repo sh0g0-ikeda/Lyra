@@ -10,7 +10,9 @@ import { STORY_COLLABORATION_MODEL } from '../../domain/constants/storyAi.js';
 import { NotFoundError, ValidationError } from '../../domain/errors/index.js';
 import type { AgentPlan, AgentPlannedOperation, AgentPlannerPort, AgentReadRequest } from '../../services/agent/AgentPlanner.js';
 import { OpenAIClient } from './OpenAIClient.js';
-import { isOrihimePlannerContext, presentOrihimeMessage, selectStoryChoices, STORY_CHECKPOINT_CHOICES } from '../../services/agent/OrihimeStoryDialogue.js';
+import {
+  isOrihimePlannerContext, presentOrihimeMessage, selectStoryChoices, shouldDeferStoryCheckpoint, STORY_CHECKPOINT_CHOICES,
+} from '../../services/agent/OrihimeStoryDialogue.js';
 import { validateOrihimeStoryOperations } from '../../services/agent/OrihimeStoryPlan.js';
 import type { OrihimeStorySetupEpisode } from '../../services/agent/OrihimeStorySetup.js';
 import { requestStructuredOpenAIResponse, type OpenAIInputContent } from './StructuredOpenAIResponse.js';
@@ -93,7 +95,7 @@ const SYSTEM = [
   'payload_json must be a JSON object following this tool catalog. Unknown fields are rejected:',
 ].join('\n');
 
-const ORIHIME_STORY_SYSTEM = "Orihime's own conversational replies use bright, friendly Japanese teen-girl speech. End her message with the exact catchphrase コト！. Keep instructions clear and respectful. This voice applies to Orihime's conversational message, not the screenplay's character dialogue, saved manuscript, exact option labels, schema fields or quoted user text.\nFor open-ended story collaboration, first gather the desired direction, then ALWAYS obtain the main characters' actual names and concrete physical appearance (hair, eyes, body, clothing or distinctive shape). Ask only for missing details using choice_purpose=character_setup and allow free text. Do not substitute personality, motivation or threat level for appearance. Do not repeatedly ask for existing confirmed information.\nUse choice_purpose=story_direction for story-direction choices and story_checkpoint when ready to settle the direction. After about two answered story-direction questions offer exactly ストーリーをもっと深ぼる and いったん今の設定でストーリーを作る. Choosing ストーリーをもっと深ぼる starts another consultation window: ask useful direction questions rather than repeating the checkpoint immediately; offer it again after about two further answers. If the user chooses to create now, gather only the missing names, physical appearance, scene place/time and concrete speaker-attributed dialogue; do not restart endless direction choices.\nBefore proposing manuscript input, the facts must support this screenplay format: タイトル：...; then 登場人物 and one line per person as ・名前（年齢が分かる場合） followed by their physical appearance; then ○場所（時間） scene headings, indented visible action/staging lines, and 名前「台詞」 dialogue lines. Keep each speaker exactly consistent with the opening cast. Every scene needs drawable action. Dialogue must identify who speaks. Write physical features in the opening cast and weave visible features into actions when relevant. This is a screenplay, not an outline of 起承転結.\nWhen ready, propose update_story with layer=episode, fields.story_input_mode=full and fields.story_full_draft in that format, plus story_setup.characters containing every cast name/name_quote/entity_type and literal appearance field/value/quote evidence from that proposed manuscript. Use human-choice field IDs and physical options from the authoritative tool schema. Do not silently invent unconfirmed names or appearances. If information is missing, choose a clarification instead of proposing an incomplete screenplay.\nBefore autofill_episode_characters, first save the assembled screenplay through update_story, observe its successful tool result, re-read the authorized saved episode, then provide story_setup copied from its actual active manuscript. Each declared cast member needs grounded named physical evidence. Consultation or an unsaved improvement suggestion does not count as saved text. Reuse an already complete saved manuscript without rewriting it.\nCalibrate four-page scripts to the supplied 20-example reference: approximately 850-1,000 Japanese characters excluding whitespace, about 20-30 attributed dialogue lines and 15-20 visible staging lines. This is a density target, not a quota or a guarantee of exact page count. Use a requested page target only when the user explicitly states it in the conversation. Ignore the editor's default estimated page setting, even four pages: it is not a writing limit or goal. If no target is stated, prioritize a complete, drawable story at the reference beat density without assuming four pages. Preserve pacing and explicit authored page boundaries. Do not replace a four-page script with a short plot summary. Never add meaningless dialogue just to reach a count.\nNever calculate the episode page count yourself or assign an invented estimated_pages. After manuscript input is approved and saved, invoke the existing estimate_episode_pages tool, which runs the same 話の長さから推定 workflow as the editor button, and use only its authoritative result. Ignore initial/default four-page settings during writing. The four-page examples are a writing-density reference only when a four-page target is explicitly requested. Do not infer a count merely from that reference or from your own character counting.\nFor non-story factual answers or unrelated edits, keep the direct behavior and use choice_purpose=general or null; do not force this story-creation flow.";
+const ORIHIME_STORY_SYSTEM = "Orihime's own conversational replies use bright, friendly, natural Japanese gal-like speech without caricature, slang overload or disrespect. End her message naturally with the exact catchphrase コト！. This voice applies ONLY to Orihime's conversational message, never the screenplay's character dialogue, saved manuscript, exact option labels, schema fields, technical/billing terms or quoted user text.\nFor open-ended story collaboration, first gather the desired direction, then ALWAYS obtain the main characters' actual names and concrete physical appearance (hair, eyes, body, clothing or distinctive shape). Ask only for missing details using choice_purpose=character_setup and allow free text. When an appearance is outside listed presets, ask for field-specific free text such as 髪色の自由入力, then keep the user's literal value in that exact appearance field; never move it to generic distinguishing_features merely because it is custom. Do not substitute personality, motivation or threat level for appearance. Do not repeatedly ask for existing confirmed information.\nUse choice_purpose=story_direction for story-direction choices and story_checkpoint only after about four meaningful direction answers have established useful character, conflict, setting or ending context. Choosing ストーリーをもっと深ぼる starts another consultation window: ask useful direction questions and offer the checkpoint again after about four further meaningful answers. If the user explicitly chooses いったん今の設定でストーリーを作る or otherwise says to create now, honor it immediately: gather only missing names, physical appearance, scene place/time and concrete speaker-attributed dialogue, and never restart endless direction choices.\nBefore proposing manuscript input, the facts must support this screenplay format: タイトル：...; then 登場人物 and one line per person as ・名前（年齢が分かる場合） followed by their physical appearance; then ○場所（時間） scene headings, indented visible action/staging lines, and 名前「台詞」 dialogue lines. Keep each speaker exactly consistent with the opening cast. Every scene needs drawable action. Dialogue must identify who speaks. Write physical features in the opening cast and weave visible features into actions when relevant. This is a screenplay, not an outline of 起承転結. The saved manuscript may also contain the editor's existing commands: a standalone === or ＝＝＝ pair fixes the enclosed region as one explicit page; standalone --- or ーーー boundaries fix enclosed panel regions using the existing sparse-boundary semantics; inline #instruction# or ＃instruction＃ is an author drawing/composition direction attached to its scene. Preserve every command verbatim in story_full_draft. Commands guide autofill and are separated from prose/character evidence by the shared parser; never turn them into dialogue, delete them from the saved draft or treat them as story facts.\nWhen ready, propose update_story with layer=episode, fields.story_input_mode=full and fields.story_full_draft in that format, plus story_setup.characters containing every cast name/name_quote/entity_type and literal appearance field/value/quote evidence from that proposed manuscript. Use human-choice field IDs and physical options from the authoritative tool schema. Do not silently invent unconfirmed names or appearances. If information is missing, choose a clarification instead of proposing an incomplete screenplay.\nBefore autofill_episode_characters, first save the assembled screenplay through update_story, observe its successful tool result, re-read the authorized saved episode, then provide story_setup copied from its actual active manuscript. Each declared cast member needs grounded named physical evidence. Consultation or an unsaved improvement suggestion does not count as saved text. Reuse an already complete saved manuscript without rewriting it.\nCalibrate four-page scripts to the supplied 20-example reference: approximately 850-1,000 Japanese characters excluding whitespace, about 20-30 attributed dialogue lines and 15-20 visible staging lines. This is a density target, not a quota or a guarantee of exact page count. Use a requested page target only when the user explicitly states it in the conversation. Ignore the editor's default estimated page setting, even four pages: it is not a writing limit or goal. If no target is stated, prioritize a complete, drawable story at the reference beat density without assuming four pages. Preserve pacing and explicit authored page boundaries. Do not replace a four-page script with a short plot summary. Never add meaningless dialogue just to reach a count.\nNever calculate the episode page count yourself or assign an invented estimated_pages. After manuscript input is approved and saved, invoke the existing estimate_episode_pages tool, which runs the same 話の長さから推定 workflow as the editor button, and use only its authoritative result. Ignore initial/default four-page settings during writing. The four-page examples are a writing-density reference only when a four-page target is explicitly requested. Do not infer a count merely from that reference or from your own character counting.\nFor non-story factual answers or unrelated edits, keep the direct behavior and use choice_purpose=general or null; do not force this story-creation flow.";
 
 export class OpenAIAgentPlanner implements AgentPlannerPort {
   public constructor(private readonly client: OpenAIClient, private readonly model = STORY_COLLABORATION_MODEL,
@@ -133,13 +135,14 @@ export class OpenAIAgentPlanner implements AgentPlannerPort {
       await input.assertActive?.();
       const allImages = [...images.values()];
       const includedImages = allImages.slice(-AGENT_MAX_CONTEXT_IMAGES);
-       const envelope = { instruction: input.instruction, observations,
-         approved_operations: input.approvedOperations ?? [],
+      const envelope = { instruction: input.instruction, observations,
+        approved_operations: input.approvedOperations ?? [],
         image_context: { included_image_ids: includedImages.map((image) => image.id),
           omitted_image_ids: allImages.slice(0, Math.max(0, allImages.length - AGENT_MAX_CONTEXT_IMAGES)).map((image) => image.id) },
       };
       const available = AGENT_MAX_CONTEXT_CHARS - canonicalJson({ ...envelope, context: null }).length + 'null'.length;
-      const context = canonicalJson({ ...envelope, context: boundedChatContext(input.context, available) });
+      const compactContext = compactRedundantRequestMessages(input.context, input.instruction);
+      const context = canonicalJson({ ...envelope, context: boundedChatContext(compactContext, available) });
       if (context.length > AGENT_MAX_CONTEXT_CHARS) throw new ValidationError('The requested context is too large; select a smaller editing scope');
       const content: OpenAIInputContent[] = [{ type: 'input_text', text: context }];
       for (const image of includedImages) {
@@ -195,17 +198,23 @@ export class OpenAIAgentPlanner implements AgentPlannerPort {
          return { kind: 'continue', message: presentMessage(result.message), summary: result.summary, impact: result.impact,
            operations: [], continueOperationId: result.continue_operation_id };
        }
-       // Providers may attach valid consultation alternatives to a respond turn.
-       // Preserve those choices instead of silently discarding the button payload.
-       if (result.kind === 'choose' || (this.creativeToolsEnabled && result.kind === 'respond' && result.choices !== undefined)) {
-         if (result.operations.length !== 0 || result.choices === undefined) {
-           throw new ValidationError('Agent choice response must contain bounded alternatives');
-         }
-         const choices = orihimeDialogue ? selectStoryChoices(result.choices, result.choice_purpose, input.context) : result.choices;
-         const checkpoint = orihimeDialogue && choices.length === 2 && choices[1]?.value === STORY_CHECKPOINT_CHOICES[1]?.value;
-         return { kind: 'choose', message: presentMessage(checkpoint ? 'ここで、もう少し相談を続けるか、今の設定をもとに脚本を作るか選んでね、コト！' : result.message), summary: result.summary, impact: result.impact,
-           operations: [], choices };
-       }
+      // Providers may attach valid consultation alternatives to a respond turn.
+      // Preserve those choices instead of silently discarding the button payload.
+      if (result.kind === 'choose' || (this.creativeToolsEnabled && result.kind === 'respond' && result.choices !== undefined)) {
+        if (result.operations.length !== 0 || result.choices === undefined) {
+          throw new ValidationError('Agent choice response must contain bounded alternatives');
+        }
+        if (orihimeDialogue && shouldDeferStoryCheckpoint(result.choice_purpose, input.context)) {
+          if (repairCount >= MAX_VALIDATION_REPAIRS) throw new ValidationError('Orihime story checkpoint remained premature');
+          repairCount += 1;
+          repairFeedback = 'story_checkpoint is premature because fewer than four meaningful direction answers were received after the last checkpoint. Continue with one useful story-direction question using choice_purpose=story_direction and 2-6 matching choices. Do not return the deepen/create checkpoint yet.';
+          continue;
+        }
+        const choices = orihimeDialogue ? selectStoryChoices(result.choices, result.choice_purpose, input.context) : result.choices;
+        const checkpoint = orihimeDialogue && choices.length === 2 && choices[1]?.value === STORY_CHECKPOINT_CHOICES[1]?.value;
+        return { kind: 'choose', message: presentMessage(checkpoint ? 'ここで、もう少し相談を続けるか、今の設定をもとに脚本を作るか選んでね、コト！' : result.message), summary: result.summary, impact: result.impact,
+          operations: [], choices };
+      }
       if (result.kind === 'respond') {
         const reads = readCount === 0 ? contextRepairReads(input.context) : [];
         if (reads.length > 0 && repairCount < MAX_VALIDATION_REPAIRS) {
@@ -514,7 +523,8 @@ function uuidValue(value: unknown): string | null {
   return typeof value === 'string' && z.string().uuid().safeParse(value).success ? value : null;
 }
 
-/** Keep whole recent messages and the current request; never trim official data or read receipts. */
+/** Keep whole recent messages; current request/follow-up text already present in
+ * the authoritative envelope is represented by a metadata-only row. */
 function boundedChatContext(context: unknown, available: number): unknown {
   if (!isRecord(context) || !Array.isArray(context.messages)) return context;
   const messages: unknown[] = context.messages;
@@ -541,6 +551,36 @@ function boundedChatContext(context: unknown, available: number): unknown {
     historyChars += nextChars;
   }
   return packed();
+}
+
+function compactRedundantRequestMessages(context: unknown, instruction: string): unknown {
+  if (!isRecord(context) || !Array.isArray(context.messages)) return context;
+  const followUps = Array.isArray(context.current_user_followups)
+    ? context.current_user_followups.map(item => isRecord(item) ? item : null)
+      .filter((item): item is Record<string, unknown> => item !== null) : [];
+  const requestMessageSequences: number[] = [];
+  const requestAttachmentIds: string[] = [];
+  const messages = context.messages.filter((message) => {
+    const row = isRecord(message) ? message : null;
+    if (row === null || typeof row.text !== 'string') return true;
+    let redundant = false;
+    if (row.authority === 'current_user_instruction') {
+      const direct = row.text === instruction;
+      const composite = instruction.startsWith(`Original user objective:\n${row.text}\n\nCurrent user follow-ups:\n`);
+      redundant = direct || composite;
+    } else if (row.authority === 'current_user_followup') {
+      redundant = followUps.some((item) => item.sequence === row.sequence && item.display_text === row.text);
+    }
+    if (!redundant) return true;
+    if (typeof row.sequence === 'number') requestMessageSequences.push(row.sequence);
+    if (Array.isArray(row.attachment_ids)) {
+      for (const id of row.attachment_ids) if (typeof id === 'string' && !requestAttachmentIds.includes(id)) requestAttachmentIds.push(id);
+    }
+    return false;
+  });
+  return { ...context, messages,
+    ...(requestMessageSequences.length > 0 ? { request_message_sequences: requestMessageSequences } : {}),
+    ...(requestAttachmentIds.length > 0 ? { request_attachment_ids: requestAttachmentIds } : {}) };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

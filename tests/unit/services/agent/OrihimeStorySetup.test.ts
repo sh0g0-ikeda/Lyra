@@ -71,6 +71,27 @@ describe('validateOrihimeStorySetup', () => {
       ] }] };
     expect(() => validateOrihimeStorySetup(fullEpisode('竜は巨大な竜だ。', '竜'), nonhumanFormAndSize)).not.toThrow();
   });
+
+  it('選択肢にない本文根拠の髪色を髪色fieldの自由入力として通す', () => {
+    const profile = '愛は青紫と銀のグラデーションの髪をしている。';
+    const customHair = { characters: [{ name: '愛', name_quote: profile, entity_type: 'character' as const,
+      appearance: [{ field: 'hair.color', value: '青紫と銀のグラデーション', quote: profile }] }] };
+    expect(() => validateOrihimeStorySetup(fullEpisode(profile), customHair)).not.toThrow();
+  });
+
+  it('既知色を含む選択肢外の服種別を明示fieldの自由入力として通す', () => {
+    const profile = '愛は赤い宇宙服を着ている。';
+    const customClothing = { characters: [{ name: '愛', name_quote: profile, entity_type: 'character' as const,
+      appearance: [{ field: 'clothing.category', value: '赤い宇宙服', quote: profile }] }] };
+    expect(() => validateOrihimeStorySetup(fullEpisode(profile), customClothing)).not.toThrow();
+  });
+
+  it('性格を選択式の髪色fieldへ誤分類しても自由入力の外見として通さない', () => {
+    const profile = '愛は親切で、困っている人を助ける。';
+    const mislabeled = { characters: [{ name: '愛', name_quote: profile, entity_type: 'character' as const,
+      appearance: [{ field: 'hair.color', value: '親切', quote: profile }] }] };
+    expect(() => validateOrihimeStorySetup(fullEpisode(profile), mislabeled)).toThrow('具体的な身体的外見');
+  });
 });
 
 function episode(overrides: Partial<OrihimeStorySetupEpisode>): OrihimeStorySetupEpisode {

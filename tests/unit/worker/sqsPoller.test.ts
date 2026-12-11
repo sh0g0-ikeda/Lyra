@@ -19,6 +19,7 @@ import {
   type TaskScaleInProtection,
 } from '../../../worker/ecsTaskScaleInProtection.js';
 import type { WorkerDependencies } from '../../../worker/index.js';
+import { GenerationJobPreclaimRetryError } from '../../../src/domain/generation/GenerationJobClaimRetry.js';
 
 class FakeSqsPollerClient implements SqsPollerClient {
   public deletedEntries: unknown[] = [];
@@ -70,6 +71,7 @@ class FakeTaskScaleInProtection implements TaskScaleInProtection {
 class FakePageGenerationWorkerService {
   public calls: string[] = [];
   public shouldThrow = false;
+  public preclaimRetry = false;
   public processingGate: Promise<void> | undefined;
 
   public async processJob(jobId: string): Promise<ProcessPageGenerationJobResult> {
@@ -78,6 +80,7 @@ class FakePageGenerationWorkerService {
     if (this.shouldThrow) {
       throw new Error('temporary page worker failure');
     }
+    if (this.preclaimRetry) throw new GenerationJobPreclaimRetryError('db_serialization');
 
     return {
       status: 'processed',
@@ -121,6 +124,19 @@ class FakeEpisodePageSkeletonWorkerService {
 }
 
 describe('GenerationQueuePoller', () => {
+  it('agent専用preclaim retryだけを短いvisibilityで再公開し、削除しない', async () => {
+    const pageWorker = new FakePageGenerationWorkerService();
+    pageWorker.preclaimRetry = true;
+    const client = new FakeSqsPollerClient([
+      buildMessage('message-1', 'receipt-1', { job_id: '11111111-1111-4111-8111-111111111111', job_type: 'page_generate' }),
+      { MessageId: 'message-without-receipt', Body: JSON.stringify({ job_id: '22222222-2222-4222-8222-222222222222', job_type: 'page_generate' }) },
+    ]);
+    const poller = new GenerationQueuePoller(client, buildDependencies(pageWorker, new FakeEntityGenerationWorkerService()), { queueUrl: 'https://queue.test', preclaimRetryVisibilityTimeoutSeconds: 15 });
+    await expect(poller.pollOnce()).resolves.toMatchObject({ deletedCount: 0, retryCount: 2 });
+    expect(client.deletedEntries).toHaveLength(0);
+    const shortRetry = client.visibilityInputs.find((input) => (input as { Entries?: Array<{ VisibilityTimeout?: number }> }).Entries?.some((entry) => entry.VisibilityTimeout === 15)) as { Entries: Array<{ Id: string; ReceiptHandle: string; VisibilityTimeout: number }> } | undefined;
+    expect(shortRetry?.Entries).toEqual([{ Id: '0', ReceiptHandle: 'receipt-1', VisibilityTimeout: 15 }]);
+  });
   it('キューが空でも保護取得後にだけ一括生成を進め解除前に完了する', async () => {
     const protection = new FakeTaskScaleInProtection();
     const client = new FakeSqsPollerClient([]);

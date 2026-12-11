@@ -59,8 +59,10 @@ class FakeExecutionRepository implements PageGenerationExecutionRepository {
   public onSnapshotSave: (input: SavePageGenerationInputSnapshotInput) => void = () => undefined;
   public shouldFailCompletion = false;
   public failureResult = true;
+  public claimError: Error | null = null;
 
   public async claimQueuedPageGenerationJob(_jobId: string): Promise<GenerationJob | null> {
+    if (this.claimError !== null) throw this.claimError;
     return this.claimedJob;
   }
 
@@ -308,6 +310,14 @@ class FakeOrganizationService {
 }
 
 describe('PageGenerationWorkerService', () => {
+  it('claim前のtransport障害ではrendererを呼ばず短縮retryに分類しない', async () => {
+    const repository = new FakeExecutionRepository();
+    repository.claimError = Object.assign(new Error('private transport detail'), { code: 'ECONNRESET' });
+    const renderer = new FakeRenderer();
+    const service = new PageGenerationWorkerService(repository, new FakePromptBuilder(), new FakePromptCompiler(), new FakeInputImageBuilder(), new FakePlanner(), renderer, new FakeStorage(), new FakeCreditService());
+    await expect(service.processJob('job-1')).rejects.toMatchObject({ code: 'ECONNRESET' });
+    expect(renderer.calls).toHaveLength(0);
+  });
   it('明示Hy4 jobはOpenAI rendererを呼ばずfailedにして一度返金する', async () => {
     const repository = new FakeExecutionRepository();
     repository.claimedJob = buildJob({ params: {

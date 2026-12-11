@@ -42,10 +42,29 @@ describe('Orihime screenplay planning',()=>{
   expect(result.operations[0]?.command).toMatchObject({payload:{fields:{story_full_draft:draft}}});
   expect(result.message).toMatch(/コト！$/u);
  });
- it('相談が続いたstory directionは深掘りと一旦作成の二択になる',async()=>{
+ it('四つの方向性が固まったstory directionは深掘りと一旦作成の二択になる',async()=>{
   const fetchFn=vi.fn<typeof fetch>(async()=>reply({...choose,choice_purpose:'story_direction',choices:[{label:'A',value:'a'},{label:'B',value:'b'},{label:'C',value:'c'},{label:'D',value:'d'}]}));
-  const result=await planner(fetchFn).plan({instruction:'物語の続きを相談',context:{...context,current_user_followups:[{value:'a'},{value:'b'}]},images:[],read:vi.fn(async()=>({data:{},images:[]}))});
+  const result=await planner(fetchFn).plan({instruction:'物語の続きを相談',context:{...context,current_user_followups:[
+    {value:'親友との信頼を描く'},{value:'祭りの夜を舞台にする'},{value:'秘密の約束を明かす'},{value:'最後は二人で帰る'},
+  ]},images:[],read:vi.fn(async()=>({data:{},images:[]}))});
   expect(result.choices?.map(choice=>choice.label)).toEqual(['ストーリーをもっと深ぼる','いったん今の設定でストーリーを作る']);
+ });
+ it('モデルが二回答で早期checkpointを返した場合は方向相談へ修復して二択を表示しない',async()=>{
+  const early={...choose,choice_purpose:'story_checkpoint',choices:[
+   {label:'ストーリーをもっと深ぼる',value:'ストーリーをもっと深ぼる'},
+   {label:'いったん今の設定でストーリーを作る',value:'いったん今の設定でストーリーを作る'},
+  ]};
+  const direction={...choose,message:'次は結末の雰囲気を決めよう！',choice_purpose:'story_direction',choices:[
+   {label:'明るい結末',value:'明るく終える'},{label:'余韻を残す',value:'余韻のある終わり'},
+  ]};
+  const fetchFn=vi.fn<typeof fetch>().mockResolvedValueOnce(reply(early)).mockResolvedValueOnce(reply(direction));
+  const result=await planner(fetchFn).plan({instruction:'物語の続きを相談',context:{...context,current_user_followups:[
+   {value:'昼'},{value:'親友との約束'},
+  ]},images:[],read:vi.fn(async()=>({data:{},images:[]}))});
+  expect(result).toMatchObject({kind:'choose',choices:direction.choices});
+  expect(result.message).toContain('結末');
+  expect(fetchFn).toHaveBeenCalledTimes(2);
+  expect(String(fetchFn.mock.calls[1]?.[1]?.body)).toContain('story_checkpoint is premature');
  });
  it('キャラ抽出には保存本文を読み直した原文根拠を要求する',async()=>{
   const bad={...respond,kind:'propose',operations:[{id:operationId,label:'人物抽出',operation:'autofill_episode_characters',target_id:id,payload_json:'{}',depends_on:[]}]};

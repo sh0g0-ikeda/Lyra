@@ -3,7 +3,7 @@ import { z } from 'zod';
 const storySetupQuoteSchema = z.string().trim().min(1).max(500);
 const storySetupAppearanceSchema = z.object({
   field: z.string().trim().min(1).max(100).describe('Visible physical appearance only. Human field IDs include hair.color, hair.length, eyes.color, skin_tone, height, build, clothing.category and distinguishing_features; nonhuman IDs include base_form, size and distinctive_features. Do not use personality, art style, role or threat level.'),
-  value: z.string().trim().min(1).max(300).describe('A concrete visual trait grounded in quote, accepted by the existing appearance catalog. For example hair.color can use 黒髪 from a quoted 黒髪 description. A character role or personality is not physical appearance.'),
+  value: z.string().trim().min(1).max(300).describe('A concrete visual trait grounded in quote. Use a catalog label when it matches; otherwise retain the literal custom value in its specific field (for example an unlisted hair color remains hair.color), never a generic fallback. A character role or personality is not physical appearance.'),
   quote: storySetupQuoteSchema,
 }).strict();
 

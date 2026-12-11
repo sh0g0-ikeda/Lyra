@@ -211,9 +211,11 @@ describe('AgentChatScreen 操作受入', () => {
   it('Orihimeのアイコンをタップすると元の画像を拡大し、閉じれば会話へ戻る', async () => {
     const renderer = await render();
     await act(async () => { button(renderer, 'Orihimeのアイコンを拡大').props.onClick(); });
-    expect(renderer.root.findByType(ImagePreviewModal).props.uri).toBe(orihimeAvatar);
+    expect(renderer.root.findByType(ImagePreviewModal).props.source).toBe(orihimeAvatar);
+    expect(renderer.root.findByType(ImagePreviewModal).props.uri).toBeNull();
     await act(async () => { renderer.root.findByType(ImagePreviewModal).props.onClose(); });
     expect(renderer.root.findByType(ImagePreviewModal).props.uri).toBeNull();
+    expect(renderer.root.findByType(ImagePreviewModal).props.source).toBeNull();
   });
 
   it('トークルームresetは明示確認を取り、取り消しではPOSTしない', async () => {
@@ -382,9 +384,11 @@ describe('AgentChatScreen 操作受入', () => {
       : prior(input));
     const renderer = await render();
     const texts = renderer.root.findAllByType('text').map((node) => node.children.join(''));
-    expect(texts.indexOf('一つ目の案内')).toBeLessThan(texts.indexOf('一つ目のカード'));
-    expect(texts.indexOf('一つ目のカード')).toBeLessThan(texts.indexOf('二つ目の案内'));
-    expect(texts.indexOf('二つ目の案内')).toBeLessThan(texts.indexOf('二つ目のカード'));
+    expect(texts).not.toContain('一つ目のカード');
+    expect(texts).not.toContain('二つ目のカード');
+    expect(texts.indexOf('一つ目の案内')).toBeLessThan(texts.indexOf('夜'));
+    expect(texts.indexOf('夜')).toBeLessThan(texts.indexOf('二つ目の案内'));
+    expect(texts.indexOf('二つ目の案内')).toBeLessThan(texts.indexOf('雨'));
   });
 
   it('新しいchoice/cancel receiptを古いpollより優先し、新しい終端pollでは送信へ戻す', async () => {

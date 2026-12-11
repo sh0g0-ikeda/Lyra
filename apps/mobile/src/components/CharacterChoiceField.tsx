@@ -119,7 +119,7 @@ export function CharacterChoiceField({
       </Modal>
       {customMode ? (
         <FormField
-          label={t(language, "generated.screens.CharactersScreen.custom.value.75dadf38")}
+          label={t(language, 'component.characterChoiceField.customInput', { label })}
           maxLength={maxLength}
           onChangeText={onChange}
           value={value}
