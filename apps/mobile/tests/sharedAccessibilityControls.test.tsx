@@ -198,6 +198,40 @@ describe('shared mobile accessibility controls', () => {
     expect(share.props.style.minHeight).toBeGreaterThanOrEqual(44);
   });
 
+  it('renders a bundled image source in the mounted preview and closes it without exposing remote sharing', async () => {
+    const onClose = vi.fn();
+    let renderer: ReturnType<typeof create>;
+    act(() => {
+      renderer = create(<ImagePreviewModal language="en" onClose={onClose} source={123} />);
+    });
+
+    expect(renderer!.root.findByType('image').props.source).toBe(123);
+    expect(renderer!.root.findByType('image').props.resizeMode).toBe('contain');
+    expect(renderer!.root.findAllByType('expo-image')).toHaveLength(0);
+    expect(renderer!.root.findAllByProps({ accessibilityLabel: 'Share or save image' })).toHaveLength(0);
+    const surface = renderer!.root.findByProps({ testID: 'image-preview-zoom-surface' });
+    const event = (touches: readonly { pageX: number; pageY: number }[]) => ({ nativeEvent: { touches } });
+    act(() => {
+      surface.props.onResponderGrant(event([{ pageX: 0, pageY: 0 }, { pageX: 10, pageY: 0 }]));
+      surface.props.onResponderMove(event([{ pageX: 0, pageY: 0 }, { pageX: 100, pageY: 0 }]));
+      surface.props.onResponderRelease();
+    });
+    expect(renderer!.root.findByType('image').props.style[1].transform).toContainEqual({ scale: 4 });
+    await act(async () => {
+      renderer!.update(<ImagePreviewModal language="en" onClose={onClose} source={null} />);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await act(async () => {
+      renderer!.update(<ImagePreviewModal language="en" onClose={onClose} source={123} />);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(renderer!.root.findByType('image').props.style[1].transform).toContainEqual({ scale: 1 });
+    act(() => {
+      renderer!.root.findByProps({ accessibilityLabel: 'Close image preview dialog' }).props.onPress();
+    });
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it('プレビューはExpo画像キャッシュで候補を有限回だけ切り替える', () => {
     let renderer: ReturnType<typeof create>;
     act(() => {

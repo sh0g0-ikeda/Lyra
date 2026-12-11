@@ -174,6 +174,7 @@ function AgentChatSession(): React.JSX.Element {
   const [attachments, setAttachments] = useState<AgentArtifact[]>([]);
   const [submittedRun, setSubmittedRun] = useState<AgentRun | null>(null);
   const [previewUri, setPreviewUri] = useState<string | null>(null);
+  const [previewOrihime, setPreviewOrihime] = useState(false);
   const [historyPages, setHistoryPages] = useState<
     { cursor: string; data: AgentMessages }[]
   >([]);
@@ -1127,7 +1128,7 @@ function AgentChatSession(): React.JSX.Element {
           contentContainerStyle={styles.messageContent}
           renderItem={({ item }) =>
             item.kind === "activity" ? (
-              <AssistantRow onPreview={() => setPreviewUri(orihimeAvatar)}>
+              <AssistantRow onPreview={() => { setPreviewUri(null); setPreviewOrihime(true); }}>
                 <RunList
                   runs={[item.run]}
                   artifacts={allArtifacts}
@@ -1141,11 +1142,11 @@ function AgentChatSession(): React.JSX.Element {
                   isChoiceBusy={choiceBusy}
                   staleAdoptionKeys={staleAdoptionKeys}
                   preflightingAdoptionKeys={preflightingAdoptionKeys}
-                  onPreview={setPreviewUri}
+                  onPreview={(uri) => { setPreviewOrihime(false); setPreviewUri(uri); }}
                 />
               </AssistantRow>
             ) : item.message.role === "assistant" ? (
-              <AssistantRow onPreview={() => setPreviewUri(orihimeAvatar)}>
+              <AssistantRow onPreview={() => { setPreviewUri(null); setPreviewOrihime(true); }}>
                 <Text style={styles.role}>OrihimeAI</Text>
                 <Text style={styles.message}>
                   {presentAssistantText(item.message.text)}
@@ -1167,6 +1168,7 @@ function AgentChatSession(): React.JSX.Element {
                     );
                     return card.answered !== true && cardRun?.status === "waiting_user";
                   }}
+                  showPrompt={false}
                 />
                 <RunList
                   runs={allRuns.filter(
@@ -1185,7 +1187,7 @@ function AgentChatSession(): React.JSX.Element {
                   isChoiceBusy={choiceBusy}
                   staleAdoptionKeys={staleAdoptionKeys}
                   preflightingAdoptionKeys={preflightingAdoptionKeys}
-                  onPreview={setPreviewUri}
+                  onPreview={(uri) => { setPreviewOrihime(false); setPreviewUri(uri); }}
                 />
               </AssistantRow>
             ) : (
@@ -1212,7 +1214,7 @@ function AgentChatSession(): React.JSX.Element {
                     runMessageAnchors.get(run.id) === item.message.id &&
                     !isTypingRun(run),
                 ) ? (
-                  <AssistantRow onPreview={() => setPreviewUri(orihimeAvatar)}>
+                  <AssistantRow onPreview={() => { setPreviewUri(null); setPreviewOrihime(true); }}>
                     <RunList
                       runs={allRuns.filter(
                         (run) =>
@@ -1230,7 +1232,7 @@ function AgentChatSession(): React.JSX.Element {
                       isChoiceBusy={choiceBusy}
                       staleAdoptionKeys={staleAdoptionKeys}
                       preflightingAdoptionKeys={preflightingAdoptionKeys}
-                      onPreview={setPreviewUri}
+                      onPreview={(uri) => { setPreviewOrihime(false); setPreviewUri(uri); }}
                     />
                   </AssistantRow>
                 ) : null}
@@ -1320,8 +1322,9 @@ function AgentChatSession(): React.JSX.Element {
       />
       <ImagePreviewModal
         language={language}
+        source={previewOrihime ? orihimeAvatar : null}
         uri={previewUri}
-        onClose={() => setPreviewUri(null)}
+        onClose={() => { setPreviewOrihime(false); setPreviewUri(null); }}
       />
     </Screen>
   );

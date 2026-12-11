@@ -9,15 +9,16 @@ interface AgentChoiceCardsProps {
   busy: (cardId: string) => boolean;
   onChoose: (card: AgentChoiceCard, optionId: string) => void;
   isActive: (card: AgentChoiceCard) => boolean;
+  showPrompt?: boolean;
 }
 
-export function AgentChoiceCards({ cards, busy, onChoose, isActive }: AgentChoiceCardsProps): React.JSX.Element | null {
+export function AgentChoiceCards({ cards, busy, onChoose, isActive, showPrompt = true }: AgentChoiceCardsProps): React.JSX.Element | null {
   if (cards.length === 0) return null;
   return (
     <View style={styles.cards}>
       {cards.map((card) => (
         <View key={card.id} style={styles.card}>
-          <Text style={styles.prompt}>{presentAssistantText(card.prompt)}</Text>
+          {showPrompt ? <Text style={styles.prompt}>{presentAssistantText(card.prompt)}</Text> : null}
           <View style={styles.options}>
             {card.options.map((option) => {
               const active = isActive(card);
@@ -45,7 +46,7 @@ export function AgentChoiceCards({ cards, busy, onChoose, isActive }: AgentChoic
 }
 
 const styles = StyleSheet.create({
-  card: { backgroundColor: colors.surfaceRaised, borderColor: colors.controlBorder, borderRadius: radius.md, borderWidth: 1, gap: spacing.sm, padding: spacing.md },
+  card: { gap: spacing.sm },
   cards: { gap: spacing.sm },
   description: { color: colors.muted, fontSize: 12, lineHeight: 17 },
   disabled: { opacity: 0.45 },
