@@ -851,7 +851,7 @@ function AgentChatSession(): React.JSX.Element {
         setPreflightingAdoptionKeys(new Set());
         queryClient.removeQueries({ queryKey: ["agent-messages", organizationId, retiringChatId] });
         if (pushedChatId !== undefined)
-          navigation.setParams({ agentChatId: undefined, agentRunId: undefined });
+          navigation.setParams({ agentChatId: result.chat.id, agentRunId: undefined });
         else if (scope !== null)
           queryClient.setQueryData(
             ["agent-chat", organizationId, scope.type, scope.id],

@@ -260,6 +260,26 @@ describe('AgentChatScreen 操作受入', () => {
     expect((resets[0]?.[2] as { body: { idempotency_key: string } }).body.idempotency_key).toBe((resets[1]?.[2] as { body: { idempotency_key: string } }).body.idempotency_key);
   });
 
+  it('通知から開いたchatのreset後は編集中episodeを解決せずreplacement chatをpinする', async () => {
+    mocks.routeParams = { agentChatId: candidateId, agentRunId: id };
+    mocks.workspaceEpisodeId = id;
+    const pushedChat = { ...chat, id: candidateId };
+    const replacementChat = { ...chat, id: secondChoiceId };
+    const prior = mocks.queries.getMockImplementation()!;
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat: pushedChat, messages: [], runs: [], artifacts: [], next_cursor: null, choice_cards: [] }, refetch: vi.fn() }
+      : prior(input));
+    mocks.request.mockImplementation((path: string) => String(path).includes('/reset')
+      ? Promise.resolve({ chat: replacementChat })
+      : Promise.resolve({ run, artifact }));
+    const renderer = await render();
+    await act(async () => { button(renderer, 'OrihimeAIの設定を開く').props.onClick(); });
+    await act(async () => { button(renderer, 'トークルームをリセット').props.onClick(); });
+    await act(async () => { button(renderer, '会話をリセットする').props.onClick(); });
+    expect(mocks.setParams).toHaveBeenCalledWith({ agentChatId: secondChoiceId, agentRunId: undefined });
+    expect(cacheMocks.set).not.toHaveBeenCalled();
+  });
+
   it('runに紐づく選択肢をボタンで送り、同じrunを再開して新規messageを作らない', async () => {
     const prior = mocks.queries.getMockImplementation()!;
     const choiceCard = { id: choiceId, run_id: id, version: 2, digest: 'b'.repeat(64), prompt: 'どちらの雰囲気にしますか？', options: [{ id: candidateId, label: '静かな夜', description: '青い月明かり' }, { id: secondChoiceId, label: '明るい朝' }], expires_at: at };
