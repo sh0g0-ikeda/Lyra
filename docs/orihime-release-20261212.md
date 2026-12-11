@@ -85,3 +85,5 @@ The follow-up keeps public routes, request/response shapes, saved schema, credit
 - Official store state rechecked 2026-12-12 03:13 JST: iOS 1.0.15 build49 READY_FOR_SALE/VALID; Android 1.0.15 code117 production completed. No store upload, review change, release or OTA action is authorized by this internal APK workflow.
 
 The exact-source CI, two released-client audit rounds, immutable application/controller images, live configuration/invariant/queue checks and signed internal APK checks are required before completion. Final execution receipts and outcomes will be recorded in the refinement PR; the earlier release evidence above remains historical.
+
+- Release evidence refresh: the official pricing document changed again immediately before cutover (new model and section reordering). The release guard correctly rejected it before production configuration changed. Refresh only the reviewed document digest and compressed test evidence, retaining the exact-match guard and unchanged compiled catalog/tariffs. Application server and mobile production hashes remain unchanged. The updated fixture failed against the previous frozen digest before the binding was repaired.
