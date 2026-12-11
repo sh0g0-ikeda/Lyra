@@ -1,3 +1,4 @@
+import type { AgentCommand, AgentWorkActionCommand } from '../../src/domain/agent/AgentCommand.js';
 import { OpenAIClient } from '../../src/infrastructure/openai/OpenAIClient.js';
 import { withOpenAIMetering } from '../../src/infrastructure/openai/OpenAIMetering.js';
 import { canonicalHash } from '../../src/domain/agent/AgentPolicy.js';
@@ -54,7 +55,7 @@ suite('同期autofillのprovider応答と補充後再開', () => {
   }, 120000);
   afterAll(async () => { await pool?.end(); if (admin) { await admin.query('DROP SCHEMA ' + schema + ' CASCADE'); await admin.end(); } });
 
-  async function fixture(provider: () => Promise<void> = async () => {}) {
+  async function fixture(provider: () => Promise<void> = async () => {}, command?: AgentCommand) {
     const actorUserId = randomUUID(); const workId = randomUUID(); const chapterId = randomUUID(); const episodeId = randomUUID();
     await pool.query('INSERT INTO users(id,supabase_id,email) VALUES($1::uuid,$1::text,$2)', [actorUserId, actorUserId + '@example.invalid']);
     await pool.query("INSERT INTO works(id,user_id,title) VALUES($1,$2,'test')", [workId, actorUserId]);
@@ -70,7 +71,7 @@ suite('同期autofillのprovider応答と補充後再開', () => {
       { isOutsideScope: async () => false }, { read: async () => null });
     const proposal = await proposals.create({ scope, chat, claim, automatic: true, protocolVersion: 2,
       plan: { kind: 'propose', message: '入力します', summary: '登場人物の入力', impact: '現在の話', operations: [{ id: randomUUID(), label: '登場人物の入力', dependsOn: [],
-        command: { operation: 'autofill_episode_characters', target_id: episodeId, payload: { include_appearance_review: false } } }] } });
+        command: command === undefined ? { operation: 'autofill_episode_characters', target_id: episodeId, payload: { include_appearance_review: false } } : { ...command, target_id: episodeId } }] } });
     const characterAutofill = new CharacterAutofillService(new PostgresStoryRepository(database, database), {} as StoryAiClientPort,
       new PostgresCharacterAutofillRepository(database), async () => { await provider(); return { candidates: [{name:'追加人物',entityType:'character',freeDescription:null,structuredFields:{},changes:[]}],unresolved:[] }; });
     const actions = new AgentCreativeToolService({ characterAutofill, page: { autofillFromScenes: vi.fn(), prepareAutofillFromScenes: vi.fn(), applyPreparedAutofillFromScenes: vi.fn() },
@@ -88,6 +89,27 @@ suite('同期autofillのprovider応答と補充後再開', () => {
       execute: () => execution.run(executionContext, () => operation.executeApproved(input)) };
   }
 
+  it.each([
+    {action:'suggest_episode_characters'},
+    {action:'estimate_episode_pages',language:'ja'},
+    {action:'improve_episode_draft',instruction:'台詞を整える',language:'ja',include_production_notes:false},
+    {action:'consult_story',layer:'episode',instruction:'場面を相談する',language:'ja'},
+  ] satisfies AgentWorkActionCommand['payload'][])('同期Story操作 $action は実際の実行scopeだけで再開できる', async payload => {
+    const f=await fixture(undefined,{operation:'execute_work_action',target_id:randomUUID(),payload});
+    await repository.transaction(transaction=>transaction.appendSteps(f.input.claim.run.id,f.input.claim.leaseToken,
+      f.input.proposal.items.map(item=>({id:item.id,proposalItemId:item.id,ordinal:item.ordinal,label:item.label,operation:item.operation,targetType:item.targetType,targetId:item.targetId,idempotencyKey:item.id}))));
+    await expect(store.canResume(f.cacheScope)).resolves.toBe(true);
+    await expect(store.canResume({...f.cacheScope,actorUserId:randomUUID()})).rejects.toMatchObject({code:'NOT_FOUND'});
+    await expect(store.canResume({...f.cacheScope,organizationId:randomUUID()})).rejects.toMatchObject({code:'NOT_FOUND'});
+    await expect(store.canResume({...f.cacheScope,runId:randomUUID()})).rejects.toMatchObject({code:'NOT_FOUND'});
+  });
+
+  it('通常の編集操作はStory用provider再開の許可対象にならない',async()=>{
+    const f=await fixture(undefined,{operation:'update_story',target_id:randomUUID(),payload:{layer:'episode',fields:{title:'変更'}}});
+    await repository.transaction(transaction=>transaction.appendSteps(f.input.claim.run.id,f.input.claim.leaseToken,
+      f.input.proposal.items.map(item=>({id:item.id,proposalItemId:item.id,ordinal:item.ordinal,label:item.label,operation:item.operation,targetType:item.targetType,targetId:item.targetId,idempotencyKey:item.id}))));
+    await expect(store.canResume(f.cacheScope)).rejects.toMatchObject({code:'NOT_FOUND'});
+  });
   it('追加catalogのfingerprintがmigrationと一致する', async () => {
     expect(fingerprintOrihimeBudgetSchema(await readRuntimeSchemaCatalog(database, { includeFunctionBodies: true, includeLegacyAttributes: true }))).toBe(ORIHIME_BUDGET_SCHEMA_FINGERPRINT);
   });
