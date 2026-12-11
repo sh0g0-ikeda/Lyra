@@ -54,6 +54,12 @@ reservations or unfinished jobs block reset until stopped and finalized. Replayi
 the same reset key returns the same new chat. All old chat/run/choice/artifact and
 notification entry points reject retired rooms; search excludes retired rooms.
 Shared organization rooms explicitly warn that reset affects all their editors.
+The current agent binary requires the exact 065 retirement schema before agent
+enablement or drain access. Runtime attestation proves the new columns, partial
+indexes, receipt constraints and migration history; malformed shapes fail closed.
+Earlier schemas remain attestable for compatible non-agent features. The release
+inventory explicitly includes 065. Retiring the first chat forbids rollback to a
+binary that cannot exclude retired conversations.
 
 Long, variable-height conversations remain scrollable through the last row with
 the keyboard and composer visible. Loading older history preserves its anchor;

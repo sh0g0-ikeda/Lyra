@@ -20,6 +20,13 @@ export function assertAttestedRuntimeCapabilities(runtime: AttestedRuntime, conf
   if ((config.WORK_CHAT_AGENT_ENABLED === true || config.WORK_CHAT_AGENT_DRAIN_ENABLED === true) && runtime.capabilities.workChatAgent !== true) {
     throw new ConfigurationError('Work chat agent requires its attested schema');
   }
+  if ((config.WORK_CHAT_AGENT_ENABLED === true
+      || config.WORK_CHAT_AGENT_DRAIN_ENABLED === true
+      || config.ORIHIME_ENABLED === true
+      || config.ORIHIME_DRAIN_ENABLED === true)
+    && runtime.capabilities.agentChatReset !== true) {
+    throw new ConfigurationError('Agent chat runtime requires attested migration 065');
+  }
   if (config.GENERATION_BATCHES_ENABLED === true && runtime.capabilities.generationBatches !== true) {
     throw new ConfigurationError('Generation batches require attested migration 055');
   }

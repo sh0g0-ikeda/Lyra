@@ -32,6 +32,18 @@ import {
   STRIPE_CREDIT_GRANT_EVIDENCE_MIGRATION,
   STRIPE_CREDIT_GRANT_EVIDENCE_RELATION,
 } from './stripeCreditGrantEvidenceSchemaDescriptor.js';
+import {
+  AGENT_CHAT_RESET_MIGRATION,
+  AGENT_CHAT_RESET_RELATION,
+  AGENT_CHAT_RESET_SCHEMA_FINGERPRINT,
+  PRE_AGENT_CHAT_SCOPE_INDEX,
+  fingerprintAgentChatResetSchema,
+  ownsAgentChatResetColumn,
+  ownsAgentChatResetConstraint,
+  ownsAgentChatResetIndex,
+  ownsAgentChatResetRelation,
+  ownsAgentChatResetTrigger,
+} from './agentChatResetSchemaDescriptor.js';
 
 export const CANONICAL_RUNTIME_MIGRATIONS = [
   '001_initial_schema.sql',
@@ -121,6 +133,10 @@ export const STRIPE_CREDIT_GRANT_EVIDENCE_RUNTIME_MIGRATIONS = [
 export const ORIHIME_BUDGET_POLICY_RUNTIME_MIGRATIONS = [
   ...STRIPE_CREDIT_GRANT_EVIDENCE_RUNTIME_MIGRATIONS,
   ORIHIME_BUDGET_POLICY_MIGRATION,
+] as const;
+export const AGENT_CHAT_RESET_RUNTIME_MIGRATIONS = [
+  ...ORIHIME_BUDGET_POLICY_RUNTIME_MIGRATIONS,
+  AGENT_CHAT_RESET_MIGRATION,
 ] as const;
 
 export interface RuntimeSchemaCatalog {
@@ -289,6 +305,9 @@ const POSTGRES_NATIVE_NOT_NULL_CONSTRAINT_VERSION_NUM = 180000;
 const runtimeSchemaPostgresVersions = new WeakMap<RuntimeSchemaCatalog, number>();
 
 export function describeRuntimeSchema(catalog: RuntimeSchemaCatalog): RuntimeSchemaDescription {
+  const chatReset = projectAgentChatReset(catalog);
+  if (chatReset === null) return { kind: 'unsupported', failures: ['AGENT_CHAT_RESET_SCHEMA_MISMATCH'] };
+  catalog = chatReset.catalog;
   const workBootstrap = projectWorkBootstrap(catalog);
   if (workBootstrap === null) return { kind: 'unsupported', failures: ['WORK_BOOTSTRAP_SCHEMA_MISMATCH'] };
   catalog = workBootstrap.catalog;
@@ -635,17 +654,21 @@ export interface AttestedCanonicalRuntime {
 export type AttestedRuntime = Readonly<{
   descriptor: 'canonical_fresh_v1';
   repositoryProfile: 'canonical';
-  capabilities: Readonly<{ entityStateMonotonicRevision: boolean; stripeCreditRecovery?: boolean; workDeletion?: boolean; googleIdentityRecovery?: boolean; productionNotes?: boolean; generationBatches?: boolean; workBootstrap?: boolean; workChatAgent?: boolean; orihimeBudget?: boolean; stripeCreditGrantEvidence?: boolean; orihimeBudgetPolicyV2?: boolean }>;
+  capabilities: Readonly<{ entityStateMonotonicRevision: boolean; stripeCreditRecovery?: boolean; workDeletion?: boolean; googleIdentityRecovery?: boolean; productionNotes?: boolean; generationBatches?: boolean; workBootstrap?: boolean; workChatAgent?: boolean; orihimeBudget?: boolean; stripeCreditGrantEvidence?: boolean; orihimeBudgetPolicyV2?: boolean; agentChatReset?: boolean }>;
 } | {
   descriptor: 'production44_expanded_pg18_v1';
   repositoryProfile: 'production44_expanded_pg18_v1';
-  capabilities: Readonly<{ entityStateMonotonicRevision: true; stripeCreditRecovery?: boolean; workDeletion?: boolean; googleIdentityRecovery?: boolean; productionNotes?: boolean; generationBatches?: boolean; workBootstrap?: boolean; workChatAgent?: boolean; orihimeBudget?: boolean; stripeCreditGrantEvidence?: boolean; orihimeBudgetPolicyV2?: boolean }>;
+  capabilities: Readonly<{ entityStateMonotonicRevision: true; stripeCreditRecovery?: boolean; workDeletion?: boolean; googleIdentityRecovery?: boolean; productionNotes?: boolean; generationBatches?: boolean; workBootstrap?: boolean; workChatAgent?: boolean; orihimeBudget?: boolean; stripeCreditGrantEvidence?: boolean; orihimeBudgetPolicyV2?: boolean; agentChatReset?: boolean }>;
 }>;
 
 const verifiedRuntimeProofs = new WeakSet<object>();
 
 /** The frozen proof is issued from catalog evidence, never an environment selection. */
 function runtimeProof(catalog: RuntimeSchemaCatalog): AttestedRuntime | null {
+  const chatReset = projectAgentChatReset(catalog);
+  if (chatReset === null) return null;
+  catalog = chatReset.catalog;
+  const chatResetCapability = chatReset.enabled ? { agentChatReset: true } : {};
   const budgetPolicy = projectOrihimeBudgetPolicyV2(catalog);
   if (budgetPolicy === null) return null;
   catalog = budgetPolicy.catalog;
@@ -684,8 +707,8 @@ function runtimeProof(catalog: RuntimeSchemaCatalog): AttestedRuntime | null {
   const canonical = describeRuntimeSchema(catalog).kind === 'canonical_fresh_v1';
   if (!canonical && describeProduction44ExpansionCheckpoint(catalog) !== PRODUCTION44_EXPANSION_MIGRATIONS.length) return null;
   const proof: AttestedRuntime = canonical
-    ? Object.freeze({ descriptor: 'canonical_fresh_v1', repositoryProfile: 'canonical', capabilities: Object.freeze({ entityStateMonotonicRevision: catalog.migrationFilenames.includes('048_advance_entity_state_revision_for_legacy_writers.sql'), stripeCreditRecovery: catalog.migrationFilenames.includes('049_add_stripe_credit_recovery.sql'), workDeletion: catalog.migrationFilenames.includes('050_add_work_deletion.sql'), ...recoveryCapability, ...notesCapability, ...batchCapability, ...workBootstrapCapability, ...workChatAgentCapability, ...orihimeBudgetCapability, ...stripeEvidenceCapability, ...budgetPolicyCapability }) })
-    : Object.freeze({ descriptor: 'production44_expanded_pg18_v1', repositoryProfile: 'production44_expanded_pg18_v1', capabilities: Object.freeze({ entityStateMonotonicRevision: true, stripeCreditRecovery: true, workDeletion: true, ...recoveryCapability, ...notesCapability, ...batchCapability, ...workBootstrapCapability, ...workChatAgentCapability, ...orihimeBudgetCapability, ...stripeEvidenceCapability, ...budgetPolicyCapability }) });
+    ? Object.freeze({ descriptor: 'canonical_fresh_v1', repositoryProfile: 'canonical', capabilities: Object.freeze({ entityStateMonotonicRevision: catalog.migrationFilenames.includes('048_advance_entity_state_revision_for_legacy_writers.sql'), stripeCreditRecovery: catalog.migrationFilenames.includes('049_add_stripe_credit_recovery.sql'), workDeletion: catalog.migrationFilenames.includes('050_add_work_deletion.sql'), ...recoveryCapability, ...notesCapability, ...batchCapability, ...workBootstrapCapability, ...workChatAgentCapability, ...orihimeBudgetCapability, ...stripeEvidenceCapability, ...budgetPolicyCapability, ...chatResetCapability }) })
+    : Object.freeze({ descriptor: 'production44_expanded_pg18_v1', repositoryProfile: 'production44_expanded_pg18_v1', capabilities: Object.freeze({ entityStateMonotonicRevision: true, stripeCreditRecovery: true, workDeletion: true, ...recoveryCapability, ...notesCapability, ...batchCapability, ...workBootstrapCapability, ...workChatAgentCapability, ...orihimeBudgetCapability, ...stripeEvidenceCapability, ...budgetPolicyCapability, ...chatResetCapability }) });
   verifiedRuntimeProofs.add(proof);
   return proof;
 }
@@ -922,6 +945,44 @@ function projectGoogleIdentityRecovery(catalog: RuntimeSchemaCatalog): { catalog
 function sameCatalogRows(actual: readonly object[], expected: readonly object[]): boolean {
   const signatures = (rows: readonly object[]): string[] => rows.map(row => JSON.stringify(Object.entries(row).sort(([a], [b]) => a.localeCompare(b)))).sort();
   return sameStrings(signatures(actual), signatures(expected));
+}
+
+/**
+ * Validate and remove 065 before the exact 064–059 projections. Reset changes
+ * an existing agent index, so projection restores the exact pre-065 unique
+ * index instead of treating 065 as a standalone additive table.
+ */
+function projectAgentChatReset(catalog: RuntimeSchemaCatalog): {
+  catalog: RuntimeSchemaCatalog;
+  enabled: boolean;
+} | null {
+  const occurrence = catalog.migrationFilenames.filter((file) => file === AGENT_CHAT_RESET_MIGRATION).length;
+  const hasArtifacts = catalog.relations.some((row) => ownsAgentChatResetRelation(row.name))
+    || catalog.columns.some(ownsAgentChatResetColumn)
+    || catalog.constraints.some(ownsAgentChatResetConstraint)
+    || catalog.indexes.some(ownsAgentChatResetIndex)
+    || catalog.triggers.some(ownsAgentChatResetTrigger);
+  if (occurrence === 0) return hasArtifacts ? null : { catalog, enabled: false };
+  if (occurrence !== 1
+    || !catalog.migrationFilenames.includes(ORIHIME_BUDGET_POLICY_MIGRATION)
+    || catalog.indexes.some((row) => row.relation === 'agent_chats' && row.name === PRE_AGENT_CHAT_SCOPE_INDEX.name)
+    || fingerprintAgentChatResetSchema(catalog) !== AGENT_CHAT_RESET_SCHEMA_FINGERPRINT) return null;
+
+  const baseline: RuntimeSchemaCatalog = {
+    ...catalog,
+    migrationFilenames: catalog.migrationFilenames.filter((file) => file !== AGENT_CHAT_RESET_MIGRATION),
+    relations: catalog.relations.filter((row) => row.name !== AGENT_CHAT_RESET_RELATION),
+    columns: catalog.columns.filter((row) => !ownsAgentChatResetColumn(row)),
+    constraints: catalog.constraints.filter((row) => !ownsAgentChatResetConstraint(row)),
+    indexes: [
+      ...catalog.indexes.filter((row) => !ownsAgentChatResetIndex(row)),
+      PRE_AGENT_CHAT_SCOPE_INDEX,
+    ],
+    triggers: catalog.triggers.filter((row) => !ownsAgentChatResetTrigger(row)),
+  };
+  const version = runtimeSchemaPostgresVersions.get(catalog);
+  if (version !== undefined) runtimeSchemaPostgresVersions.set(baseline, version);
+  return { catalog: baseline, enabled: true };
 }
 
 /** Validate and remove 064 before the exact 063, 062 and 059 projections. */
