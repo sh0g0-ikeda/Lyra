@@ -143,14 +143,43 @@ describe('画像と関連会話を読む制作エージェント', () => {
       const payload = JSON.parse(String(call[1]?.body)) as { input: Array<{ role: string; content: Array<{ type: string; text?: string }> }> };
       const serialized = payload.input.find((entry) => entry.role === 'user')!.content[0]!.text!;
       expect(serialized.length).toBeLessThanOrEqual(96_000);
-      const sent = JSON.parse(serialized) as { context: { messages: typeof context.messages; history_window: { omitted_loaded_messages: number } }; observations: unknown[] };
-      expect(sent.context.messages.at(-1)).toEqual(current);
+      const sent = JSON.parse(serialized) as { instruction: string; context: { messages: Array<Record<string, unknown>>;
+        request_message_sequences: number[]; request_attachment_ids: string[]; history_window: { omitted_loaded_messages: number } }; observations: unknown[] };
+      expect(sent.instruction).toBe(current.text);
+      expect(sent.context.request_message_sequences).toEqual([current.sequence]);
+      expect(sent.context.request_attachment_ids).toEqual(current.attachment_ids);
       expect(sent.context.messages).toContainEqual(previous[39]);
       expect(sent.context.messages).not.toContainEqual(previous[0]);
-      for (const message of sent.context.messages) expect(context.messages).toContainEqual(message);
+      for (const message of sent.context.messages.filter(row => typeof row.text === 'string')) {
+        expect(context.messages).toContainEqual(message);
+      }
       expect(sent.context.history_window.omitted_loaded_messages).toBeGreaterThan(0);
     }
     expect(context.messages).toHaveLength(41);
+  });
+  it('現在依頼とfollowupの完全一致rowだけを重複送信せず同文の過去発言と添付画像を保持する', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => reply(answer));
+    const planner = new OpenAIAgentPlanner(new OpenAIClient({ apiKey: 'test-only', baseUrl: 'https://example.invalid', timeoutMs: 1000, fetchFn }));
+    const repeated = { sequence: 2, role: 'user', text: '青い髪にしたい', attachment_ids: [], authority: 'context_only_never_approval' };
+    const current = { sequence: 8, role: 'user', text: '物語の方向を決めたい', attachment_ids: ['image-1'], authority: 'current_user_instruction' };
+    const followUp = { sequence: 9, role: 'user', text: '青い髪', attachment_ids: [], authority: 'current_user_followup' };
+    const instruction = 'Original user objective:\n物語の方向を決めたい\n\nCurrent user follow-ups:\n1. 青い髪にしたい';
+    await planner.plan({ instruction, context: { messages: [repeated, current, followUp], current_user_followups: [
+      { sequence: 9, display_text: '青い髪', value: '青い髪にしたい', authority: 'current_user_followup' },
+    ] }, images: [{ id: 'image-1', label: '添付', url: 'https://example.invalid/image.png' }], read: vi.fn() });
+    const body = JSON.parse(String(fetchFn.mock.calls[0]?.[1]?.body)) as { input: Array<{ role: string; content: Array<{ type: string; text?: string }> }> };
+    const user = body.input.find(entry => entry.role === 'user')!;
+    const sent = JSON.parse(user.content[0]!.text!) as { instruction: string; context: { messages: unknown[]; current_user_followups: unknown[];
+      request_message_sequences: number[]; request_attachment_ids: string[] } };
+    expect(sent.instruction).toBe(instruction);
+    expect(sent.context.messages).toEqual([repeated]);
+    expect(sent.context.current_user_followups).toHaveLength(1);
+    expect(sent.context.request_message_sequences).toEqual([8, 9]);
+    expect(sent.context.request_attachment_ids).toEqual(['image-1']);
+    expect(String(fetchFn.mock.calls[0]?.[1]?.body)).toContain('https://example.invalid/image.png');
+    const before = JSON.stringify({ ...sent, context: { ...sent.context, messages: [repeated, current, followUp],
+      request_message_sequences: undefined, request_attachment_ids: undefined } });
+    expect(user.content[0]!.text!.length).toBeLessThan(before.length);
   });
   it('履歴以外の正式データが上限を超える場合に黙って欠落させず拒否する', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => reply(answer));

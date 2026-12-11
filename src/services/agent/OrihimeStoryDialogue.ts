@@ -1,4 +1,5 @@
 import { ValidationError } from '../../domain/errors/index.js';
+import { splitStoryManuscriptForEditing, StoryManuscriptError } from '../../../packages/api-contract/src/storyManuscript.js';
 
 export interface StoryChoice { label: string; description?: string; value: string }
 export type StoryChoicePurpose = 'story_direction' | 'character_setup' | 'story_checkpoint' | 'general';
@@ -20,7 +21,19 @@ const formatError = (): ValidationError => new ValidationError(
 /** Matches the supplied screenplay structure. This validates an explicit output
  * contract; source-grounded physical evidence is checked separately before saves/extraction. */
 export function parseOrihimeScreenplay(draft: string): OrihimeScreenplay {
-  const lines = draft.replace(/^\uFEFF/u, '').replace(/\r\n?/gu, '\n').split('\n').filter(line => line.trim().length > 0);
+  let screenplay = draft;
+  try {
+    // Commands stay byte-for-byte in the saved draft. Only their separated prose
+    // is inspected here, matching the downstream autofill/parser contract.
+    screenplay = splitStoryManuscriptForEditing(draft).map(part => {
+      if (part.kind === 'prose') return part.text;
+      return /^[ \t]*(?:===|＝＝＝|---|ーーー)[ \t]*(?:\r?\n)?$/u.test(part.text) ? '\n' : '\n\n';
+    }).join('');
+  } catch (error) {
+    if (error instanceof StoryManuscriptError) throw new ValidationError(error.message);
+    throw error;
+  }
+  const lines = screenplay.replace(/^\uFEFF/u, '').replace(/\r\n?/gu, '\n').split('\n').filter(line => line.trim().length > 0);
   const title = /^タイトル[：:]\s*(.+)$/u.exec(lines[0]?.trim() ?? '')?.[1]?.trim();
   if (!title || lines[1]?.trim() !== '登場人物') throw formatError();
   const firstScene = lines.findIndex(line => /^○/u.test(line.trim()));
@@ -68,16 +81,40 @@ export function isOrihimePlannerContext(context: unknown): boolean {
   return record(record(context)?.selected)?.origin === 'orihime_v2';
 }
 
-/** A story consultation reaches an explicit checkpoint after two answered
- * questions. Character setup and unrelated clarification remain unconstrained. */
-export function selectStoryChoices(choices: readonly StoryChoice[], purpose: StoryChoicePurpose | undefined, context: unknown): StoryChoice[] {
+interface StoryCheckpointState {
+  draftRequested: boolean;
+  meaningfulAnswerCount: number;
+}
+
+function storyCheckpointState(context: unknown): StoryCheckpointState {
   const followUps = record(context)?.current_user_followups;
-  const values = Array.isArray(followUps) ? followUps.map(item => record(item)?.value) : [];
+  const rows = Array.isArray(followUps) ? followUps.map(item => record(item)) : [];
+  const values = rows.map(item => item?.value);
   // Choosing deeper opens another consultation window instead of looping back immediately.
   const lastDecision = Math.max(values.lastIndexOf(STORY_CHECKPOINT_CHOICES[0]!.value), values.lastIndexOf(STORY_CHECKPOINT_CHOICES[1]!.value));
   const draftRequested = lastDecision >= 0 && values[lastDecision] === STORY_CHECKPOINT_CHOICES[1]!.value;
-  const subsequentAnswers = values.length - lastDecision - 1;
-  if ((purpose === 'story_checkpoint' || (purpose === 'story_direction' && subsequentAnswers >= 2)) && !draftRequested) {
+  const meaningfulAnswerCount = rows.slice(lastDecision + 1).filter(item => {
+    const value = item?.value;
+    if (typeof value !== 'string' || STORY_CHECKPOINT_CHOICES.some(choice => choice.value === value)) return false;
+    const displayText = item?.display_text;
+    const answer = typeof displayText === 'string' ? displayText : value;
+    return answer.trim().length > 0;
+  }).length;
+  return { draftRequested, meaningfulAnswerCount };
+}
+
+export function shouldDeferStoryCheckpoint(purpose: StoryChoicePurpose | undefined, context: unknown): boolean {
+  if (purpose !== 'story_checkpoint') return false;
+  const state = storyCheckpointState(context);
+  return !state.draftRequested && state.meaningfulAnswerCount < 4;
+}
+
+/** A story consultation reaches an explicit checkpoint after a sustained set of
+ * meaningful answers. Character setup and unrelated clarification stay free. */
+export function selectStoryChoices(choices: readonly StoryChoice[], purpose: StoryChoicePurpose | undefined, context: unknown): StoryChoice[] {
+  const state = storyCheckpointState(context);
+  if ((purpose === 'story_checkpoint' || purpose === 'story_direction')
+    && state.meaningfulAnswerCount >= 4 && !state.draftRequested) {
     return STORY_CHECKPOINT_CHOICES.map(choice => ({ ...choice }));
   }
   return choices.map(choice => ({ ...choice }));
@@ -87,7 +124,8 @@ export function presentOrihimeMessage(message: string): string {
   if (text.length === 0) return text;
   if (text.endsWith('コト！')) return text;
   if (/コト[!。]?$/u.test(text)) return text.replace(/コト[!。]?$/u, 'コト！');
-  return text + '\nコト！';
+  if (/[?？]$/u.test(text)) return text + ' コト！';
+  return text.replace(/[!！。]+$/u, '') + '、コト！';
 }
 
 /** Default editor length is not an authoring constraint. Only the estimator

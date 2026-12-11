@@ -176,9 +176,9 @@ describe('ストーリーからキャラクター編集欄へ自動入力', () =
     ]);
     expect(result.map(c => c.structuredFields)).toEqual([
       { hair: { color: 'black', arrangement: 'ponytail' }, clothing: { category: 'school' } },
-      { hair: { color: 'blonde' } },
+      { hair: { color: 'blonde' }, eyes: { color: '青紫色' } },
     ]);
-    expect(result.map(c => c.freeDescription)).toEqual([null, '青紫色']);
+    expect(result.map(c => c.freeDescription)).toEqual([null, null]);
   });
 
   it('一括の自由記述に入った既知の髪・瞳・服を選択欄へ戻す', () => {
@@ -214,6 +214,47 @@ describe('ストーリーからキャラクター編集欄へ自動入力', () =
       { clothing: { main_color: 'red' } },
     ]);
     expect(rows.map(row => row.freeDescription)).toEqual([null, 'コート']);
+  });
+
+  it('明示された外見fieldの未知値は同じfieldの自由入力として保持する', () => {
+    const story = '愛は青紫と銀のグラデーションの髪をしている。';
+    const [row] = buildCharacterAutofillCandidates([story], [{
+      name: '愛', entity_type: 'character', name_quote: story,
+      appearance: [{ field: 'hair.color', value: '青紫と銀のグラデーション', quote: story }], changes: [],
+    }]);
+    expect(row?.structuredFields).toEqual({ hair: { color: '青紫と銀のグラデーション' } });
+    expect(row?.freeDescription).toBeNull();
+  });
+
+  it('同じfieldの既知色を含むグラデーションは分解せず自由入力値を丸ごと保持する', () => {
+    const story = '愛は黒髪と銀髪のグラデーションの髪をしている。';
+    const custom = '黒髪と銀髪のグラデーション';
+    const [row] = buildCharacterAutofillCandidates([story], [{
+      name: '愛', entity_type: 'character', name_quote: story,
+      appearance: [{ field: 'hair.color', value: custom, quote: story }], changes: [],
+    }]);
+    expect(row?.structuredFields).toEqual({ hair: { color: custom } });
+    expect(row?.freeDescription).toBeNull();
+  });
+
+  it('一括の特徴欄で分類できない値は従来どおり自由記述へ残す', () => {
+    const story = '愛は夜空のような雰囲気をまとっている。';
+    const [row] = buildCharacterAutofillCandidates([story], [{
+      name: '愛', entity_type: 'character', name_quote: story,
+      appearance: [{ field: 'distinguishing_features', value: '夜空のような雰囲気', quote: story }], changes: [],
+    }]);
+    expect(row?.structuredFields).toEqual({});
+    expect(row?.freeDescription).toBe('夜空のような雰囲気');
+  });
+
+  it('本文にfield固有の外見語がない未知値は誤分類先へ保存しない', () => {
+    const story = '愛は親切で、困っている人を助ける。';
+    const [row] = buildCharacterAutofillCandidates([story], [{
+      name: '愛', entity_type: 'character', name_quote: story,
+      appearance: [{ field: 'hair.color', value: '親切', quote: story }], changes: [],
+    }]);
+    expect(row?.structuredFields).toEqual({});
+    expect(row?.freeDescription).toBe('親切');
   });
 
   it('複数キャラの髪と瞳を混ぜず、傷だけを自由記述に残す', () => {
