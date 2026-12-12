@@ -661,6 +661,25 @@ recognize the complete set. Existing Mobile APIs and generation consumers remain
 available. Update image retention/deletion consumers before admitting artifacts;
 keep saved-unreferenced pruning stopped until no old pruning binary remains.
 
+For Orihime v2, show a reviewed image before its review and any linked
+regeneration approval. Adopting the reviewed image supersedes only that
+pending regeneration. A new instruction may defer the decision under the chat
+lock and keep the candidate available. Neither path approves a new charge.
+Initial approvals, running jobs and unrelated waits retain their busy guards.
+Legacy clients keep their existing request, response and approval contracts.
+
+The v2 planner orders identical conversation history ahead of mutable turn
+state for prompt caching. Every request still carries its current instructions,
+authorizations, observations and nonempty attachments. No answers or approval
+decisions are reused.
+
+The production agent image worker can scale between zero and its original
+single protected task. A price preview or dispatch emits a content-free wake
+metric. A visible SQS message independently requests capacity. Scale-in needs
+20 idle minutes with visible, in-flight and delayed queue metrics available.
+Keep orchestration online. Recover fixed capacity by restoring minimum one
+before removing the scaling policies.
+
 Provision `WORK_CHAT_AGENT_QUEUE_URL` separately from `SQS_QUEUE_URL_GENERATION`,
 with scoped producer/consumer IAM and the existing generation visibility/timeout
 contract. Start orchestration with `worker:agent` and candidate generation with

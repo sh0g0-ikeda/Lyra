@@ -1,3 +1,4 @@
+import { createAgentImageWake } from './AgentImageWake.js';
 import { SQSClient } from '@aws-sdk/client-sqs';
 import { z } from 'zod';
 import type { Env } from '../../lib/env.js';
@@ -93,7 +94,8 @@ export function createWorkChatAgentRuntime(
   const s3 = createPageImageStorageClient(environment.AWS_REGION);
   const images = overrides.images ?? new S3AgentImageStorage(s3,{bucketName:environment.S3_BUCKET_IMAGES!},imageSigner(environment,s3));
   const imageLoader = new S3StoredImageLoader(s3,environment.S3_BUCKET_IMAGES!);
-  const queue = overrides.queue ?? new SqsGenerationQueue(new SQSClient({region:environment.AWS_REGION}),environment.WORK_CHAT_AGENT_QUEUE_URL!,null);
+  const wake = environment.APP_ENV === 'production' ? createAgentImageWake(environment.WORK_CHAT_AGENT_QUEUE_URL!) : null;
+  const queue = overrides.queue ?? new SqsGenerationQueue(new SQSClient({region:environment.AWS_REGION}),environment.WORK_CHAT_AGENT_QUEUE_URL!,wake);
   const dispatcher = new AgentGenerationDispatcher(database,queue);
   const repository = new PostgresAgentRepository(database);
   const artifactRepository = new PostgresAgentArtifactRepository(database);
@@ -117,7 +119,7 @@ export function createWorkChatAgentRuntime(
     messages: new PostgresAgentAssistantAttachmentRepository(repository),
   });
   const proposalContext = new AgentProposalContextRepository(database,profile);
-  const pricing = new AgentGenerationPricingService(quotes,proposalContext,creative?.pricing ?? {quote:async () => ({amountCredits:0})},GPT_IMAGE_25_SUNBURST);
+  const pricing = new AgentGenerationPricingService(quotes,proposalContext,creative?.pricing ?? {quote:async () => ({amountCredits:0})},GPT_IMAGE_25_SUNBURST,wake);
   const proposals = new AgentProposalService(repository,database,mutation,pricing,proposalContext,proposalContext);
   const legacyPlanner = new OpenAIAgentPlanner(client, undefined, false);
   const orihimePlanner = new OpenAIAgentPlanner(client, 'gpt-6.1-terra');

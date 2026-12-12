@@ -1,0 +1,192 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Keep agent orchestration online. Only the protected agent image worker may scale to zero after 20 quiet minutes. Restore minimum one before removing this stack.",
+  "Resources": {
+    "Capacity": {
+      "Type": "AWS::ApplicationAutoScaling::ScalableTarget",
+      "Properties": {
+        "ResourceId": "service/lyra-prod/lyra-prod-agent-generation",
+        "ServiceNamespace": "ecs",
+        "ScalableDimension": "ecs:service:DesiredCount",
+        "MinCapacity": 0,
+        "MaxCapacity": 1,
+        "RoleARN": "arn:aws:iam::452284481392:role/aws-service-role/ecs.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_ECSService"
+      }
+    },
+    "Wake": {
+      "Type": "AWS::ApplicationAutoScaling::ScalingPolicy",
+      "Properties": {
+        "PolicyName": "lyra-prod-agent-generation-wake",
+        "PolicyType": "StepScaling",
+        "ScalingTargetId": {
+          "Ref": "Capacity"
+        },
+        "StepScalingPolicyConfiguration": {
+          "AdjustmentType": "ExactCapacity",
+          "Cooldown": 30,
+          "MetricAggregationType": "Maximum",
+          "StepAdjustments": [
+            {
+              "MetricIntervalLowerBound": 0,
+              "ScalingAdjustment": 1
+            }
+          ]
+        }
+      }
+    },
+    "Sleep": {
+      "Type": "AWS::ApplicationAutoScaling::ScalingPolicy",
+      "Properties": {
+        "PolicyName": "lyra-prod-agent-generation-sleep",
+        "PolicyType": "StepScaling",
+        "ScalingTargetId": {
+          "Ref": "Capacity"
+        },
+        "StepScalingPolicyConfiguration": {
+          "AdjustmentType": "ExactCapacity",
+          "Cooldown": 60,
+          "MetricAggregationType": "Maximum",
+          "StepAdjustments": [
+            {
+              "MetricIntervalUpperBound": 0,
+              "ScalingAdjustment": 0
+            }
+          ]
+        }
+      }
+    },
+    "Proposal": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmName": "lyra-prod-agent-generation-proposal",
+        "Namespace": "Lyra/Prod/AgentGeneration",
+        "MetricName": "Warm",
+        "Statistic": "Maximum",
+        "Period": 10,
+        "EvaluationPeriods": 6,
+        "DatapointsToAlarm": 1,
+        "Threshold": 1,
+        "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "Wake"
+          }
+        ]
+      }
+    },
+    "Queued": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmName": "lyra-prod-agent-generation-queued",
+        "Namespace": "AWS/SQS",
+        "MetricName": "ApproximateNumberOfMessagesVisible",
+        "Dimensions": [
+          {
+            "Name": "QueueName",
+            "Value": "lyra-prod-agent-generation"
+          }
+        ],
+        "Statistic": "Maximum",
+        "Period": 60,
+        "EvaluationPeriods": 1,
+        "Threshold": 1,
+        "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "Wake"
+          }
+        ]
+      }
+    },
+    "Idle": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmName": "lyra-prod-agent-generation-confirmed-idle",
+        "Metrics": [
+          {
+            "Id": "visible",
+            "MetricStat": {
+              "Metric": {
+                "Namespace": "AWS/SQS",
+                "MetricName": "ApproximateNumberOfMessagesVisible",
+                "Dimensions": [
+                  {
+                    "Name": "QueueName",
+                    "Value": "lyra-prod-agent-generation"
+                  }
+                ]
+              },
+              "Period": 60,
+              "Stat": "Maximum"
+            },
+            "ReturnData": false
+          },
+          {
+            "Id": "inflight",
+            "MetricStat": {
+              "Metric": {
+                "Namespace": "AWS/SQS",
+                "MetricName": "ApproximateNumberOfMessagesNotVisible",
+                "Dimensions": [
+                  {
+                    "Name": "QueueName",
+                    "Value": "lyra-prod-agent-generation"
+                  }
+                ]
+              },
+              "Period": 60,
+              "Stat": "Maximum"
+            },
+            "ReturnData": false
+          },
+          {
+            "Id": "delayed",
+            "MetricStat": {
+              "Metric": {
+                "Namespace": "AWS/SQS",
+                "MetricName": "ApproximateNumberOfMessagesDelayed",
+                "Dimensions": [
+                  {
+                    "Name": "QueueName",
+                    "Value": "lyra-prod-agent-generation"
+                  }
+                ]
+              },
+              "Period": 60,
+              "Stat": "Maximum"
+            },
+            "ReturnData": false
+          },
+          {
+            "Id": "warm",
+            "MetricStat": {
+              "Metric": {
+                "Namespace": "Lyra/Prod/AgentGeneration",
+                "MetricName": "Warm"
+              },
+              "Period": 60,
+              "Stat": "Maximum"
+            },
+            "ReturnData": false
+          },
+          {
+            "Id": "activity",
+            "Expression": "IF((FILL(visible,-1)>=0) AND (FILL(inflight,-1)>=0) AND (FILL(delayed,-1)>=0),visible+inflight+delayed+FILL(warm,0))",
+            "ReturnData": true
+          }
+        ],
+        "EvaluationPeriods": 20,
+        "Threshold": 1,
+        "ComparisonOperator": "LessThanThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [
+          {
+            "Ref": "Sleep"
+          }
+        ]
+      }
+    }
+  }
+}

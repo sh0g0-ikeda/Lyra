@@ -21,6 +21,7 @@ export class AgentGenerationPricingService implements AgentProposalPricingPort {
     private readonly references: AgentGenerationReferenceCountPort,
     private readonly other: AgentProposalPricingPort,
     private readonly imageModel: string,
+    private readonly warm: { requestWarm(): Promise<void> } | null = null,
   ) {}
 
   public async quote(input: { scope: AgentWorkScope; command: AgentCommand; baseRevision: string; dependencies?:Array<{id:string;command:AgentCommand}> }): Promise<{
@@ -29,6 +30,8 @@ export class AgentGenerationPricingService implements AgentProposalPricingPort {
     if(input.command.operation!=='generate_page'&&input.command.operation!=='generate_reference')return this.other.quote(input);
     const referenceCount=await this.references.count({scope:input.scope,command:input.command,baseRevision:input.baseRevision,dependencies:input.dependencies});
     const preview=this.generation.previewAgent({operation:input.command.operation==='generate_page'?'page_generate':'entity_preview',referenceCount});
+    // Do not submit any work or charge while a user considers this quote.
+    try { await this.warm?.requestWarm(); } catch { console.warn('[agent-generation] prewarm unavailable'); }
     return {...preview,generationTerms:{imageModel:this.imageModel,amountCredits:preview.amountCredits}};
   }
 }
