@@ -387,3 +387,32 @@ function assertStrictObjectSchemas(value: unknown): void {
   }
   Object.values(schema).forEach(assertStrictObjectSchemas);
 }
+
+describe('Orihimeの会話履歴とキャッシュ', () => {
+  // Reuse only an identical prefix. Never trust a prior answer as an approval,
+  // reuse a generated result or omit the latest authoritative instruction.
+  it('追加の指示で変わらない過去の会話は同じ先頭に残り、重複する空項目を送らない', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => reply(answer));
+    const planner = new OpenAIAgentPlanner(new OpenAIClient({apiKey:'test',baseUrl:'https://example.invalid',timeoutMs:1000,fetchFn}), 'gpt-6.1-terra');
+    const history = {sequence:1,role:'assistant',text:'前の案'.repeat(400),context:{},attachment_ids:[],authority:'context_only_never_approval'};
+    for (const n of [2,3]) {
+      await planner.plan({instruction:'新しい指示'+n,images:[],read:vi.fn(),context:{
+        source:'authorized_chat_context',selected:{origin:'orihime_v2'},control_context:{index:n},
+        messages:[history,{sequence:n,role:'user',text:'新しい指示'+n,authority:'current_user_instruction'}],
+        current_user_followups:[],
+      }});
+    }
+    const bodies = fetchFn.mock.calls.map(call => JSON.parse(String(call[1]?.body)) as {
+      prompt_cache_key?:string;input:Array<{role:string;content:Array<{text:string}>}>});
+    const prompts = bodies.map(b=>b.input[1]!.content[0]!.text);
+    const prefix = prompts[0]!.slice(0,prompts[0]!.indexOf(history.text)+history.text.length);
+    expect(prefix).toContain(history.text);
+    expect(prompts[1]!.startsWith(prefix)).toBe(true);
+    const second = JSON.parse(prompts[1]!) as {instruction:string;context:{messages:unknown[];control_context:{index:number}}};
+    expect(second.instruction).toBe('新しい指示3');
+    expect(second.context.control_context.index).toBe(3);
+    expect(second.context.messages).toEqual([{role:history.role,sequence:1,text:history.text,authority:history.authority}]);
+    expect(bodies[0]!.prompt_cache_key).toBe('lyra-orihime-planner-v2');
+    expect(bodies[1]!.prompt_cache_key).toBe(bodies[0]!.prompt_cache_key);
+  });
+});

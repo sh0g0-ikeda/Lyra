@@ -109,6 +109,83 @@ describe('AgentChatScreen 操作受入', () => {
     expect(texts).not.toContain('50%');
   });
 
+  // Design: a reviewed image and its one matching regeneration approval are one
+  // decision. When regeneration leaves older candidates, only the unique newest
+  // candidate for the target can carry that approval; other targets stay separate.
+  it('最新の再生成候補の直後に承認と採用を並べ、停止せず通常送信できる', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    const regenerationProposal = {
+      ...proposal,
+      changes: [{
+        ...proposal.changes[0],
+        operation: 'generate_page',
+        target_type: 'page',
+        target_id: id,
+      }],
+    };
+    const regenerationRun = {
+      ...run,
+      proposal: regenerationProposal,
+      wait_reason: 'approval' as const,
+    };
+    const priorCandidate = { ...artifact, id: choiceId, regeneration_count: 0 };
+    const unrelatedCandidate = { ...artifact, id: secondChoiceId, target_id: candidateId };
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [priorCandidate, artifact, unrelatedCandidate], next_cursor: null, runs: [regenerationRun], choice_cards: [] }, refetch: vi.fn() }
+      : prior(input));
+    const renderer = await render();
+    expect(button(renderer, 'このまま採用')).toBeDefined();
+    expect(renderer.root.findAll((node) => node.type === 'button' && node.children.join('') === 'この候補を採用')).toHaveLength(2);
+    expect(button(renderer, '再生成を承認')).toBeDefined();
+    expect(button(renderer, '却下')).toBeDefined();
+    expect(renderer.root.findAllByType('button').some((node) => node.children.join('') === '承認')).toBe(false);
+    expect(renderer.root.findByType('input').props.editable).toBe(true);
+    await act(async () => { renderer.root.findByType('input').props.onChangeText('別のことを相談したい'); });
+    await act(async () => { button(renderer, '送信').props.onClick(); });
+    expect(mocks.request.mock.calls.some(([path]) => String(path).includes(`/chats/${id}/messages`))).toBe(true);
+  });
+
+  it('初回生成の承認待ちは候補がないため送信を止め、停止操作を残す', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    const initialGenerationProposal = {
+      ...proposal,
+      changes: [{ ...proposal.changes[0], operation: 'generate_page', target_type: 'page', target_id: id }],
+    };
+    const initialGenerationRun = {
+      ...run,
+      candidates: [],
+      proposal: initialGenerationProposal,
+      wait_reason: 'approval' as const,
+    };
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [], next_cursor: null, runs: [initialGenerationRun], choice_cards: [] }, refetch: vi.fn() }
+      : prior(input));
+    const renderer = await render();
+    expect(renderer.root.findByType('input').props.editable).toBe(false);
+    expect(renderer.root.findAll((node) => node.type === 'button' && node.props.accessibilityLabel === '停止')).toHaveLength(1);
+  });
+
+  it('未レビューの再生成候補は送信を止め、停止操作を残す', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    const unreviewedCandidate = { ...artifact, review: null };
+    const regenerationProposal = {
+      ...proposal,
+      changes: [{ ...proposal.changes[0], operation: 'generate_page', target_type: 'page', target_id: id }],
+    };
+    const regenerationRun = {
+      ...run,
+      candidates: [unreviewedCandidate],
+      proposal: regenerationProposal,
+      wait_reason: 'approval' as const,
+    };
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [unreviewedCandidate], next_cursor: null, runs: [regenerationRun], choice_cards: [] }, refetch: vi.fn() }
+      : prior(input));
+    const renderer = await render();
+    expect(renderer.root.findByType('input').props.editable).toBe(false);
+    expect(renderer.root.findAll((node) => node.type === 'button' && node.props.accessibilityLabel === '停止')).toHaveLength(1);
+  });
+
   it('残高APIが未導入なら仮の50%を表示しない', async () => {
     const prior = mocks.queries.getMockImplementation()!;
     mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'orihime-balance'

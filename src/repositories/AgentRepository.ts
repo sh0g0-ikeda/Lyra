@@ -370,6 +370,9 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
         if (run.rows[0] === undefined) throw new ConflictError('Agent message receipt is incomplete');
         return { message: mapMessage(existing.rows[0]), run: mapRun(run.rows[0]), replayed: true };
       }
+      if (input.rejectWhileBusy === true && input.context?.origin === 'orihime_v2') {
+        await settleInterruptibleOrihimeImageWait(client, input.chatId);
+      }
       const busy = await client.query(`SELECT 1 FROM agent_runs runs
         INNER JOIN agent_chat_messages requests ON requests.id=runs.request_message_id
         WHERE runs.chat_id=$1::uuid
@@ -1666,6 +1669,126 @@ function validateMessageInput(input: { text: string; attachmentIds: string[] }):
     throw new ValidationError('Agent message attachments are invalid');
   }
   for (const id of input.attachmentIds) assertUuid(id, 'attachment ID');
+}
+
+interface InterruptibleImageWaitRow extends QueryResultRow {
+  run_id: string;
+  wait_reason: AgentRunRecord['waitReason'];
+  artifact_id: string;
+  step_id: string;
+  source_proposal_id: string;
+  latest_proposal_id: string;
+  latest_proposal_status: AgentProposalRecord['status'];
+  target_revision: string;
+}
+
+/**
+ * A new Orihime instruction is an explicit choice to leave a displayed image
+ * undecided. Only a server-authored, reviewed candidate wait may be detached;
+ * the candidate and its paid receipt remain available for later adoption.
+ */
+async function settleInterruptibleOrihimeImageWait(client: DatabaseClient, chatId: string): Promise<void> {
+  const active = await client.query<RunRow & { request_origin: string | null }>(
+    `SELECT runs.*,requests.context->>'origin' AS request_origin
+       FROM agent_runs runs
+       JOIN agent_chat_messages requests ON requests.id=runs.request_message_id
+      WHERE runs.chat_id=$1::uuid
+        AND runs.status IN ('queued','running','waiting_user','waiting_job','cancel_requested')
+      ORDER BY runs.created_at,runs.id
+      LIMIT 2 FOR UPDATE OF runs`, [chatId],
+  );
+  if (active.rows.length !== 1) return;
+  const run = active.rows[0]!;
+  if (run.request_origin !== 'orihime_v2' || run.status !== 'waiting_user'
+    || (run.wait_reason !== 'image_adoption' && run.wait_reason !== 'approval')) return;
+
+  const candidate = run.wait_reason === 'image_adoption'
+    ? await findDirectImageWait(client, run.id)
+    : await findRegenerationApprovalWait(client, run.id);
+  if (candidate === null) return;
+
+  if (candidate.latest_proposal_status === 'pending') {
+    const superseded = await client.query(
+      "UPDATE agent_proposals SET status='superseded' WHERE id=$1::uuid AND run_id=$2::uuid AND status='pending'",
+      [candidate.latest_proposal_id, run.id],
+    );
+    if ((superseded.rowCount ?? 0) !== 1) throw new ConflictError('Agent regeneration approval changed while sending a new instruction');
+    const completed = await client.query(
+      `UPDATE agent_run_steps SET status='completed',after_revision=COALESCE(after_revision,$2),
+         result=COALESCE(result,'{}'::jsonb)||jsonb_build_object('artifact_id',$3::text,'decision_deferred',true),
+         error_code=NULL,completed_at=NOW(),updated_at=NOW()
+       WHERE id=$1::uuid AND run_id=$4::uuid AND status IN ('running','waiting_job')`,
+      [candidate.step_id, candidate.target_revision, candidate.artifact_id, run.id],
+    );
+    if ((completed.rowCount ?? 0) !== 1) throw new ConflictError('Agent generation step changed while sending a new instruction');
+  }
+  await client.query(
+    "UPDATE agent_proposals SET status='executed' WHERE id=$1::uuid AND run_id=$2::uuid AND status='approved'",
+    [candidate.source_proposal_id, run.id],
+  );
+  const terminal = await client.query(
+    `UPDATE agent_runs SET status='completed',wait_reason=NULL,completed_at=NOW(),
+       partial_info=partial_info||jsonb_build_object('image_decision_deferred',true,'artifact_id',$2::text),
+       state_version=state_version+1,updated_at=NOW()
+     WHERE id=$1::uuid AND status='waiting_user' AND wait_reason=$3`,
+    [run.id, candidate.artifact_id, run.wait_reason],
+  );
+  if ((terminal.rowCount ?? 0) !== 1) throw new ConflictError('Agent image wait changed while sending a new instruction');
+}
+
+async function findDirectImageWait(client: DatabaseClient, runId: string): Promise<InterruptibleImageWaitRow | null> {
+  const result = await client.query<InterruptibleImageWaitRow>(
+    `SELECT runs.id AS run_id,runs.wait_reason,artifacts.id AS artifact_id,steps.id AS step_id,
+       items.proposal_id AS source_proposal_id,items.proposal_id AS latest_proposal_id,
+       proposals.status AS latest_proposal_status,artifacts.target_revision
+     FROM agent_runs runs
+     JOIN agent_image_artifacts artifacts ON artifacts.id::text=runs.partial_info->>'artifact_id'
+       AND artifacts.run_id=runs.id AND artifacts.status='candidate' AND artifacts.review IS NOT NULL
+       AND artifacts.target_revision IS NOT NULL
+     JOIN agent_run_steps steps ON steps.id=artifacts.step_id AND steps.run_id=runs.id AND steps.status='completed'
+     JOIN agent_proposal_items items ON items.id=steps.proposal_item_id
+     JOIN agent_proposals proposals ON proposals.id=items.proposal_id AND proposals.run_id=runs.id
+     JOIN generation_jobs jobs ON jobs.id=artifacts.generation_job_id AND jobs.status='completed'
+     WHERE runs.id=$1::uuid AND runs.status='waiting_user' AND runs.wait_reason='image_adoption'
+       AND (SELECT COUNT(*) FROM agent_proposal_items source_items WHERE source_items.proposal_id=items.proposal_id)=1
+     FOR UPDATE OF proposals`, [runId],
+  );
+  return result.rows.length === 1 ? result.rows[0]! : null;
+}
+
+async function findRegenerationApprovalWait(client: DatabaseClient, runId: string): Promise<InterruptibleImageWaitRow | null> {
+  const latest = await client.query<ProposalRow>(
+    'SELECT * FROM agent_proposals WHERE run_id=$1::uuid ORDER BY version DESC LIMIT 1 FOR UPDATE', [runId],
+  );
+  const proposal = latest.rows[0];
+  if (proposal === undefined || proposal.status !== 'pending') return null;
+  const result = await client.query<InterruptibleImageWaitRow>(
+    `SELECT runs.id AS run_id,runs.wait_reason,artifacts.id AS artifact_id,steps.id AS step_id,
+       source_items.proposal_id AS source_proposal_id,regen_items.proposal_id AS latest_proposal_id,
+       regen_proposals.status AS latest_proposal_status,artifacts.target_revision
+     FROM agent_runs runs
+     JOIN agent_proposals regen_proposals ON regen_proposals.id=$2::uuid AND regen_proposals.run_id=runs.id
+       AND regen_proposals.status='pending'
+     JOIN agent_proposal_items regen_items ON regen_items.proposal_id=regen_proposals.id
+       AND regen_items.operation IN ('generate_page','generate_reference')
+     JOIN agent_run_steps steps ON steps.id::text=regen_items.command->>'continues_step_id'
+       AND steps.run_id=runs.id AND steps.operation=regen_items.operation AND steps.status IN ('running','waiting_job')
+     JOIN agent_proposal_items source_items ON source_items.id=steps.proposal_item_id
+     JOIN agent_image_artifacts artifacts ON artifacts.step_id=steps.id AND artifacts.run_id=runs.id
+       AND artifacts.id::text=steps.result->>'artifact_id' AND artifacts.status='candidate'
+       AND artifacts.review IS NOT NULL AND artifacts.target_revision IS NOT NULL
+     JOIN generation_jobs jobs ON jobs.id=artifacts.generation_job_id AND jobs.status='completed'
+     WHERE runs.id=$1::uuid AND runs.status='waiting_user' AND runs.wait_reason='approval'
+       AND regen_items.target_id=artifacts.target_id
+       AND regen_items.command->'approved_command'->>'target_id'=artifacts.target_id::text
+       AND regen_items.command->'approved_command'->'payload'->'source_artifact_ids' @> jsonb_build_array(artifacts.id::text)
+       AND (SELECT COUNT(*) FROM agent_proposal_items current_items WHERE current_items.proposal_id=regen_proposals.id)=1
+       AND (SELECT COUNT(*) FROM agent_proposal_items original_items WHERE original_items.proposal_id=source_items.proposal_id)=1
+       AND EXISTS(SELECT 1 FROM agent_proposals source_proposal WHERE source_proposal.id=source_items.proposal_id
+         AND source_proposal.run_id=runs.id AND source_proposal.status='approved')`,
+    [runId, proposal.id],
+  );
+  return result.rows.length === 1 ? result.rows[0]! : null;
 }
 function validateLease(workerId: string, leaseDurationMs: number): void {
   if (workerId.trim().length === 0 || workerId.length > 200 || !Number.isInteger(leaseDurationMs)

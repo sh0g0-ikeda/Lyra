@@ -19,6 +19,8 @@ interface AdoptionContextRow extends QueryResultRow {
   status: string;
   wait_reason: string | null;
   job_status: string;
+  request_origin: string | null;
+  pending_regeneration_proposal_id: string | null;
 }
 
 interface LockedChangeRow extends QueryResultRow {
@@ -93,7 +95,7 @@ export class PostgresAgentHumanActionRepository {
       afterSnapshot: input.targetAfter,
       inverseCommand: { operation: 'restore_page_adoption', artifact_id: input.artifactAfter.id },
     });
-    await this.wakeAdoptionRun(client, context, input.artifactAfter.id);
+    await this.settleAdoptionRun(client, context, input.artifactAfter.id, snapshotRevision(input.targetAfter));
   }
 
   public async recordReferenceAdoption(
@@ -114,7 +116,7 @@ export class PostgresAgentHumanActionRepository {
       afterSnapshot: input.targetAfter,
       inverseCommand: { operation: 'restore_reference_adoption', artifact_id: input.artifactAfter.id },
     });
-    await this.wakeAdoptionRun(client, context, input.artifactAfter.id);
+    await this.settleAdoptionRun(client, context, input.artifactAfter.id, revision);
   }
 
   public async lockUndoContext(
@@ -245,9 +247,11 @@ export class PostgresAgentHumanActionRepository {
     if (access === null || access.workId !== artifact.workId) throw new NotFoundError('Agent adoption target not found');
     const result = await client.query<AdoptionContextRow>(
       `SELECT runs.id AS run_id,steps.id AS step_id,steps.proposal_item_id,items.depends_on AS item_depends_on,
-         chats.id AS chat_id,chats.work_id,runs.status,runs.wait_reason,jobs.status AS job_status
+         chats.id AS chat_id,chats.work_id,runs.status,runs.wait_reason,jobs.status AS job_status,
+         request.context->>'origin' AS request_origin,NULL::uuid AS pending_regeneration_proposal_id
        FROM agent_run_steps steps JOIN agent_runs runs ON runs.id=steps.run_id
        JOIN agent_chats chats ON chats.id=runs.chat_id JOIN works work ON work.id=chats.work_id
+       JOIN agent_chat_messages request ON request.id=runs.request_message_id
        JOIN users actor ON actor.id=$3::uuid JOIN agent_proposal_items items ON items.id=steps.proposal_item_id
        JOIN agent_step_generation_jobs job_link ON job_link.step_id=steps.id AND job_link.job_id=$7::uuid
        JOIN generation_jobs jobs ON jobs.id=job_link.job_id
@@ -260,10 +264,13 @@ export class PostgresAgentHumanActionRepository {
     if (row === undefined) throw new NotFoundError('Agent adoption target not found');
     const waitingForAdoption = row.status === 'waiting_user' && row.wait_reason === 'image_adoption';
     const terminal = ['completed', 'partially_completed', 'failed', 'cancelled'].includes(row.status);
-    if (row.job_status !== 'completed' || (!waitingForAdoption && !terminal)) {
+    const pendingRegenerationProposalId = row.request_origin === 'orihime_v2'
+      && row.status === 'waiting_user' && row.wait_reason === 'approval'
+      ? await this.lockPendingRegenerationProposal(client, row.run_id, row.step_id, artifact) : null;
+    if (row.job_status !== 'completed' || (!waitingForAdoption && !terminal && pendingRegenerationProposalId === null)) {
       throw new ConflictError('Agent run is not waiting for image adoption');
     }
-    return row;
+    return { ...row, pending_regeneration_proposal_id: pendingRegenerationProposalId };
   }
 
   private async insertAdoptionChange(
@@ -299,14 +306,80 @@ export class PostgresAgentHumanActionRepository {
     }
   }
 
-  private async wakeAdoptionRun(client: DatabaseClient, context: AdoptionContextRow, artifactId: string): Promise<void> {
+  private async settleAdoptionRun(
+    client: DatabaseClient,
+    context: AdoptionContextRow,
+    artifactId: string,
+    afterRevision: string,
+  ): Promise<void> {
     if (['completed', 'partially_completed', 'failed', 'cancelled'].includes(context.status)) return;
+    if (context.pending_regeneration_proposal_id !== null) {
+      const superseded = await client.query(
+        "UPDATE agent_proposals SET status='superseded' WHERE id=$1::uuid AND run_id=$2::uuid AND status='pending'",
+        [context.pending_regeneration_proposal_id, context.run_id],
+      );
+      if ((superseded.rowCount ?? 0) !== 1) throw new ConflictError('Agent regeneration approval changed during adoption');
+      const step = await client.query(
+        `UPDATE agent_run_steps SET status='completed',after_revision=$2,
+           result=COALESCE(result,'{}'::jsonb)||jsonb_build_object('artifact_id',$3::text,'adopted',true),
+           error_code=NULL,completed_at=NOW(),updated_at=NOW()
+         WHERE id=$1::uuid AND run_id=$4::uuid AND status IN ('running','waiting_job')`,
+        [context.step_id, afterRevision, artifactId, context.run_id],
+      );
+      if ((step.rowCount ?? 0) !== 1) throw new ConflictError('Agent generation step changed during adoption');
+      await client.query(
+        `UPDATE agent_proposals SET status='executed'
+         WHERE id=(SELECT proposal_id FROM agent_proposal_items WHERE id=$1::uuid)
+           AND run_id=$2::uuid AND status='approved'`,
+        [context.proposal_item_id, context.run_id],
+      );
+      const terminal = await client.query(
+        `UPDATE agent_runs SET status='completed',wait_reason=NULL,completed_at=NOW(),
+           partial_info=partial_info||jsonb_build_object('adopted_artifact_id',$2::text),
+           state_version=state_version+1,updated_at=NOW()
+         WHERE id=$1::uuid AND status='waiting_user' AND wait_reason='approval'`,
+        [context.run_id, artifactId],
+      );
+      if ((terminal.rowCount ?? 0) !== 1) throw new ConflictError('Agent adoption completion was stale');
+      return;
+    }
     const updated = await client.query(
       `UPDATE agent_runs SET status='queued',wait_reason=NULL,state_version=state_version+1,
          partial_info=partial_info || jsonb_build_object('adopted_artifact_id',$2::text),updated_at=NOW()
        WHERE id=$1::uuid AND status='waiting_user' AND wait_reason='image_adoption'`, [context.run_id, artifactId],
     );
     if ((updated.rowCount ?? 0) !== 1) throw new ConflictError('Agent adoption wake was stale');
+  }
+
+  private async lockPendingRegenerationProposal(
+    client: DatabaseClient,
+    runId: string,
+    stepId: string,
+    artifact: AgentArtifactRecord,
+  ): Promise<string | null> {
+    if (artifact.targetId === null) return null;
+    const latest = await client.query<{ id: string; status: string }>(
+      'SELECT id,status FROM agent_proposals WHERE run_id=$1::uuid ORDER BY version DESC LIMIT 1 FOR UPDATE', [runId],
+    );
+    const proposal = latest.rows[0];
+    if (proposal === undefined || proposal.status !== 'pending') return null;
+    const match = await client.query<{ id: string }>(
+      `SELECT proposals.id FROM agent_proposals proposals
+       JOIN agent_proposal_items item ON item.proposal_id=proposals.id
+       JOIN agent_run_steps step ON step.id::text=item.command->>'continues_step_id'
+       JOIN agent_proposals source_proposal ON source_proposal.id=(
+         SELECT proposal_id FROM agent_proposal_items WHERE id=step.proposal_item_id)
+       WHERE proposals.id=$1::uuid AND proposals.run_id=$2::uuid AND proposals.status='pending'
+         AND step.id=$3::uuid AND step.run_id=proposals.run_id AND step.operation=item.operation
+         AND step.status IN ('running','waiting_job') AND item.operation IN ('generate_page','generate_reference')
+         AND item.target_id=$4::uuid AND item.command->'approved_command'->>'target_id'=$4::text
+         AND item.command->'approved_command'->'payload'->'source_artifact_ids' @> jsonb_build_array($5::text)
+         AND source_proposal.run_id=proposals.run_id AND source_proposal.status='approved'
+         AND (SELECT COUNT(*) FROM agent_proposal_items siblings WHERE siblings.proposal_id=proposals.id)=1
+         AND (SELECT COUNT(*) FROM agent_proposal_items source_items WHERE source_items.proposal_id=source_proposal.id)=1`,
+      [proposal.id, runId, stepId, artifact.targetId, artifact.id],
+    );
+    return match.rows.length === 1 ? match.rows[0]!.id : null;
   }
 
   private async readReferenceRevision(

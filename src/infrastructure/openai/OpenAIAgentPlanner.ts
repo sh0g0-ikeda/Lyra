@@ -142,7 +142,8 @@ export class OpenAIAgentPlanner implements AgentPlannerPort {
       };
       const available = AGENT_MAX_CONTEXT_CHARS - canonicalJson({ ...envelope, context: null }).length + 'null'.length;
       const compactContext = compactRedundantRequestMessages(input.context, input.instruction);
-      const context = canonicalJson({ ...envelope, context: boundedChatContext(compactContext, available) });
+      const encoded = canonicalJson({ ...envelope, context: boundedChatContext(compactContext, available) });
+      const context = orihimeDialogue ? historyFirstPrompt(encoded) : encoded;
       if (context.length > AGENT_MAX_CONTEXT_CHARS) throw new ValidationError('The requested context is too large; select a smaller editing scope');
       const content: OpenAIInputContent[] = [{ type: 'input_text', text: context }];
       for (const image of includedImages) {
@@ -159,6 +160,7 @@ export class OpenAIAgentPlanner implements AgentPlannerPort {
         this.creativeToolsEnabled ? orihimeProviderTurnSchema : legacyProviderTurnSchema);
       const result = await requestStructuredOpenAIResponse<z.output<typeof turnSchema>>({
         client: this.client, model: this.model, maxOutputTokens: AGENT_MAX_MODEL_OUTPUT_TOKENS,
+        ...(orihimeDialogue ? { promptCacheKey: 'lyra-orihime-planner-v2' } : {}),
         ...(this.creativeToolsEnabled ? {minimumOutputTokens:ORIHIME_MIN_MODEL_OUTPUT_TOKENS} : {}),
         schemaName: this.creativeToolsEnabled ? 'lyra_orihime_turn_v2' : 'lyra_work_agent_turn_v1', jsonSchema, responseSchema,
         sanitize: normalizeProviderTurn,
@@ -522,6 +524,22 @@ function isOfficialData(value: unknown): boolean {
 
 function uuidValue(value: unknown): string | null {
   return typeof value === 'string' && z.string().uuid().safeParse(value).success ? value : null;
+}
+
+/** Serialize only the model input this way. Approval hashes and persisted chat
+ * remain canonical. An exact, unchanged history prefix can span tool calls. */
+function historyFirstPrompt(encoded: string): string {
+  const data: unknown = JSON.parse(encoded);
+  if (!isRecord(data) || !isRecord(data.context) || !Array.isArray(data.context.messages)) return encoded;
+  const { context, ...turn } = data;
+  const { messages: rows, ...metadata } = context;
+  const messages = (rows as unknown[]).map((message: unknown): unknown => {
+    if (!isRecord(message)) return message;
+    if (isRecord(message.context) && Object.keys(message.context).length === 0) delete message.context;
+    if (Array.isArray(message.attachment_ids) && message.attachment_ids.length === 0) delete message.attachment_ids;
+    return message;
+  });
+  return JSON.stringify({ context: { messages, ...metadata }, ...turn });
 }
 
 /** Keep whole recent messages; current request/follow-up text already present in
