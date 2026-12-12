@@ -3765,6 +3765,104 @@ describe('PageService', () => {
     expect(panels.updatedPanels).toHaveLength(0);
   });
 
+  it.each([
+    { label: '全フィールド完全一致', conflicting: false, shouldComplete: true },
+    { label: '位置が異なる', conflicting: true, shouldComplete: false },
+  ])('完走優先の同一コマentity重複が$labelの場合は安全な統合だけを許可する', async ({ conflicting, shouldComplete }) => {
+    const context = buildEpisodePlanningContext();
+    context.stateLibrary = [];
+    const repository = new FakePageRepository();
+    repository.episodePlanningContext = context;
+    const transactionAssignments = new FakePanelEntityAssignmentService();
+    const persistence = new FakeEpisodePlanPersistence(context, {
+      pageRepository: new FakePageRepository(),
+      panelRepository: new FakePanelRepository(),
+      panelEntityAssignmentService: transactionAssignments,
+      completeStoryAutofillJob: async () => true,
+    });
+    const compiler = new FakeEpisodePagePlanCompiler();
+    const compile = compiler.compilePlan.bind(compiler);
+    compiler.compilePlan = async (input): Promise<CompiledEpisodePagePlan> => {
+      const result = await compile(input);
+      const panel = result.suggestion.pages[0]!.panels[0]!;
+      const assignment = panel.entities![0]!;
+      panel.entities = [assignment, {
+        ...assignment,
+        ...(conflicting ? { position: 'right' as const } : {}),
+      }];
+      return result;
+    };
+    const service = new PageService(
+      repository, new FakePanelRepository(), new FakePanelEntityAssignmentService(),
+      new FakePageAutofillCompiler(), compiler, undefined,
+      new FakeEpisodeBeatPlanCompiler(), new FakeEpisodePlanAuditCompiler(), true,
+      { inlineRepairEnabled: true, completionFirstEnabled: true }, persistence,
+      { compileStateTransitions: async () => ({
+        plan: { transitions: [], unresolved: [] }, compilerProvider: 'openai',
+        compilerModel: 'test', compilerPromptVersion: 'episode_state_plan_v1',
+      }) },
+    );
+    const run = service.autofillEpisodeFromStory(
+      'user-1', 'episode-1', 'ja', undefined, null,
+      { jobId: 'job-duplicate-entity', checkpoint: async () => undefined, beginCommit: async () => undefined },
+      { statePlanVersion: 'episode_state_plan_v1', stateAssignmentPolicy: 'overwrite_existing' },
+    );
+
+    if (!shouldComplete) {
+      await expect(run).rejects.toThrow('Episode panel repeats an entity assignment');
+      expect(persistence.calls).toHaveLength(0);
+      return;
+    }
+    await expect(run).resolves.toMatchObject({ compilerUsed: true, jobCompletedAtomically: true });
+    expect(transactionAssignments.updates).toHaveLength(1);
+    expect(transactionAssignments.updates[0]!.assignments).toHaveLength(1);
+  });
+
+  it('登場キャラがいない通常話は空の状態計画として保存しstate providerを呼ばない', async () => {
+    const context = buildEpisodePlanningContext();
+    context.entities = [];
+    context.stateLibrary = [];
+    const repository = new FakePageRepository();
+    repository.episodePlanningContext = context;
+    const persistence = new FakeEpisodePlanPersistence(context, {
+      pageRepository: new FakePageRepository(), panelRepository: new FakePanelRepository(),
+      panelEntityAssignmentService: new FakePanelEntityAssignmentService(),
+      completeStoryAutofillJob: async () => true,
+    });
+    const compiler = new FakeEpisodePagePlanCompiler();
+    const compile = compiler.compilePlan.bind(compiler);
+    compiler.compilePlan = async (input): Promise<CompiledEpisodePagePlan> => {
+      const result = await compile(input);
+      result.suggestion.pages[0]!.panels[0]!.entities = [];
+      return result;
+    };
+    let stateCompilerCalls = 0;
+    const service = new PageService(
+      repository, new FakePanelRepository(), new FakePanelEntityAssignmentService(),
+      new FakePageAutofillCompiler(), compiler, undefined,
+      new FakeEpisodeBeatPlanCompiler(), new FakeEpisodePlanAuditCompiler(), true,
+      { inlineRepairEnabled: true, completionFirstEnabled: true }, persistence,
+      { compileStateTransitions: async () => {
+        stateCompilerCalls += 1;
+        throw new ConfigurationError('Episode state transition compiler requires at least one entity and panel');
+      } },
+    );
+
+    await expect(service.autofillEpisodeFromStory(
+      'user-1', 'episode-1', 'ja', undefined, null,
+      { jobId: 'job-empty-cast', checkpoint: async () => undefined, beginCommit: async () => undefined },
+      {
+        statePlanVersion: 'episode_state_plan_v1', stateAssignmentPolicy: 'overwrite_existing',
+        allowVisualStateFallback: true,
+      },
+    )).resolves.toMatchObject({
+      compilerUsed: true, jobCompletedAtomically: true,
+      stateTransitions: [],
+    });
+    expect(stateCompilerCalls).toBe(0);
+    expect(persistence.calls).toHaveLength(1);
+  });
+
   it('完走優先でも生成中の本文変更を古い結果で上書きしない', async () => {
     const repository = new FakePageRepository();
     repository.episodePlanningContext = buildMultiPageEpisodePlanningContext(4);

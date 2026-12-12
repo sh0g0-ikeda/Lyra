@@ -1333,6 +1333,12 @@ export class PageService implements PageServicePort {
       && context.stateDraftPersistenceSupported !== false;
     if (!finalDraftStateMode) return result;
 
+    // With no authorized cast there is no possible state boundary to extract.
+    // Treat the state sub-plan as an empty success instead of making an invalid/costly provider request.
+    if (context.entities.length === 0) {
+      return { ...result, stateTransitions: [], stateVisualFallbacks: [] };
+    }
+
     await executionControl?.checkpoint();
     // Production-note separation may re-derive auxiliary sections from a full
     // manuscript. Strict extraction uses the saved source identity; later final
@@ -1875,7 +1881,10 @@ export class PageService implements PageServicePort {
   ): EpisodePagePlanSuggestion {
     if (this.episodePlanReliabilityOptions.completionFirstEnabled !== true) return suggestion;
     const resolved = resolveEpisodeAutofillDialogueSpeakers(context, suggestion);
-    for (const page of resolved.suggestion.pages) for (const panel of page.panels) {
+    // Completion-first may remove only byte-for-byte-equivalent provider duplicates.
+    // Conflicting render intent for the same entity stays duplicated so state validation rejects it.
+    const deduplicated = deduplicateExactPanelEntityAssignments(resolved.suggestion);
+    for (const page of deduplicated.suggestion.pages) for (const panel of page.panels) {
       for (const line of panel.dialogue ?? []) {
         if (line.entityId === null && (
           line.type === 'speech' || line.type === 'thought' || line.type === 'shout' || line.type === 'whisper'
@@ -1885,13 +1894,18 @@ export class PageService implements PageServicePort {
       }
     }
     // Never bypass page, panel, scene, visible-entity or state ownership checks.
-    validateEpisodePlanAgainstContext(context, resolved.suggestion);
+    validateEpisodePlanAgainstContext(context, deduplicated.suggestion);
     if (resolved.repairedSpeakerCount > 0) {
       console.info('episode_story_autofill_speakers_resolved', {
         repairedSpeakerCount: resolved.repairedSpeakerCount,
       });
     }
-    return resolved.suggestion;
+    if (deduplicated.removedCount > 0) {
+      console.info('episode_story_autofill_exact_entity_duplicates_removed', {
+        removedCount: deduplicated.removedCount,
+      });
+    }
+    return deduplicated.suggestion;
   }
 
   private async applyEpisodePlanSuggestion(
@@ -2871,6 +2885,41 @@ function repairEpisodePlanSuggestionAgainstContext(
         }),
       };
     }),
+  };
+}
+
+function deduplicateExactPanelEntityAssignments(
+  suggestion: EpisodePagePlanSuggestion,
+): { suggestion: EpisodePagePlanSuggestion; removedCount: number } {
+  let removedCount = 0;
+  return {
+    suggestion: {
+      pages: suggestion.pages.map((page) => ({
+        ...page,
+        panels: page.panels.map((panel) => {
+          if (panel.entities === undefined || panel.entities.length < 2) return panel;
+          const entities = panel.entities.filter((assignment, index, all) => {
+            const firstExactIndex = all.findIndex((candidate) => (
+              candidate.entityId === assignment.entityId
+              && candidate.role === assignment.role
+              && candidate.expression === assignment.expression
+              && candidate.customExpression === assignment.customExpression
+              && candidate.action === assignment.action
+              && candidate.customAction === assignment.customAction
+              && candidate.position === assignment.position
+              && candidate.facingDirection === assignment.facingDirection
+              && candidate.effectNote === assignment.effectNote
+              && candidate.stateId === assignment.stateId
+            ));
+            if (firstExactIndex === index) return true;
+            removedCount += 1;
+            return false;
+          });
+          return entities.length === panel.entities.length ? panel : { ...panel, entities };
+        }),
+      })),
+    },
+    removedCount,
   };
 }
 
