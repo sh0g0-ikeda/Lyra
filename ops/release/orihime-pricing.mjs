@@ -6,9 +6,9 @@ import { fileURLToPath } from 'node:url';
 // Release binding: Orihime image adoption candidate; schema remains through 065.
 // Tariffs, model catalog, admission safeguards and installed clients are unchanged.
 export const FROZEN_SERVER_SOURCE_SHA256 = '946fd0f177d95842a587ed8dc13f8010edeec3e015c6d3536859cfaff90d4299';
-// Reviewed 2026-12-12: new model and documentation section changes. Existing
+// Reviewed 2026-12-12: documentation and healthcare-model additions. Existing
 // Orihime tariffs/catalog remain unchanged; retain the full-document exact-match guard.
-export const FROZEN_OFFICIAL_PRICING_SHA256 = 'd96e48953cb7baeab597b152b6a77feb77782f74f311b81bd426ad4acb2f8b76';
+export const FROZEN_OFFICIAL_PRICING_SHA256 = '2301e924118d49f37bc8260114bde9bef306e20ba1676746f84f9ac4d80bebde';
 export const FROZEN_MODEL_CATALOG_SHA256 = '66d6b7daf4ea01b23f463949c52a94a8ac68e1777400ffdc6e77098626c75847';
 export const DEFAULT_VALIDITY_MS = 48 * 60 * 60 * 1000;
 export const MAX_VALIDITY_MS = 72 * 60 * 60 * 1000;
