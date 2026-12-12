@@ -388,7 +388,10 @@ function AgentChatSession(): React.JSX.Element {
       ["queued", "running", "waiting_job", "cancel_requested"].includes(
         run.status,
       ) ||
-      (run.status === "waiting_user" && run.wait_reason !== "clarification"),
+      (run.status === "waiting_user" &&
+        run.wait_reason !== "clarification" &&
+        run.wait_reason !== "image_adoption" &&
+        !hasReadyRegenerationApprovalCandidate(run, allArtifacts)),
   );
   const composerSubmitting = [...busyActions].some(
     (operation) =>
@@ -398,7 +401,9 @@ function AgentChatSession(): React.JSX.Element {
     clarificationChoice !== undefined && text.trim().length > 0;
   const composerShowsStop =
     composerSubmitting ||
-    (latestActiveRun !== undefined && !clarificationHasText);
+    (latestActiveRun !== undefined &&
+      isRunStopEligible(latestActiveRun, allArtifacts) &&
+      !clarificationHasText);
   useEffect(() => {
     const runJustFinished =
       previousExecutionInProgress.current && !executionInProgress;
@@ -668,6 +673,7 @@ function AgentChatSession(): React.JSX.Element {
     if (
       run === undefined ||
       run.status === "cancel_requested" ||
+      !isRunStopEligible(run, allArtifacts) ||
       activeChatIdRef.current !== run.chat_id
     )
       return;
@@ -686,7 +692,7 @@ function AgentChatSession(): React.JSX.Element {
       return;
     setActionError(null);
     setActionNotice(null);
-    if (!canAdoptCandidateForRun(displayedRun)) {
+    if (!canAdoptCandidateForRun(displayedRun) && !isRegenerationApprovalForArtifact(displayedRun, artifact)) {
       setActionNotice("採用の準備中です。画像生成が完了するまでお待ちください。");
       await refresh(chatId);
       return;
@@ -748,7 +754,7 @@ function AgentChatSession(): React.JSX.Element {
       await refresh(chatId);
       return;
     }
-    if (!canAdoptCandidateForRun(freshRun)) {
+    if (!canAdoptCandidateForRun(freshRun) && !isRegenerationApprovalForArtifact(freshRun, freshArtifact)) {
       setActionNotice("採用の準備中です。会話を更新して候補の状態を確認してください。");
       await refresh(chatId);
       return;
@@ -1067,6 +1073,8 @@ function AgentChatSession(): React.JSX.Element {
       stopDisabled={
         composerSubmitting ||
         latestActiveRun?.status === "cancel_requested" ||
+        (latestActiveRun !== undefined &&
+          !isRunStopEligible(latestActiveRun, allArtifacts)) ||
         (latestActiveRun !== undefined && isBusy(`cancel:${latestActiveRun.id}`))
       }
       onAttach={() => void upload()}
@@ -1529,6 +1537,84 @@ function candidateAdoptionNotice(
   return null;
 }
 
+function isPendingGenerationApproval(run: AgentRun): boolean {
+  const changes = run.proposal?.changes;
+  return (
+    run.status === "waiting_user" &&
+    run.wait_reason === "approval" &&
+    run.proposal?.status === "pending" &&
+    changes?.length === 1 &&
+    (changes[0]?.operation === "generate_page" ||
+      changes[0]?.operation === "generate_reference")
+  );
+}
+
+function isRegenerationApprovalForArtifact(
+  run: AgentRun | undefined,
+  artifact: AgentArtifact,
+): boolean {
+  if (
+    run === undefined ||
+    artifact.target_type === null ||
+    artifact.target_id === null ||
+    !isPendingGenerationApproval(run)
+  )
+    return false;
+  const change = run.proposal?.changes[0];
+  return (
+    change?.target_type === artifact.target_type &&
+    change.target_id === artifact.target_id
+  );
+}
+
+function hasReadyRegenerationApprovalCandidate(
+  run: AgentRun,
+  candidates: readonly AgentArtifact[],
+): boolean {
+  return candidates.some(
+    (candidate) =>
+      regenerationProposalForCandidate(run, candidate, candidates) !== null &&
+      candidate.image_url !== null &&
+      candidate.review !== null &&
+      candidate.target_revision !== null,
+  );
+}
+
+function isRunStopEligible(
+  run: AgentRun,
+  candidates: readonly AgentArtifact[],
+): boolean {
+  return !(
+    (run.status === "waiting_user" && run.wait_reason === "image_adoption") ||
+    hasReadyRegenerationApprovalCandidate(run, candidates)
+  );
+}
+
+function regenerationProposalForCandidate(
+  run: AgentRun | undefined,
+  artifact: AgentArtifact,
+  candidates: readonly AgentArtifact[],
+): NonNullable<AgentRun["proposal"]> | null {
+  if (!isRegenerationApprovalForArtifact(run, artifact) || run?.proposal === null)
+    return null;
+  const candidatesForTarget = candidates.filter(
+    (candidate) =>
+      candidate.status === "candidate" &&
+      candidate.run_id === artifact.run_id &&
+      candidate.target_type === artifact.target_type &&
+      candidate.target_id === artifact.target_id,
+  );
+  const latestRegenerationCount = Math.max(
+    ...candidatesForTarget.map((candidate) => candidate.regeneration_count),
+  );
+  const latestCandidates = candidatesForTarget.filter(
+    (candidate) => candidate.regeneration_count === latestRegenerationCount,
+  );
+  return latestCandidates.length === 1 && latestCandidates[0]?.id === artifact.id
+    ? run.proposal
+    : null;
+}
+
 function RunList({
   runs,
   artifacts,
@@ -1600,7 +1686,11 @@ function RunList({
                 card.answered !== true && run.status === "waiting_user"
               }
             />
-            {!running && run.proposal?.status === "pending" ? (
+            {!running &&
+            run.proposal?.status === "pending" &&
+            !candidates.some((artifact) =>
+              regenerationProposalForCandidate(run, artifact, candidates) !== null,
+            ) ? (
               <>
                 <Text style={styles.message}>
                   {presentAssistantText(run.proposal.summary)}
@@ -1651,8 +1741,14 @@ function RunList({
       })}
       {candidates.map((artifact) => {
         const candidateRun = runs.find((run) => run.id === artifact.run_id);
+        const regenerationProposal = regenerationProposalForCandidate(
+          candidateRun,
+          artifact,
+          candidates,
+        );
         const adoptionKey = `${artifact.id}:${artifact.revision}:${artifact.target_revision ?? ""}`;
-        const readyForAdoption = canAdoptCandidateForRun(candidateRun);
+        const readyForAdoption =
+          canAdoptCandidateForRun(candidateRun) || regenerationProposal !== null;
         const stale = staleAdoptionKeys.has(adoptionKey);
         const preflighting = preflightingAdoptionKeys.has(adoptionKey);
         const adoptionNotice = candidateAdoptionNotice(artifact, candidateRun);
@@ -1697,25 +1793,64 @@ function RunList({
             {stale ? (
               <Text style={styles.error}>この候補はすでに更新されています。会話を更新して別の候補を確認してください。</Text>
             ) : null}
-            <PrimaryButton
-              label={
-                artifact.review?.passed === false
-                  ? "課題を確認して採用"
-                  : "この候補を採用"
-              }
-              onPress={() => void onAdopt(artifact, candidateRun)}
-              disabled={
-                artifact.target_revision === null ||
-                artifact.image_url === null ||
-                artifact.review === null ||
-                !readyForAdoption ||
-                stale ||
-                preflighting ||
-                isBusy(
-                  `adopt:${artifact.id}:${artifact.revision}:${artifact.target_revision ?? ""}`,
-                )
-              }
-            />
+            {regenerationProposal === null ? null : (
+              <>
+                <Text style={styles.message}>
+                  {presentAssistantText(regenerationProposal.summary)}
+                </Text>
+                <Text style={styles.hint}>
+                  影響: {regenerationProposal.impact} / 費用:{" "}
+                  {regenerationProposal.amount_credits} クレジット
+                </Text>
+                {regenerationProposal.changes.map((change) => (
+                  <Text key={change.id} style={styles.hint}>
+                    {approvalChangeSummary(change)}
+                  </Text>
+                ))}
+                {regenerationProposal.outside_scope ? (
+                  <Text style={styles.scopeWarning}>
+                    選択中の範囲外にも変更が含まれます。影響先を確認して承認してください。
+                  </Text>
+                ) : null}
+              </>
+            )}
+            <View style={styles.row}>
+              <PrimaryButton
+                label={
+                  regenerationProposal === null
+                    ? artifact.review?.passed === false
+                      ? "課題を確認して採用"
+                      : "この候補を採用"
+                    : "このまま採用"
+                }
+                onPress={() => void onAdopt(artifact, candidateRun)}
+                disabled={
+                  artifact.target_revision === null ||
+                  artifact.image_url === null ||
+                  artifact.review === null ||
+                  !readyForAdoption ||
+                  stale ||
+                  preflighting ||
+                  isBusy(
+                    `adopt:${artifact.id}:${artifact.revision}:${artifact.target_revision ?? ""}`,
+                  )
+                }
+              />
+              {regenerationProposal === null ? null : (
+                <>
+                  <PrimaryButton
+                    label="再生成を承認"
+                    onPress={() => void onAction(candidateRun!, "approve")}
+                    disabled={isBusy(`decision:${regenerationProposal.id}:approve`)}
+                  />
+                  <PrimaryButton
+                    label="却下"
+                    onPress={() => void onAction(candidateRun!, "reject")}
+                    disabled={isBusy(`decision:${regenerationProposal.id}:reject`)}
+                  />
+                </>
+              )}
+            </View>
             </>
           ) : null}
         </View>

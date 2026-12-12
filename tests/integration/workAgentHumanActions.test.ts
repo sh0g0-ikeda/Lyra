@@ -85,6 +85,152 @@ dbDescribe('work agent human actions', () => {
       .toBe('manual.png');
   });
 
+  // Design: a reviewed image remains an explicit candidate. A new Orihime
+  // instruction may end only this precisely bound image-decision wait; it
+  // must not adopt, discard, approve, charge, or interrupt any other wait.
+  it('Orihimeの採用待ち中に新しい依頼を送ると候補を保持したまま旧runだけを完了する', async () => {
+    const fixture = await createFixture(pool);
+    const scope = { actorUserId: fixture.userId, organizationId: null };
+    const artifactRepository = new PostgresAgentArtifactRepository(database);
+    const artifactScope = { ...scope, chatId: fixture.chatId, workId: fixture.workId };
+    const targetRevision = await artifactRepository.readPageTargetRevision(artifactScope, fixture.pageId);
+    const artifactId = randomUUID(), generationJobId = randomUUID();
+    await pool.query("UPDATE agent_chat_messages SET context='{\"origin\":\"orihime_v2\"}'::jsonb WHERE id=(SELECT request_message_id FROM agent_runs WHERE id=$1)", [fixture.runId]);
+    await insertCompletedGeneration(pool, fixture, generationJobId, 'page_generate');
+    await pool.query(`INSERT INTO agent_image_artifacts(
+      id,chat_id,run_id,step_id,owner_user_id,work_id,kind,status,purpose,mime_type,size_bytes,s3_key,
+      target_type,target_id,target_revision,provenance,generation_job_id,review)
+      VALUES($1,$2,$3,$4,$5,$6,'candidate','candidate','result','image/png',10,'agent/kept-candidate.png',
+        'page',$7,$8,$9::jsonb,$10,$11::jsonb)`, [artifactId, fixture.chatId, fixture.runId, fixture.stepId, fixture.userId,
+      fixture.workId, fixture.pageId, targetRevision, JSON.stringify({ generation_mode: 'standard' }), generationJobId,
+      JSON.stringify({ passed: true, issues: [] })]);
+    await pool.query("UPDATE agent_runs SET partial_info=jsonb_build_object('waiting_step_id',$2::text,'artifact_id',$3::text) WHERE id=$1", [fixture.runId, fixture.stepId, artifactId]);
+
+    const repository = new PostgresAgentRepository(database);
+    await expect(repository.enqueueUserMessage({ ...scope, chatId: fixture.chatId, clientRequestId: randomUUID(),
+      text: '旧クライアントの依頼', attachmentIds: [], context: {}, rejectWhileBusy: false }))
+      .rejects.toMatchObject({ code: 'CONFLICT' });
+    const request = { ...scope, chatId: fixture.chatId, clientRequestId: randomUUID(),
+      text: 'この候補は後で考える。先に物語を相談したい', attachmentIds: [],
+      context: { origin: 'orihime_v2' }, rejectWhileBusy: true, budgetPolicyVersion: 2 as const };
+    const next = await repository.enqueueUserMessage(request);
+
+    expect(await repository.findRun({ ...scope, runId: fixture.runId })).toMatchObject({ status: 'completed', waitReason: null });
+    expect(next).toMatchObject({ replayed: false, run: { status: 'queued' } });
+    await expect(repository.enqueueUserMessage(request)).resolves.toMatchObject({ replayed: true, run: { id: next.run.id } });
+    expect((await pool.query('SELECT status,adoption_key FROM agent_image_artifacts WHERE id=$1', [artifactId])).rows[0])
+      .toEqual({ status: 'candidate', adoption_key: null });
+    expect((await pool.query('SELECT COUNT(*)::int AS count FROM agent_proposal_decisions WHERE proposal_id=(SELECT proposal_id FROM agent_proposal_items WHERE id=(SELECT proposal_item_id FROM agent_run_steps WHERE id=$1))', [fixture.stepId])).rows[0].count).toBe(0);
+  });
+
+  it('画像と無関係な承認待ちは新規v2依頼で終了させない', async () => {
+    const fixture = await createFixture(pool);
+    const scope = { actorUserId: fixture.userId, organizationId: null };
+    await pool.query("UPDATE agent_chat_messages SET context='{\"origin\":\"orihime_v2\"}'::jsonb WHERE id=(SELECT request_message_id FROM agent_runs WHERE id=$1)", [fixture.runId]);
+    await pool.query("UPDATE agent_runs SET wait_reason='approval',partial_info='{}'::jsonb WHERE id=$1", [fixture.runId]);
+    const repository = new PostgresAgentRepository(database);
+
+    await expect(repository.enqueueUserMessage({ ...scope, chatId: fixture.chatId, clientRequestId: randomUUID(),
+      text: '別の相談', attachmentIds: [], context: { origin: 'orihime_v2' }, rejectWhileBusy: true,
+      budgetPolicyVersion: 2 })).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(await repository.findRun({ ...scope, runId: fixture.runId })).toMatchObject({
+      status: 'waiting_user', waitReason: 'approval',
+    });
+  });
+
+  it('再生成承認待ちで元候補を採用すると未承認の再生成だけを無効化し会話を再開できる', async () => {
+    const fixture = await createFixture(pool);
+    const scope = { actorUserId: fixture.userId, organizationId: null };
+    const artifactRepository = new PostgresAgentArtifactRepository(database);
+    const artifactService = new AgentArtifactService(artifactRepository, {
+      store: async () => ({ s3Key: 'unused', thumbnailS3Key: null }),
+      signedUrl: async (key) => `https://signed.invalid/${key}`,
+    });
+    const repository = new PostgresAgentRepository(database);
+    const humanRepository = new PostgresAgentHumanActionRepository();
+    const undo = new AgentUndoService({ database, repository, humanRepository, mutationService: new AgentMutationService() });
+    const actions = new AgentHumanActionService({ repository: humanRepository, artifacts: artifactService,
+      artifactRepository, references: rejectingReferences(), undo });
+    const artifactScope = { ...scope, chatId: fixture.chatId, workId: fixture.workId };
+    const targetRevision = await artifactRepository.readPageTargetRevision(artifactScope, fixture.pageId);
+    const artifactId = randomUUID(), generationJobId = randomUUID(), regenerationProposalId = randomUUID();
+    const regenerationItemId = randomUUID();
+    await pool.query("UPDATE agent_chat_messages SET context='{\"origin\":\"orihime_v2\"}'::jsonb WHERE id=(SELECT request_message_id FROM agent_runs WHERE id=$1)", [fixture.runId]);
+    await insertCompletedGeneration(pool, fixture, generationJobId, 'page_generate');
+    await pool.query(`INSERT INTO agent_image_artifacts(
+      id,chat_id,run_id,step_id,owner_user_id,work_id,kind,status,purpose,mime_type,size_bytes,s3_key,
+      target_type,target_id,target_revision,provenance,generation_job_id,review)
+      VALUES($1,$2,$3,$4,$5,$6,'candidate','candidate','result','image/png',10,'agent/reviewed-candidate.png',
+        'page',$7,$8,$9::jsonb,$10,$11::jsonb)`, [artifactId, fixture.chatId, fixture.runId, fixture.stepId, fixture.userId,
+      fixture.workId, fixture.pageId, targetRevision, JSON.stringify({ generation_mode: 'standard' }), generationJobId,
+      JSON.stringify({ passed: false, issues: ['構図を再確認'] })]);
+    await pool.query("UPDATE agent_proposals SET status='approved' WHERE run_id=$1", [fixture.runId]);
+    await pool.query("UPDATE agent_run_steps SET status='waiting_job',completed_at=NULL,result=jsonb_build_object('artifact_id',$2::text) WHERE id=$1", [fixture.stepId, artifactId]);
+    await pool.query("UPDATE agent_runs SET status='waiting_user',wait_reason='approval',completed_at=NULL,partial_info='{}'::jsonb WHERE id=$1", [fixture.runId]);
+    await pool.query(`INSERT INTO agent_proposals(id,run_id,version,digest,status,summary,impact,outside_scope,amount_credits,expires_at)
+      VALUES($1,$2,2,$3,'pending','再生成','同じページ',false,3,NOW()+INTERVAL '1 hour')`, [regenerationProposalId, fixture.runId, 'c'.repeat(64)]);
+    await pool.query(`INSERT INTO agent_proposal_items(id,proposal_id,ordinal,operation,target_type,target_id,base_revision,label,
+      before_summary,after_summary,amount_credits,depends_on,command)
+      VALUES($1,$2,0,'generate_page','page',$3,$4,'再生成','','',3,'{}'::uuid[],$5::jsonb)`,
+    [regenerationItemId, regenerationProposalId, fixture.pageId, targetRevision, JSON.stringify({
+      approved_command: { operation: 'generate_page', target_id: fixture.pageId,
+        payload: { instructions: '修正', source_artifact_ids: [artifactId], source_candidate_items: [], render_style: 'color' } },
+      before_values: {}, continues_step_id: fixture.stepId,
+    })]);
+
+    await expect(actions.adopt(scope, artifactId, { expected_candidate_revision: 1,
+      expected_target_revision: targetRevision, idempotency_key: randomUUID() })).resolves.toMatchObject({ status: 'adopted' });
+    expect(await repository.findRun({ ...scope, runId: fixture.runId })).toMatchObject({ status: 'completed', waitReason: null });
+    expect((await pool.query('SELECT status FROM agent_proposals WHERE id=$1', [regenerationProposalId])).rows[0].status).toBe('superseded');
+    expect((await pool.query('SELECT status FROM agent_run_steps WHERE id=$1', [fixture.stepId])).rows[0].status).toBe('completed');
+    await expect(repository.enqueueUserMessage({ ...scope, chatId: fixture.chatId, clientRequestId: randomUUID(),
+      text: '採用済みの画像で次の相談', attachmentIds: [], context: { origin: 'orihime_v2' },
+      rejectWhileBusy: true, budgetPolicyVersion: 2 })).resolves.toMatchObject({ run: { status: 'queued' } });
+  });
+
+  it('再生成承認待ちで新しい依頼を送ると追加課金せず候補を保持し会話を切り替える', async () => {
+    const fixture = await createFixture(pool);
+    const scope = { actorUserId: fixture.userId, organizationId: null };
+    const artifactRepository = new PostgresAgentArtifactRepository(database);
+    const targetRevision = await artifactRepository.readPageTargetRevision(
+      { ...scope, chatId: fixture.chatId, workId: fixture.workId }, fixture.pageId,
+    );
+    const artifactId = randomUUID(), generationJobId = randomUUID(), proposalId = randomUUID();
+    await pool.query("UPDATE agent_chat_messages SET context='{\"origin\":\"orihime_v2\"}'::jsonb WHERE id=(SELECT request_message_id FROM agent_runs WHERE id=$1)", [fixture.runId]);
+    await insertCompletedGeneration(pool, fixture, generationJobId, 'page_generate');
+    await pool.query(`INSERT INTO agent_image_artifacts(
+      id,chat_id,run_id,step_id,owner_user_id,work_id,kind,status,purpose,mime_type,size_bytes,s3_key,
+      target_type,target_id,target_revision,provenance,generation_job_id,review)
+      VALUES($1,$2,$3,$4,$5,$6,'candidate','candidate','result','image/png',10,'agent/deferred-regeneration.png',
+        'page',$7,$8,$9::jsonb,$10,$11::jsonb)`, [artifactId, fixture.chatId, fixture.runId, fixture.stepId, fixture.userId,
+      fixture.workId, fixture.pageId, targetRevision, JSON.stringify({ generation_mode: 'standard' }), generationJobId,
+      JSON.stringify({ passed: false, issues: ['修正候補'] })]);
+    await pool.query("UPDATE agent_proposals SET status='approved' WHERE run_id=$1", [fixture.runId]);
+    await pool.query("UPDATE agent_run_steps SET status='waiting_job',completed_at=NULL,result=jsonb_build_object('artifact_id',$2::text) WHERE id=$1", [fixture.stepId, artifactId]);
+    await pool.query("UPDATE agent_runs SET status='waiting_user',wait_reason='approval',completed_at=NULL,partial_info='{}'::jsonb WHERE id=$1", [fixture.runId]);
+    await pool.query(`INSERT INTO agent_proposals(id,run_id,version,digest,status,summary,impact,outside_scope,amount_credits,expires_at)
+      VALUES($1,$2,2,$3,'pending','再生成','同じページ',false,3,NOW()+INTERVAL '1 hour')`, [proposalId, fixture.runId, 'd'.repeat(64)]);
+    await pool.query(`INSERT INTO agent_proposal_items(id,proposal_id,ordinal,operation,target_type,target_id,base_revision,label,
+      before_summary,after_summary,amount_credits,depends_on,command)
+      VALUES($1,$2,0,'generate_page','page',$3,$4,'再生成','','',3,'{}'::uuid[],$5::jsonb)`,
+    [randomUUID(), proposalId, fixture.pageId, targetRevision, JSON.stringify({
+      approved_command: { operation: 'generate_page', target_id: fixture.pageId,
+        payload: { instructions: '修正', source_artifact_ids: [artifactId], source_candidate_items: [], render_style: 'color' } },
+      before_values: {}, continues_step_id: fixture.stepId,
+    })]);
+
+    const repository = new PostgresAgentRepository(database);
+    const next = await repository.enqueueUserMessage({ ...scope, chatId: fixture.chatId, clientRequestId: randomUUID(),
+      text: '再生成は後で考える。物語の相談を続けたい', attachmentIds: [], context: { origin: 'orihime_v2' },
+      rejectWhileBusy: true, budgetPolicyVersion: 2 });
+    expect(await repository.findRun({ ...scope, runId: fixture.runId })).toMatchObject({ status: 'completed', waitReason: null });
+    expect(next.run.status).toBe('queued');
+    expect((await pool.query('SELECT status FROM agent_proposals WHERE id=$1', [proposalId])).rows[0].status).toBe('superseded');
+    expect((await pool.query('SELECT status,adoption_key FROM agent_image_artifacts WHERE id=$1', [artifactId])).rows[0])
+      .toEqual({ status: 'candidate', adoption_key: null });
+    expect((await pool.query('SELECT COUNT(*)::int AS count FROM agent_proposal_decisions WHERE proposal_id=$1', [proposalId])).rows[0].count).toBe(0);
+  });
+
   it('同じ資源の連続変更を逆順undoし、後続を残す部分選択を拒否する', async () => {
     const fixture = await createFixture(pool);
     const scope = { actorUserId: fixture.userId, organizationId: null };
@@ -248,6 +394,7 @@ async function createFixture(pool: Pool): Promise<{
   await pool.query(`INSERT INTO agent_chats(id,work_id,scope_type,created_by_user_id) VALUES($1,$2,'work',$3)`, [chatId, workId, userId]);
   await pool.query(`INSERT INTO agent_chat_messages(id,chat_id,sequence,role,actor_user_id,text,client_request_id,request_hash)
     VALUES($1,$2,1,'user',$3,'generate',$4,$5)`, [messageId, chatId, userId, randomUUID(), 'a'.repeat(64)]);
+  await pool.query('UPDATE agent_chats SET latest_sequence=1 WHERE id=$1', [chatId]);
   await pool.query(`INSERT INTO agent_runs(id,chat_id,request_message_id,actor_user_id,status,wait_reason,partial_info)
     VALUES($1,$2,$3,$4,'waiting_user','image_adoption',$5::jsonb)`, [runId, chatId, messageId, userId, '{}']);
   await pool.query(`INSERT INTO agent_proposals(id,run_id,version,digest,status,summary,impact,outside_scope,amount_credits,expires_at)
