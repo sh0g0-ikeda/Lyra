@@ -1595,7 +1595,7 @@ function regenerationProposalForCandidate(
   artifact: AgentArtifact,
   candidates: readonly AgentArtifact[],
 ): NonNullable<AgentRun["proposal"]> | null {
-  if (!isRegenerationApprovalForArtifact(run, artifact) || run?.proposal === null)
+  if (!run || !isRegenerationApprovalForArtifact(run, artifact) || run.proposal === null)
     return null;
   const candidatesForTarget = candidates.filter(
     (candidate) =>
