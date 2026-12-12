@@ -5,6 +5,7 @@ import type { DatabaseClient, TransactionRunner } from '../../lib/db.js';
 import { assertWorkChatAgentRuntimeConfig } from '../../lib/runtimeGuards.js';
 import { ConfigurationError, ForbiddenError, NotFoundError, ValidationError } from '../../domain/errors/index.js';
 import { GPT_IMAGE_25_SUNBURST, resolveOpenAIImageRuntimeProvenance } from '../../domain/constants/openAIImageModel.js';
+import type { GenerationQuote } from '../../domain/types/generationQuote.js';
 import type { RepositorySchemaProfile } from '../../repositories/RepositorySchemaProfile.js';
 import { PostgresAgentRepository } from '../../repositories/AgentRepository.js';
 import { PostgresAgentArtifactRepository } from '../../repositories/AgentArtifactRepository.js';
@@ -12,6 +13,7 @@ import { PostgresAgentHumanActionRepository } from '../../repositories/AgentHuma
 import { AgentProposalContextRepository } from '../../repositories/AgentProposalContextRepository.js';
 import { PostgresAgentNotificationRepository } from '../../repositories/AgentNotificationRepository.js';
 import { PostgresGenerationQuotePlanResolver } from '../../repositories/GenerationQuotePlanResolver.js';
+import { PostgresGenerationQuoteRepository } from '../../repositories/GenerationQuoteRepository.js';
 import { PostgresGenerationJobRepository } from '../../repositories/GenerationJobRepository.js';
 import { PostgresEntityRepository } from '../../repositories/EntityRepository.js';
 import { PostgresCreditRepository } from '../../repositories/CreditRepository.js';
@@ -37,6 +39,7 @@ import { CreditService } from '../../services/credit/CreditService.js';
 import { OrganizationService } from '../../services/organization/OrganizationService.js';
 import { GenerationQuoteService } from '../../services/generation/GenerationQuoteService.js';
 import type { QuotedJobQueuePort } from '../../services/generation/GenerationQuoteDispatcher.js';
+import { assertQuotedJobMatches } from '../../services/generation/QuotedGenerationInputs.js';
 import { S3AgentImageStorage } from '../aws/S3AgentImageStorage.js';
 import { S3EntityImageStorage } from '../aws/S3EntityImageStorage.js';
 import { S3StoredImageLoader } from '../aws/S3StoredImageLoader.js';
@@ -138,7 +141,17 @@ export function createWorkChatAgentRuntime(
     issueAgent:(userId,request,organizationId,input) => quotes.issueAgent(userId,parseQuoteRequest(request),organizationId,input),
     accept:(input) => quotes.acceptAgent(input),
   },artifactRepository);
-  const execution = new AgentGenerationExecutionService(artifactRepository,artifacts,generation,jobs,planner,{
+  const reviewQuoteRepository = new PostgresGenerationQuoteRepository(database);
+  const execution = new AgentGenerationExecutionService(artifactRepository,artifacts,generation,jobs,{
+    findAcceptedPlan:async(job)=>{
+      let quote:GenerationQuote;
+      try{quote=await reviewQuoteRepository.findAcceptedJob(job.id);}
+      catch(error){if(error instanceof NotFoundError)return null;throw error;}
+      assertQuotedJobMatches(job,quote,environment.OPENAI_IMAGE_MODEL);
+      return quote.plan;
+    },
+    signedUrl:(s3Key)=>images.signedUrl(s3Key),
+  },planner,{
     page:(scope,pageId,chatId) => artifactRepository.readPageGenerationTarget({...scope,chatId},pageId),
     entity:(scope,entityId) => references.readAdoptionTargetRevision(scope.actorUserId,entityId,scope.organizationId),
     approved:(scope,command,resolvedTargetId) => proposalContext.readGenerationBase({scope,command,resolvedTargetId}),

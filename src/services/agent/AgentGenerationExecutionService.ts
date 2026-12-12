@@ -10,6 +10,11 @@ import type {
 } from './AgentOperationService.js';
 import { AgentArtifactService } from './AgentArtifactService.js';
 import { AgentGenerationService, requiresAgentQuoteRefresh } from './AgentGenerationService.js';
+import {
+  AgentImageReviewContextUnavailableError,
+  buildAgentImageReviewContext,
+  type AgentImageReviewSnapshotPort,
+} from './AgentImageReviewContext.js';
 import type { AgentGenerationBaseRevision } from './AgentProposalService.js';
 
 type GenerationCommand = Extract<AgentCommand, { operation: 'generate_page' | 'generate_reference' }>;
@@ -34,6 +39,7 @@ export class AgentGenerationExecutionService implements AgentGenerationExecution
     private readonly artifacts: AgentArtifactService,
     private readonly generation: AgentGenerationService,
     private readonly jobs: AgentGenerationJobReadPort,
+    private readonly reviewSnapshots: AgentImageReviewSnapshotPort,
     private readonly reviewer: Pick<AgentPlannerPort, 'review'>,
     private readonly revisions: AgentGenerationTargetRevisionPort,
     private readonly imageModel: string,
@@ -56,20 +62,28 @@ export class AgentGenerationExecutionService implements AgentGenerationExecution
     }
     if (latest.status === 'queued' || latest.status === 'processing') {
       return {kind:'waiting_job',jobId:latest.jobId,attemptNumber:latest.attemptNumber,purpose:latest.purpose,
-        result:{artifact_id:await this.artifactIdForJob(context,latest.jobId)}};
+        result:{artifact_id:(await this.jobAndArtifactIdForJob(context,latest.jobId)).artifactId}};
     }
     if (latest.status === 'failed' || latest.status === 'cancelled') {
       throw new ConflictError(`Agent generation job ${latest.status}`);
     }
-    const artifactId = await this.artifactIdForJob(context,latest.jobId);
+    const linked = await this.jobAndArtifactIdForJob(context,latest.jobId);
+    const artifactId = linked.artifactId;
     const scope = artifactScope(context);
     let artifact = await this.artifacts.get(scope,artifactId);
     if (artifact.s3Key === null || artifact.imageUrl === null) throw new ConflictError('Completed generation has no durable candidate');
     if (artifact.review === null) {
-      const references = await this.artifacts.listByIds(context.scope,artifact.sourceArtifactIds);
+      const plan = await this.reviewSnapshots.findAcceptedPlan(linked.job);
+      if (plan === null) throw new AgentImageReviewContextUnavailableError();
+      const reviewInput = buildAgentImageReviewContext({
+        plan,artifact,approvedInstruction:context.command.payload.instructions,
+      });
+      const references = await Promise.all(reviewInput.images.map(async(reference)=>({
+        id:reference.id,label:reference.label,url:await this.reviewSnapshots.signedUrl(reference.s3Key),
+      })));
       const review = await this.reviewer.review({
         instruction:context.command.payload.instructions,imageUrl:artifact.imageUrl,
-        references:references.flatMap((reference) => reference.imageUrl === null ? [] : [{id:reference.id,url:reference.imageUrl,label:reference.purpose}]),
+        references,context:reviewInput.context,
       });
       artifact = await this.artifacts.review(scope,artifact.id,{passed:review.passed,issues:review.issues});
       if (!review.passed && artifact.regenerationCount < context.chat.maxSelfRegenerations) {
@@ -170,12 +184,15 @@ export class AgentGenerationExecutionService implements AgentGenerationExecution
     for(const entityId of approved.keys())if(!currentIds.has(entityId))throw new ResourceStaleError();
   }
 
-  private async artifactIdForJob(context: AgentGenerationExecutionContext, jobId: string): Promise<string> {
+  private async jobAndArtifactIdForJob(
+    context: AgentGenerationExecutionContext,
+    jobId: string,
+  ): Promise<{job:GenerationJob;artifactId:string}> {
     const job = await this.jobs.findByIdAndUserId(jobId,context.scope.actorUserId,context.scope.organizationId);
     if (job === null) throw new ConflictError('Agent generation job is unavailable');
     const artifact = await this.artifactRepository.findByGenerationJob(job.id);
     if (artifact.runId !== context.claim.run.id || artifact.stepId !== context.step.id) throw new ConflictError('Generation job belongs to another agent step');
-    return artifact.id;
+    return {job,artifactId:artifact.id};
   }
 }
 

@@ -1,4 +1,5 @@
 import type { AgentCommand } from '../../domain/agent/AgentCommand.js';
+import type { AgentImageReviewContext } from './AgentImageReviewContext.js';
 
 export interface AgentReadRequest {
   tool: 'search_work' | 'get_entity' | 'get_page' | 'get_story' | 'list_pages' | 'search_chats' | 'view_image'
@@ -47,5 +48,6 @@ export interface AgentPlannerPort {
     instruction: string;
     imageUrl: string;
     references: AgentReadResult['images'];
+    context: AgentImageReviewContext;
   }): Promise<{ passed: boolean; issues: string[]; correction: string }>;
 }

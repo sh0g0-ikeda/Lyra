@@ -265,7 +265,12 @@ export class PostgresAgentRepository implements AgentRepositoryPort {
 
   public async listSteps(input: AgentActorScope & { runId: string }): Promise<AgentStepRecord[]> {
     const result = await this.database.query<StepRow>(
-      `SELECT steps.* FROM agent_run_steps steps INNER JOIN agent_runs runs ON runs.id=steps.run_id
+      `SELECT steps.*, CASE
+         WHEN COALESCE(item.command->'approved_command',item.command)->>'operation'='execute_work_action'
+           AND COALESCE(item.command->'approved_command',item.command)->'payload'->>'action'='confirm_page'
+         THEN 'ページを確定' ELSE steps.label END AS label
+       FROM agent_run_steps steps INNER JOIN agent_proposal_items item ON item.id=steps.proposal_item_id
+       INNER JOIN agent_runs runs ON runs.id=steps.run_id
        INNER JOIN agent_chats chats ON chats.id=runs.chat_id ${authorizedWorkJoins('chats')}
        WHERE runs.id=$1::uuid AND ${authorizedWorkPredicate(2, 3)} ORDER BY steps.ordinal`,
       [input.runId, input.actorUserId, input.organizationId],

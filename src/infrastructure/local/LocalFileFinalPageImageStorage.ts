@@ -1,4 +1,5 @@
 import { ConfigurationError } from '../../domain/errors/index.js';
+import { matchesAdoptedPageImageProof } from '../../services/storage/PageImageSourceAccess.js';
 import { createHash } from 'node:crypto';
 import type { GeneratedPageImage } from '../../domain/types/page.js';
 import type {
@@ -19,7 +20,9 @@ export class LocalFileFinalPageImageStorage implements FinalPageImageStoragePort
   public async finalizePageImage(input: FinalizePageImageInput): Promise<GeneratedPageImage> {
     const extension = inferImageExtensionFromKey(input.sourceS3Key);
     const destinationKey = immutableFinalKey(input.userId, input.pageId, digest(input.sourceS3Key), extension);
-    ensureAllowedFinalPageSourceKey(input.sourceS3Key, input.userId, input.pageId, destinationKey);
+    if (!matchesAdoptedPageImageProof(input.adoptedSourceProof, { ...input, s3Key: input.sourceS3Key })) {
+      ensureAllowedFinalPageSourceKey(input.sourceS3Key, input.userId, input.pageId, destinationKey);
+    }
     if (isOwnedFinalPageKey(input.sourceS3Key, input.userId, input.pageId)) {
       return input.generatedImage;
     }

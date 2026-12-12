@@ -5,6 +5,9 @@ import { runPendingMigrations } from '../../src/lib/migrations.js';
 import type { DatabaseClient } from '../../src/lib/db.js';
 import { PostgresAccountDeletionRepository } from '../../src/repositories/AccountDeletionRepository.js';
 import { PostgresImageStorageReferenceRepository } from '../../src/repositories/ImageStorageReferenceRepository.js';
+import { PostgresAgentPageImageSourceRepository } from '../../src/repositories/AgentPageImageSourceRepository.js';
+import { PostgresAgentRepository } from '../../src/repositories/AgentRepository.js';
+import { PostgresPageImageSourceAccess, matchesAdoptedPageImageProof } from '../../src/services/storage/PageImageSourceAccess.js';
 import { PostgresWorkDeletionRepository } from '../../src/repositories/WorkDeletionRepository.js';
 import { withPostgresTestMigrationLock } from './postgresTestMigrationLock.js';
 
@@ -49,6 +52,53 @@ suite('work agent画像の保持と明示削除', () => {
       fixture.artifactKey, fixture.thumbnailKey, fixture.beforeKey, fixture.afterKey,
     ]));
     expect(keys.has(fixture.foreignArtifactKey)).toBe(true);
+  });
+
+  it('採用済みの現在画像は会話リセット後も利用でき、他人・別ページ・未採用・差し替え後は拒否する', async () => {
+    const fixture = await insertFixture(pool);
+    const page = (await pool.query<{ id: string }>("SELECT id FROM pages WHERE generated_image->>'s3_key'=$1", [fixture.artifactKey])).rows[0]!;
+    const access = new PostgresPageImageSourceAccess(new PostgresAgentPageImageSourceRepository(database(pool)), true);
+    const scope = { userId: fixture.userId, pageId: page.id, organizationId: null,
+      workId: fixture.workId, s3Key: fixture.artifactKey };
+    await pool.query('UPDATE agent_chats SET retired_at=NOW(),retired_by_user_id=$2 WHERE work_id=$1', [fixture.workId, fixture.userId]);
+    expect(matchesAdoptedPageImageProof(await access.authorize(scope), scope)).toBe(true);
+    await expect(access.authorize({ ...scope, userId: randomUUID() })).rejects.toThrow();
+    await expect(access.authorize({ ...scope, pageId: randomUUID() })).rejects.toThrow();
+    await expect(access.authorize({ ...scope, workId: randomUUID() })).rejects.toThrow();
+    await expect(access.authorize({ ...scope, organizationId: randomUUID() })).rejects.toThrow();
+    await pool.query("UPDATE agent_image_artifacts SET status='candidate',adoption_key=NULL,adopted_at=NULL WHERE s3_key=$1", [fixture.artifactKey]);
+    await expect(access.authorize(scope)).rejects.toThrow();
+    await pool.query("UPDATE agent_image_artifacts SET status='adopted',adoption_key=$2,adopted_at=NOW() WHERE s3_key=$1", [fixture.artifactKey, randomUUID()]);
+    await pool.query("UPDATE pages SET generated_image=jsonb_build_object('s3_key',$2::text) WHERE id=$1", [page.id, fixture.beforeKey]);
+    await expect(access.authorize(scope)).rejects.toThrow();
+    const retained = await new PostgresImageStorageReferenceRepository(database(pool), { agentImageStorageSchemaAvailable: true }).findProtectedImageS3Keys({ protectRecentCandidateHours: 1 });
+    expect(retained.has(fixture.artifactKey)).toBe(true);
+    expect(retained.has(fixture.beforeKey)).toBe(true);
+  });
+
+  it('組織の採用画像は現在有効なメンバーだけが利用できる', async () => {
+    const fixture = await insertFixture(pool);
+    const viewer = await insertFixture(pool);
+    const organizationId = randomUUID();
+    await pool.query("INSERT INTO organizations(id,name,created_by_user_id,status) VALUES($1,'Image access',$2,'active')", [organizationId, fixture.userId]);
+    await pool.query("INSERT INTO organization_members(organization_id,user_id,role,status) VALUES($1,$2,'owner','active'),($1,$3,'viewer','active')", [organizationId, fixture.userId, viewer.userId]);
+    await pool.query('UPDATE works SET organization_id=$2 WHERE id=$1', [fixture.workId, organizationId]);
+    await pool.query('UPDATE agent_image_artifacts SET organization_id=$2 WHERE work_id=$1', [fixture.workId, organizationId]);
+    const page = (await pool.query<{ id: string }>("SELECT id FROM pages WHERE generated_image->>'s3_key'=$1", [fixture.artifactKey])).rows[0]!;
+    const access = new PostgresPageImageSourceAccess(new PostgresAgentPageImageSourceRepository(database(pool)), true);
+    const scope = { userId: viewer.userId, pageId: page.id, organizationId, s3Key: fixture.artifactKey };
+    expect(matchesAdoptedPageImageProof(await access.authorize(scope), scope)).toBe(true);
+    await expect(access.authorize({ ...scope, organizationId: null })).rejects.toThrow();
+    await pool.query("UPDATE organization_members SET status='removed' WHERE organization_id=$1 AND user_id=$2", [organizationId, viewer.userId]);
+    await expect(access.authorize(scope)).rejects.toThrow();
+  });
+
+  it('画像採用後の確定処理はモデルの採用ラベルと区別して表示し、保存済みの履歴を変更しない', async () => {
+    const fixture = await insertFixture(pool, true);
+    const artifact = (await pool.query<{ run_id: string; step_id: string; target_id: string }>('SELECT run_id,step_id,target_id FROM agent_image_artifacts WHERE s3_key=$1', [fixture.artifactKey])).rows[0]!;
+    const steps = await new PostgresAgentRepository(database(pool)).listSteps({ actorUserId: fixture.userId, organizationId: null, runId: artifact.run_id });
+    expect(steps[0]?.label).toBe('ページを確定');
+    expect((await pool.query('SELECT label FROM agent_run_steps WHERE id=$1', [artifact.step_id])).rows[0].label).toBe('3ページ目を採用');
   });
 
   it('作品削除manifestは対象作品のagent画像とundo元画像だけを含む', async () => {
@@ -167,7 +217,7 @@ suite('work agent画像の保持と明示削除', () => {
   });
 });
 
-async function insertFixture(pool: Pool): Promise<{
+async function insertFixture(pool: Pool, confirmPage = false): Promise<{
   userId: string; workId: string; artifactKey: string; thumbnailKey: string;
   beforeKey: string; afterKey: string; foreignArtifactKey: string;
 }> {
@@ -176,12 +226,12 @@ async function insertFixture(pool: Pool): Promise<{
   const otherWorkId = randomUUID();
   await pool.query('INSERT INTO users(id,supabase_id,email) VALUES($1::uuid,$1::text,$2)', [userId, `${userId}@example.invalid`]);
   await pool.query("INSERT INTO works(id,user_id,title) VALUES($1,$2,'agent image retention'),($3,$2,'other work')", [workId, userId, otherWorkId]);
-  const own = await insertAgentGraph(pool, userId, workId);
+  const own = await insertAgentGraph(pool, userId, workId, confirmPage);
   const foreign = await insertAgentGraph(pool, userId, otherWorkId);
   return { userId, workId, ...own, foreignArtifactKey: foreign.artifactKey };
 }
 
-async function insertAgentGraph(pool: Pool, userId: string, workId: string): Promise<{
+async function insertAgentGraph(pool: Pool, userId: string, workId: string, confirmPage = false): Promise<{
   artifactKey: string; thumbnailKey: string; beforeKey: string; afterKey: string;
 }> {
   const chatId = randomUUID();
@@ -206,8 +256,11 @@ async function insertAgentGraph(pool: Pool, userId: string, workId: string): Pro
   await pool.query("INSERT INTO agent_runs(id,chat_id,request_message_id,actor_user_id,status,completed_at) VALUES($1,$2,$3,$4,'completed',NOW())", [runId, chatId, messageId, userId]);
   await pool.query("INSERT INTO agent_proposals(id,run_id,version,digest,status,summary,impact,outside_scope,amount_credits,expires_at) VALUES($1,$2,1,$3,'approved','edit','',false,0,NOW()+INTERVAL '1 hour')", [proposalId, runId, 'b'.repeat(64)]);
   await pool.query("INSERT INTO agent_proposal_decisions(proposal_id,actor_user_id,decision,proposal_version,proposal_digest,idempotency_key) VALUES($1,$2,'approve',1,$3,$4)", [proposalId, userId, 'b'.repeat(64), randomUUID()]);
-  await pool.query("INSERT INTO agent_proposal_items(id,proposal_id,ordinal,operation,target_type,target_id,base_revision,label,before_summary,after_summary,amount_credits,command) VALUES($1,$2,0,'generate_page','page',$3,'r1','edit','','',0,'{}')", [itemId, proposalId, pageId]);
-  await pool.query("INSERT INTO agent_run_steps(id,run_id,proposal_item_id,ordinal,label,operation,target_type,target_id,idempotency_key,status,completed_at) VALUES($1,$2,$3,0,'edit','generate_page','page',$4,$5,'completed',NOW())", [stepId, runId, itemId, pageId, randomUUID()]);
+  const operation = confirmPage ? 'update_page' : 'generate_page';
+  const label = confirmPage ? '3ページ目を採用' : 'edit';
+  const command = confirmPage ? { approved_command: { operation: 'execute_work_action', target_id: pageId, payload: { action: 'confirm_page' } } } : {};
+  await pool.query("INSERT INTO agent_proposal_items(id,proposal_id,ordinal,operation,target_type,target_id,base_revision,label,before_summary,after_summary,amount_credits,command) VALUES($1,$2,0,$4,'page',$3,'r1',$5,'','',0,$6::jsonb)", [itemId, proposalId, pageId, operation, label, JSON.stringify(command)]);
+  await pool.query("INSERT INTO agent_run_steps(id,run_id,proposal_item_id,ordinal,label,operation,target_type,target_id,idempotency_key,status,completed_at) VALUES($1,$2,$3,0,$6,$7,'page',$4,$5,'completed',NOW())", [stepId, runId, itemId, pageId, randomUUID(), label, operation]);
   await pool.query(`INSERT INTO agent_image_artifacts(
     id,chat_id,run_id,step_id,owner_user_id,work_id,kind,status,purpose,mime_type,size_bytes,s3_key,thumbnail_s3_key,
     target_type,target_id,target_revision,review,adoption_key,adopted_at

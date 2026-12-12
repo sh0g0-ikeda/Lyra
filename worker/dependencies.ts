@@ -209,7 +209,7 @@ export function resolveWorkerDependencies(
   const laneRepository = new GenerationWorkerLaneRepository(db);
   const assertJobLane = (jobId: string, jobType: string): Promise<void> =>
     laneRepository.assertLane(jobId, jobType, overrides.agentGeneration === undefined ? 'standard' : 'agent');
-  const episodeExportWorkerService = overrides.episodeExportWorkerService ?? resolveConfiguredExportWorker();
+  const episodeExportWorkerService = overrides.episodeExportWorkerService ?? resolveConfiguredExportWorker(attestedRuntime);
 
   if (overrides.pageGenerationWorkerService !== undefined || overrides.episodeExportWorkerService !== undefined || overrides.quotedImportWorkerService !== undefined) {
     return {
@@ -809,8 +809,8 @@ class UnconfiguredStoredImageLoader implements StoredImageLoaderPort {
   }
 }
 
-function resolveConfiguredExportWorker(): EpisodeExportWorkerPort | undefined {
+function resolveConfiguredExportWorker(runtime?: AttestedRuntime): EpisodeExportWorkerPort | undefined {
   if (!env.EPISODE_EXPORT_ENABLED) return undefined;
-  try { return resolveEpisodeExportWorkerDependencies().episodeExportWorkerService; }
+  try { return resolveEpisodeExportWorkerDependencies({}, runtime).episodeExportWorkerService; }
   catch { return undefined; } // Known export envelopes stay retryable until configuration recovers.
 }

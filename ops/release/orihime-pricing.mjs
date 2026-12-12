@@ -3,9 +3,9 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// Release binding: Orihime refinement candidate; schema remains through 065.
+// Release binding: Orihime image adoption candidate; schema remains through 065.
 // Tariffs, model catalog, admission safeguards and installed clients are unchanged.
-export const FROZEN_SERVER_SOURCE_SHA256 = '021b01173d909302e597213d782c07657f14694ec83b5cf130e60a762045dbc5';
+export const FROZEN_SERVER_SOURCE_SHA256 = '946fd0f177d95842a587ed8dc13f8010edeec3e015c6d3536859cfaff90d4299';
 // Reviewed 2026-12-12: new model and documentation section changes. Existing
 // Orihime tariffs/catalog remain unchanged; retain the full-document exact-match guard.
 export const FROZEN_OFFICIAL_PRICING_SHA256 = 'd96e48953cb7baeab597b152b6a77feb77782f74f311b81bd426ad4acb2f8b76';

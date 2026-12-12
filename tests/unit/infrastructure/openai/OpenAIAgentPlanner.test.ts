@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { OpenAIAgentPlanner } from '../../../../src/infrastructure/openai/OpenAIAgentPlanner.js';
 import { OpenAIClient } from '../../../../src/infrastructure/openai/OpenAIClient.js';
 import { ForbiddenError, NotFoundError, ValidationError } from '../../../../src/domain/errors/index.js';
+import type { AgentImageReviewContext } from '../../../../src/services/agent/AgentImageReviewContext.js';
 const id = '11111111-1111-4111-8111-111111111111';
 const operationId = '22222222-2222-4222-8222-222222222222';
 const pageId = '33333333-3333-4333-8333-333333333333';
@@ -191,7 +192,7 @@ describe('画像と関連会話を読む制作エージェント', () => {
     const fetchFn = vi.fn<typeof fetch>(async () => reply({ passed: true, issues: [], correction: '' }));
     const planner = new OpenAIAgentPlanner(new OpenAIClient({ apiKey: 'test-only', baseUrl: 'https://example.invalid', timeoutMs: 1000, fetchFn }));
     const references = Array.from({ length: 12 }, (_, index) => ({ id: `ref-${index}`, label: `参考${index}`, url: `https://example.invalid/ref-${index}.png` }));
-    await planner.review({ instruction: '全キャラの外見を維持', imageUrl: 'https://example.invalid/candidate.png', references });
+    await planner.review({ instruction: '全キャラの外見を維持', imageUrl: 'https://example.invalid/candidate.png', references, context:reviewContext() });
     for (const reference of references) expect(String(fetchFn.mock.calls[0]?.[1]?.body)).toContain(reference.url);
   });
   it('画像がcontext上限を超えた場合に直近の画像を渡し省略IDを明示する', async () => {
@@ -358,12 +359,23 @@ describe('画像と関連会話を読む制作エージェント', () => {
   it('画像評価の場合に実画像と指示をvision入力し結果を検証する', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => reply({ passed: false, issues: ['髪が黒い'], correction: '髪を赤にする' }));
     const planner = new OpenAIAgentPlanner(new OpenAIClient({ apiKey: 'test-only', baseUrl: 'https://example.invalid', timeoutMs: 1000, fetchFn }));
-    const result = await planner.review({ instruction: '赤い髪', imageUrl: 'data:image/png;base64,AA==', references: [] });
+    const result = await planner.review({ instruction: '赤い髪', imageUrl: 'data:image/png;base64,AA==', references: [], context:reviewContext() });
     expect(result.passed).toBe(false);
-    expect(String(fetchFn.mock.calls[0]?.[1]?.body)).toContain('input_image');
-    expect(String(fetchFn.mock.calls[0]?.[1]?.body)).toContain('data:image/png;base64,AA==');
+    const body=String(fetchFn.mock.calls[0]?.[1]?.body);
+    expect(body).toContain('input_image');
+    expect(body).toContain('data:image/png;base64,AA==');
+    expect(body).toContain('二人を左右に配置');
+    expect(body).toContain('previousPageImageSupplied');
+    expect(body).toContain('no previous-page image was approved');
   });
 });
+
+function reviewContext():AgentImageReviewContext{return{
+  version:'v1',source:'accepted_generation_quote',target:{type:'page',id:pageId,inputRevision:'input-r1'},
+  page:{compilerBrief:'Panel 1\n- Composition beat: 二人を左右に配置',requestKind:'initial',generationMode:'standard',
+    renderStyle:'color',panelCount:1,panels:[{panelId:otherPanelId,order:1,entityIds:[id],entityNames:['ハル'],dialogue:[]}],
+    layoutControl:null,references:[],inputImages:[],previousPageImageSupplied:false},
+};}
 
 function assertStrictObjectSchemas(value: unknown): void {
   if (Array.isArray(value)) { value.forEach(assertStrictObjectSchemas); return; }

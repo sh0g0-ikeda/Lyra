@@ -1,4 +1,6 @@
 import type { DatabaseClient, TransactionRunner } from '../../lib/db.js';
+import { PostgresPageImageSourceAccess } from '../../services/storage/PageImageSourceAccess.js';
+import { PostgresAgentPageImageSourceRepository } from '../../repositories/AgentPageImageSourceRepository.js';
 import {
   CANONICAL_REPOSITORY_SCHEMA_PROFILE,
   type RepositorySchemaProfile,
@@ -68,6 +70,7 @@ export class AgentCreativeCrudRuntimeFactory implements AgentCrudServiceFactoryP
       this.dependencies.storedImageLoader,
       this.dependencies.pageBalloonComposer,
       this.dependencies.finalPageImageStorage,
+      new PostgresPageImageSourceAccess(new PostgresAgentPageImageSourceRepository(client), true),
     );
     return {
       authorizeWrite: async (scope) => {
@@ -104,6 +107,7 @@ export function createAgentCrudToolService(dependencies: AgentCreativeRuntimeDep
     dependencies.storedImageLoader,
     dependencies.pageBalloonComposer,
     dependencies.finalPageImageStorage,
+    new PostgresPageImageSourceAccess(new PostgresAgentPageImageSourceRepository(dependencies.database), true),
   );
   return new AgentCrudToolService({
     bind: (client) => factory.bind(client),

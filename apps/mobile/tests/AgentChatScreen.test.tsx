@@ -612,6 +612,22 @@ describe('AgentChatScreen 操作受入', () => {
     expect(button(renderer, '元に戻す')).toBeDefined();
   });
 
+  // Design regression: a partial result keeps the actionable failed step, but must
+  // not repeat an identical persisted summary as a second alarming error message.
+  it('一部完了でrunとstepが同じ失敗理由なら一度だけ表示する', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    const duplicateFailure = '画像の採用を完了できませんでした。会話を更新して候補を確認してください。';
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [], next_cursor: null, runs: [{ ...run,
+        status: 'partially_completed', wait_reason: null, proposal: null, candidates: [],
+        error: duplicateFailure,
+        steps: [{ id: 'step-adopt', ordinal: 0, label: '画像を採用', operation: 'adopt_image', status: 'failed', job_id: null, error: duplicateFailure }],
+      }] }, refetch: vi.fn() }
+      : prior(input));
+    const renderer = await render();
+    expect(renderer.root.findAllByType('text').filter((node) => node.children.join('') === duplicateFailure)).toHaveLength(1);
+  });
+
   it('却下も同じ提案の明示決定として送る', async () => {
     const renderer = await render();
     await act(async () => { button(renderer, '却下').props.onClick(); });
@@ -698,7 +714,7 @@ describe('AgentChatScreen 操作受入', () => {
       : prior(input));
     let adoptAttempts = 0;
     mocks.request.mockImplementation((path: string) => {
-      if (String(path).includes('/messages?')) return Promise.resolve({ chat, messages: [], artifacts: adoptAttempts === 0 ? [artifact] : [{ ...artifact, status: 'adopted' }], next_cursor: null, runs: [adoptionRun], choice_cards: [] });
+      if (String(path).includes('/messages?')) return Promise.resolve({ chat, messages: [], artifacts: adoptAttempts === 0 ? [artifact] : [{ ...artifact, revision: 3 }], next_cursor: null, runs: [adoptionRun], choice_cards: [] });
       if (String(path).includes('/adopt')) {
         adoptAttempts += 1;
         return Promise.reject(new ApiError('candidate is stale', 409, 'CONFLICT'));
@@ -785,13 +801,42 @@ describe('AgentChatScreen 操作受入', () => {
     expect(mocks.request.mock.calls.some(([path]) => String(path).includes(`/runs/${id}/cancel`))).toBe(true);
   });
 
-  it('画像未確認または画像URL未発行の候補は採用できない', async () => {
+  // Design regression: review polling is progress, not a failed image-generation or adoption.
+  it('画像未確認または画像URL未発行の候補は中立に採用不可と表示する', async () => {
     const mutable = artifact as { review: { passed: boolean; issues: string[] } | null; image_url: string | null };
     const originalReview = mutable.review; const originalUrl = mutable.image_url;
     mutable.review = null; mutable.image_url = null;
     const renderer = await render();
     expect((button(renderer, 'この候補を採用') as unknown as { props: { disabled: boolean } }).props.disabled).toBe(true);
+    expect(renderer.root.findAllByType('text').some((node) => node.children.join('') === '画像を確認中です。確認が終わると採用できます。')).toBe(true);
     mutable.review = originalReview; mutable.image_url = originalUrl;
+  });
+
+  // Design regression: a terminal run with no image is a failed generation, not
+  // ongoing review. The existing official image remains untouched and no retry is sent.
+  it('終端failed runで画像がない候補は生成未完了として中立に採用不可と表示する', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    const failedArtifact = { ...artifact, image_url: null, review: null };
+    const failedRun = { ...run, status: 'failed' as const, wait_reason: null, proposal: null, candidates: [failedArtifact] };
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [failedArtifact], next_cursor: null, runs: [failedRun], choice_cards: [] }, refetch: vi.fn() }
+      : prior(input));
+    const renderer = await render();
+    expect((button(renderer, 'この候補を採用') as unknown as { props: { disabled: boolean } }).props.disabled).toBe(true);
+    expect(renderer.root.findAllByType('text').some((node) => node.children.join('') === 'この候補の生成は完了していません。画像は採用できません。')).toBe(true);
+    expect(renderer.root.findAllByType('text').some((node) => node.children.join('').includes('画像を確認中です。'))).toBe(false);
+  });
+
+  it('終端runで画像確認が未完了の候補は確認失敗として中立に採用不可と表示する', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    const unreviewedArtifact = { ...artifact, review: null };
+    const failedRun = { ...run, status: 'failed' as const, wait_reason: null, proposal: null, candidates: [unreviewedArtifact] };
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [unreviewedArtifact], next_cursor: null, runs: [failedRun], choice_cards: [] }, refetch: vi.fn() }
+      : prior(input));
+    const renderer = await render();
+    expect((button(renderer, 'この候補を採用') as unknown as { props: { disabled: boolean } }).props.disabled).toBe(true);
+    expect(renderer.root.findAllByType('text').some((node) => node.children.join('') === '画像の確認を完了できませんでした。画像は採用できません。')).toBe(true);
   });
 
   it('AIが挙げた課題を見たうえでユーザー自身が候補を採用できる', async () => {
@@ -808,10 +853,111 @@ describe('AgentChatScreen 操作受入', () => {
     try {
       const renderer = await render();
       expect(renderer.root.findAllByType('text').some((node) => node.children.join('').includes('髪色に青み'))).toBe(true);
+      expect(renderer.root.findAllByType('text').find((node) => node.children.join('').includes('髪色に青み'))?.props.style).toMatchObject({ color: '#ffd479' });
       expect(button(renderer,'課題を確認して採用').props).toMatchObject({disabled:false});
       await act(async () => { button(renderer,'課題を確認して採用').props.onClick(); });
       expect(mocks.request.mock.calls.some(([path]) => String(path).includes(`/candidates/${candidateId}/adopt`))).toBe(true);
     } finally { artifact.review = original; }
+  });
+
+  // Design regression: the visible snapshot is advisory only; adoption must use a
+  // fresh reviewed image candidate and never force a POST after review regresses.
+  it('preflight後に画像確認待ちへ戻った候補は採用POSTせず中立に更新を案内する', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    const adoptionRun = { ...run, wait_reason: 'image_adoption' as const, proposal: null };
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [artifact], next_cursor: null, runs: [adoptionRun], choice_cards: [] }, refetch: vi.fn() }
+      : prior(input));
+    mocks.request.mockImplementation((path: string) => String(path).includes('/messages?')
+      ? Promise.resolve({ chat, messages: [], artifacts: [{ ...artifact, review: null }], next_cursor: null, runs: [adoptionRun], choice_cards: [] })
+      : Promise.resolve({ artifact }));
+    const renderer = await render();
+    await act(async () => { button(renderer, 'この候補を採用').props.onClick(); });
+    expect(mocks.request.mock.calls.some(([path]) => String(path).includes(`/candidates/${candidateId}/adopt`))).toBe(false);
+    expect(renderer.root.findAllByType('text').some((node) => node.children.join('').includes('画像を確認中です。確認が終わると採用できます。'))).toBe(true);
+  });
+
+  it('preflightで候補が消えた場合は採用POSTせず更新を案内する', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    const adoptionRun = { ...run, wait_reason: 'image_adoption' as const, proposal: null, candidates: [] };
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [artifact], next_cursor: null, runs: [adoptionRun], choice_cards: [] }, refetch: vi.fn() }
+      : prior(input));
+    mocks.request.mockImplementation((path: string) => String(path).includes('/messages?')
+      ? Promise.resolve({ chat, messages: [], artifacts: [], next_cursor: null, runs: [adoptionRun], choice_cards: [] })
+      : Promise.resolve({ artifact }));
+    const renderer = await render();
+    await act(async () => { button(renderer, 'この候補を採用').props.onClick(); });
+    expect(mocks.request.mock.calls.some(([path]) => String(path).includes(`/candidates/${candidateId}/adopt`))).toBe(false);
+    expect(renderer.root.findAllByType('text').some((node) => node.children.join('').includes('候補の状態を確認できません。会話を更新してからもう一度お試しください。'))).toBe(true);
+  });
+
+  // Design regression: a newer read that confirms this exact candidate already
+  // adopted is a lost acknowledgement, not a conflict and must not POST again.
+  it('preflightで同じ候補が採用済みならPOSTせず成功済みとして会話を更新する', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    const adoptionRun = { ...run, wait_reason: 'image_adoption' as const, proposal: null };
+    const messagesRefetch = vi.fn();
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [artifact], next_cursor: null, runs: [adoptionRun], choice_cards: [] }, refetch: messagesRefetch }
+      : prior(input));
+    mocks.request.mockImplementation((path: string) => String(path).includes('/messages?')
+      ? Promise.resolve({ chat, messages: [], artifacts: [{ ...artifact, status: 'adopted' }], next_cursor: null, runs: [adoptionRun], choice_cards: [] })
+      : Promise.resolve({ artifact }));
+    const renderer = await render();
+    await act(async () => { button(renderer, 'この候補を採用').props.onClick(); });
+    expect(mocks.request.mock.calls.some(([path]) => String(path).includes(`/candidates/${candidateId}/adopt`))).toBe(false);
+    expect(messagesRefetch).toHaveBeenCalled();
+    expect(renderer.root.findAllByType('text').some((node) => node.children.join('').includes('すでに採用されています'))).toBe(true);
+    expect(renderer.root.findAllByType('text').some((node) => node.children.join('').includes('すでに更新されています'))).toBe(false);
+  });
+
+  it('preflightの失敗後に中立な確認待ちへ戻ると赤い失敗を残さない', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    const adoptionRun = { ...run, wait_reason: 'image_adoption' as const, proposal: null };
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [artifact], next_cursor: null, runs: [adoptionRun], choice_cards: [] }, refetch: vi.fn() }
+      : prior(input));
+    let reads = 0;
+    mocks.request.mockImplementation((path: string) => {
+      if (!String(path).includes('/messages?')) return Promise.resolve({ artifact });
+      reads += 1;
+      return reads === 1
+        ? Promise.reject(new Error('offline'))
+        : Promise.resolve({ chat, messages: [], artifacts: [{ ...artifact, review: null }], next_cursor: null, runs: [adoptionRun], choice_cards: [] });
+    });
+    const renderer = await render();
+    await act(async () => { button(renderer, 'この候補を採用').props.onClick(); });
+    expect(renderer.root.findAllByType('text').some((node) => node.children.join('').includes('採用の確認に失敗しました'))).toBe(true);
+    await act(async () => { button(renderer, 'この候補を採用').props.onClick(); });
+    expect(renderer.root.findAllByType('text').some((node) => node.children.join('').includes('画像を確認中です。確認が終わると採用できます。'))).toBe(true);
+    expect(renderer.root.findAllByType('text').some((node) => node.children.join('').includes('採用の確認に失敗しました'))).toBe(false);
+  });
+
+  // Design regression: a lost adoption acknowledgement must reconcile an already
+  // adopted candidate instead of presenting a false conflict or sending it again.
+  it('採用POSTの409で最新候補が採用済みなら成功済みとして会話を更新する', async () => {
+    const prior = mocks.queries.getMockImplementation()!;
+    const adoptionRun = { ...run, wait_reason: 'image_adoption' as const, proposal: null };
+    const messagesRefetch = vi.fn();
+    mocks.queries.mockImplementation((input: { queryKey: unknown[] }) => input.queryKey[0] === 'agent-messages'
+      ? { data: { chat, messages: [], artifacts: [artifact], next_cursor: null, runs: [adoptionRun], choice_cards: [] }, refetch: messagesRefetch }
+      : prior(input));
+    let messagesRead = 0;
+    mocks.request.mockImplementation((path: string) => {
+      if (String(path).includes('/messages?')) {
+        messagesRead += 1;
+        return Promise.resolve({ chat, messages: [], artifacts: messagesRead === 1 ? [artifact] : [{ ...artifact, status: 'adopted' }], next_cursor: null, runs: [adoptionRun], choice_cards: [] });
+      }
+      if (String(path).includes('/adopt')) return Promise.reject(new ApiError('candidate is stale', 409, 'CONFLICT'));
+      return Promise.resolve({ artifact });
+    });
+    const renderer = await render();
+    await act(async () => { button(renderer, 'この候補を採用').props.onClick(); });
+    expect(mocks.request.mock.calls.filter(([path]) => String(path).includes(`/candidates/${candidateId}/adopt`))).toHaveLength(1);
+    expect(messagesRefetch).toHaveBeenCalled();
+    expect(renderer.root.findAllByType('text').some((node) => node.children.join('').includes('すでに採用されています'))).toBe(true);
+    expect(renderer.root.findAllByType('text').some((node) => node.children.join('').includes('すでに更新されています'))).toBe(false);
   });
 
   it('ユーザーが送った画像を該当メッセージの本文と一緒に表示する', async () => {

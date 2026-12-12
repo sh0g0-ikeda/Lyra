@@ -4,9 +4,9 @@ import { NotFoundError, ValidationError } from '../../domain/errors/index.js';
 import type { StoredImageLoaderPort } from '../../infrastructure/aws/S3StoredImageLoader.js';
 import type { PageRepository } from '../../repositories/PageRepository.js';
 import {
-  ensureOwnedPageImageKey,
-  ensurePageImageKeyForPage,
-} from '../storage/StoredImageKeyPolicy.js';
+  authorizePageImageSource,
+  type PageImageSourceAccessPort,
+} from '../storage/PageImageSourceAccess.js';
 import type { PageThumbnailRendererPort } from './PageThumbnailRenderer.js';
 
 export interface PageThumbnail {
@@ -33,6 +33,7 @@ export class PageThumbnailService implements PageThumbnailServicePort {
     private readonly pageRepository: Pick<PageRepository, 'findPageByIdAndUserId'>,
     private readonly storedImageLoader: StoredImageLoaderPort,
     private readonly thumbnailRenderer: PageThumbnailRendererPort,
+    private readonly pageImageSourceAccess?: PageImageSourceAccessPort,
   ) {}
 
   public async getGeneratedImageThumbnailRevision(
@@ -79,20 +80,12 @@ export class PageThumbnailService implements PageThumbnailServicePort {
     }
 
     assertImageDeliveryAllowed(generatedImage);
-    if (organizationId === null) {
-      ensureOwnedPageImageKey(
-        generatedImage.s3Key,
-        userId,
-        pageId,
-        'generated page thumbnail key',
-      );
-    } else {
-      ensurePageImageKeyForPage(
-        generatedImage.s3Key,
-        pageId,
-        'generated page thumbnail key',
-      );
-    }
+    await authorizePageImageSource({
+      userId,
+      pageId,
+      organizationId,
+      s3Key: generatedImage.s3Key,
+    }, this.pageImageSourceAccess);
 
     return {
       revision: createHash('sha256').update(JSON.stringify([userId, organizationId, pageId,

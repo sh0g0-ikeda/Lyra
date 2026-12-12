@@ -39,6 +39,8 @@ import { EpisodeStoryAutofillService } from '../../services/story/EpisodeStoryAu
 import { PageService } from '../../services/page/PageService.js';
 import { PanelEntityAssignmentService } from '../../services/page/PanelEntityAssignmentService.js';
 import { PageExportService } from '../../services/page/PageExportService.js';
+import { PostgresPageImageSourceAccess } from '../../services/storage/PageImageSourceAccess.js';
+import { PostgresAgentPageImageSourceRepository } from '../../repositories/AgentPageImageSourceRepository.js';
 import { SharpPageBalloonComposer, type PageBalloonComposerPort } from '../../services/page/PageBalloonComposer.js';
 import { EntityReferenceImageExportService } from '../../services/entity/EntityReferenceImageExportService.js';
 import { EntityReferenceService } from '../../services/entity/EntityReferenceService.js';
@@ -222,7 +224,8 @@ export function createOrihimeToolRuntime(dependencies: OrihimeToolRuntimeDepende
       await episodeExports.getExport(context.scope.actorUserId,accepted.jobId,context.scope.organizationId,'mobile');
       return accepted;
     },
-    pageExports: new PageExportService(pages, dependencies.imageLoader, organizations),
+    pageExports: new PageExportService(pages, dependencies.imageLoader, organizations,
+      new PostgresPageImageSourceAccess(new PostgresAgentPageImageSourceRepository(database), true)),
     savedEntityImages: { read: async (scope, entityId) => {
       await new PostgresAgentWorkRepository(database).snapshot(scope, 'entity', entityId);
       const entity = await entities.findReferenceContextByIdAndUserId(entityId, scope.actorUserId, scope.organizationId);

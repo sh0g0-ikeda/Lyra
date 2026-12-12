@@ -44,6 +44,24 @@ is waiting for image adoption or is terminal under the existing server contract.
 Refresh state after adoption and conflicts; preserve target revisions, ownership,
 terminal adoption compatibility and uncertain-request idempotency.
 
+Adopted agent page images retain their durable artifact identity. Page confirmation,
+export and thumbnails accept that namespace only after a schema-attested lookup
+matches the current page image, exact adopted/ready artifact, work and current
+personal ownership or organization membership. An opaque process-local proof also
+guards final-image copying. Chat reset does not invalidate official images; old
+artifacts and undo snapshots remain protected by the existing retention policy.
+The final layout guide stays last when approved agent references are merged.
+Validate frozen official references before applying the sealed agent overlay;
+derive the effective reference snapshot and image-role numbering from those
+authorized inputs and the actual merged order. Never bypass snapshot validation
+or reload mutable settings to repair a mismatch.
+Image review uses the accepted generation quote's frozen composition, dialogue,
+cast and authorized references (at most 64,000 UTF-8 bytes and 12 reference images).
+Missing or mismatched review context fails closed without another generation.
+Absent previous-page images are intentional unless explicitly approved as input.
+Terminal generation failure is distinguished from review in progress; successful
+adoption is reconciled after refresh and page confirmation is labeled separately.
+
 The gear menu offers an explicitly confirmed トークルームをリセット action.
 It retires the current episode chat and creates a fresh chat in one transaction;
 the old conversation cannot be read by users or any model context/search tool.

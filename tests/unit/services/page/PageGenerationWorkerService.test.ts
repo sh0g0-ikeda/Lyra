@@ -966,6 +966,108 @@ describe('PageGenerationWorkerService', () => {
     expect(Buffer.from(dataUrl!.split(',')[1]!,'base64').length).toBeLessThanOrEqual(OPENAI_INPUT_IMAGE_MAX_BYTES);
   });
 
+  // Regression design: the provider contract gives the generated layout guide
+  // final authority by position. Agent references may replace official entity
+  // references, but must never follow or data-URL-deduplicate away that guide.
+  it('agent参照を合流しても保持対象の公式参照・agent参照・layout guide最終の順にし同一画像ではguideを残す', async () => {
+    const repository = new FakeExecutionRepository();
+    const pageId='00000000-0000-4000-8000-000000000101';
+    const replacedEntityId='00000000-0000-4000-8000-000000000102';
+    const retainedEntityId='00000000-0000-4000-8000-000000000103';
+    const explicitId='00000000-0000-4000-8000-000000000104';
+    const duplicateId='00000000-0000-4000-8000-000000000105';
+    const guide=await sharp({create:{width:16,height:16,channels:3,background:'#fff'}}).png().toBuffer();
+    const explicit=await sharp({create:{width:16,height:16,channels:3,background:'#f00'}}).png().toBuffer();
+    const guideUrl=`data:image/png;base64,${guide.toString('base64')}`;
+    repository.claimedJob=buildJob({params:{...buildJob().params,page_id:pageId,
+      agent_candidate:{artifact_id:'00000000-0000-4000-8000-000000000106',chat_id:'00000000-0000-4000-8000-000000000107',
+        run_id:'00000000-0000-4000-8000-000000000108',step_id:'00000000-0000-4000-8000-000000000109',
+        work_id:'00000000-0000-4000-8000-000000000110',target_type:'page',target_id:pageId,target_revision:'1',
+        source_artifact_ids:[explicitId,duplicateId],regeneration_count:0},
+      agent_generation_input:{version:1,instructions:'approved',references:[
+        {artifact_id:explicitId,purpose:'character',s3_key:'saved/explicit.png',mime_type:'image/png',size_bytes:explicit.length,
+          subject_entity_id:replacedEntityId,image_model:null,provider_model_id:null,provider:null},
+        {artifact_id:duplicateId,purpose:'composition',s3_key:'saved/guide-copy.png',mime_type:'image/png',size_bytes:guide.length,
+          subject_entity_id:null,image_model:null,provider_model_id:null,provider:null},
+      ]}}});
+    const imageBuilder=new FakeInputImageBuilder();
+    const replacedOfficial={entityId:replacedEntityId,stateId:null,refId:'00000000-0000-4000-8000-000000000111',
+      s3Key:'saved/replaced.png',imageModel:null,subjectLabel:'replaced official',modelInputOrder:1};
+    const retainedOfficial={entityId:retainedEntityId,stateId:null,refId:'00000000-0000-4000-8000-000000000112',
+      s3Key:'saved/retained.png',imageModel:null,subjectLabel:'retained official',modelInputOrder:2};
+    imageBuilder.images=[
+      {role:'entity_reference',label:'replaced official',dataUrl:'data:image/png;base64,cmVwbGFjZWQ=',reference:replacedOfficial},
+      {role:'entity_reference',label:'retained official',dataUrl:'data:image/png;base64,cmV0YWluZWQ=',reference:retainedOfficial},
+      {role:'layout_reference',label:'page-layout-reference',dataUrl:guideUrl},
+    ];
+    const promptBuilder=new FakePromptBuilder();
+    promptBuilder.builtPrompt={...promptBuilder.builtPrompt,layoutControl:{version:'page_layout_v1',source:'custom',templateId:null,
+      frames:[],detailedInstruction:'one panel',finalSuffix:'preserve layout'},inputSnapshot:{
+        ...promptBuilder.builtPrompt.inputSnapshot,references:[replacedOfficial,retainedOfficial],
+      }};
+    const renderer=new FakeRenderer();
+    const auditor=new FakeSceneAuditor();
+    const loader={loadByS3Key:async(key:string)=>key==='saved/explicit.png'
+      ? {imageData:explicit,mimeType:'image/png' as const}:{imageData:guide,mimeType:'image/png' as const}};
+    const candidateStorage={
+      store:async()=>({s3Key:'saved/candidate.png',thumbnailS3Key:'saved/candidate-thumbnail.png'}),
+      signedUrl:async()=> 'https://cdn.lyra.test/candidate.png',
+    };
+    const service=new PageGenerationWorkerService(repository,promptBuilder,new FakePromptCompiler(),imageBuilder,new FakePlanner(),renderer,
+      new FakeStorage(),new FakeCreditService(),true,undefined,undefined,undefined,undefined,auditor,loader,candidateStorage);
+
+    await expect(service.processJob('job-1')).resolves.toEqual({status:'processed',jobStatus:'completed'});
+    expect(renderer.calls).toHaveLength(1);
+    expect(renderer.calls[0]?.inputImages.map((image)=>({role:image.role,label:image.label}))).toEqual([
+      {role:'entity_reference',label:'retained official'},
+      {role:'entity_reference',label:'replaced official'},
+      {role:'layout_reference',label:'page-layout-reference'},
+    ]);
+    expect(renderer.calls[0]?.inputImages.at(-1)?.dataUrl).toBe(guideUrl);
+    expect(repository.snapshotInputs[1]?.snapshot.references).toEqual([
+      {...retainedOfficial,modelInputOrder:1},
+      {entityId:replacedEntityId,stateId:null,refId:explicitId,s3Key:'saved/explicit.png',imageModel:null,
+        providerModelId:null,provider:null,subjectLabel:'replaced official',modelInputOrder:2},
+    ]);
+    expect(auditor.inputs[0]?.inputSnapshot).toEqual(repository.snapshotInputs[1]?.snapshot);
+    expect(auditor.inputs[0]?.inputImages).toBe(renderer.calls[0]?.inputImages);
+    expect(renderer.calls[0]?.prompt).toContain('Trusted effective input image roles');
+    expect(renderer.calls[0]?.prompt).toContain('Image 2: "replaced official" [entity_reference]');
+  });
+
+  it('agent overlay前の公式参照がfrozen snapshotと違う場合はsource読込とproviderの前に失敗する', async () => {
+    const repository=new FakeExecutionRepository();
+    const pageId='00000000-0000-4000-8000-000000000121';
+    const entityId='00000000-0000-4000-8000-000000000122';
+    const artifactId='00000000-0000-4000-8000-000000000123';
+    repository.claimedJob=buildJob({params:{...buildJob().params,page_id:pageId,
+      agent_candidate:{artifact_id:'00000000-0000-4000-8000-000000000124',chat_id:'00000000-0000-4000-8000-000000000125',
+        run_id:'00000000-0000-4000-8000-000000000126',step_id:'00000000-0000-4000-8000-000000000127',
+        work_id:'00000000-0000-4000-8000-000000000128',target_type:'page',target_id:pageId,target_revision:'1',
+        source_artifact_ids:[artifactId],regeneration_count:0},agent_generation_input:{version:1,instructions:'approved',references:[{
+          artifact_id:artifactId,purpose:'character',s3_key:'saved/agent.png',mime_type:'image/png',size_bytes:8,
+          subject_entity_id:entityId,image_model:null,provider_model_id:null,provider:null,
+        }]}}});
+    const frozen={entityId,stateId:null,refId:'00000000-0000-4000-8000-000000000129',s3Key:'saved/official-old.png',
+      imageModel:null,subjectLabel:'Aoi',modelInputOrder:1};
+    const promptBuilder=new FakePromptBuilder();
+    promptBuilder.builtPrompt={...promptBuilder.builtPrompt,inputSnapshot:{...promptBuilder.builtPrompt.inputSnapshot,references:[frozen]}};
+    const imageBuilder=new FakeInputImageBuilder();
+    imageBuilder.images=[{role:'entity_reference',label:'Aoi',dataUrl:'data:image/png;base64,cmVm',reference:{
+      ...frozen,s3Key:'saved/official-new.png',
+    }}];
+    const renderer=new FakeRenderer();
+    const credits=new FakeCreditService();
+    const loadByS3Key=vi.fn(async()=>({imageData:Buffer.from('unused'),mimeType:'image/png' as const}));
+    const service=new PageGenerationWorkerService(repository,promptBuilder,new FakePromptCompiler(),imageBuilder,new FakePlanner(),renderer,
+      new FakeStorage(),credits,true,undefined,undefined,undefined,undefined,undefined,{loadByS3Key});
+
+    await expect(service.processJob('job-1')).resolves.toEqual({status:'processed',jobStatus:'failed'});
+    expect(loadByS3Key).not.toHaveBeenCalled();
+    expect(renderer.calls).toEqual([]);
+    expect(credits.refunds).toHaveLength(1);
+  });
+
   it('render 失敗時は job failed と page state restore にして refund する', async () => {
     const executionRepository = new FakeExecutionRepository();
     const renderer = new FakeRenderer();

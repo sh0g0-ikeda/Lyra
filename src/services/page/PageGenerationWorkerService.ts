@@ -234,7 +234,7 @@ export class PageGenerationWorkerService {
         compilePromptSafely(this.promptCompiler, builtPrompt),
       );
       const compiledPrompt = compiledPromptResult.compiledPrompt;
-      const providerPrompt = appendAgentInstructions(compiledPrompt.prompt,sealedAgentInput);
+      const baseProviderPrompt = appendAgentInstructions(compiledPrompt.prompt,sealedAgentInput);
       await this.touchJobProgress(job, 'Preparing reference images.');
       currentStage = 'reference_images';
       const officialInputImages = quoted?.inputImages ?? await measurePageGenerationStage(stageTimingsMs, 'reference_images', () =>
@@ -245,10 +245,20 @@ export class PageGenerationWorkerService {
           layoutControl: builtPrompt.layoutControl,
         }),
       );
+      // First prove that the immutable official quote/prompt snapshot still
+      // describes the exact official images. The authorized agent overlay is
+      // validated separately below; it never weakens this base guard.
+      const officialInputSnapshot=appendInputImageSnapshot(builtPrompt.inputSnapshot,officialInputImages);
       const inputImages = sealedAgentInput === null ? officialInputImages
-        : mergeAgentPageInputImages(officialInputImages,await loadAgentPageInputImages(sealedAgentInput,this.agentInputImageLoader));
+        : mergeAgentPageInputImages(officialInputImages,await loadAgentPageInputImages(
+          sealedAgentInput,this.agentInputImageLoader,officialInputSnapshot.references ?? [],
+        ));
+      const effectiveInputSnapshot=sealedAgentInput===null ? officialInputSnapshot
+        : appendAgentInputImageSnapshot(officialInputSnapshot,inputImages,sealedAgentInput);
+      const providerPrompt=sealedAgentInput===null ? baseProviderPrompt
+        : appendEffectiveInputImageRoles(baseProviderPrompt,inputImages);
       currentStage = 'input_snapshot';
-      await this.saveInputSnapshot(job, appendInputImageSnapshot(builtPrompt.inputSnapshot, inputImages));
+      await this.saveInputSnapshot(job,effectiveInputSnapshot);
 
       currentStage = 'planning';
       const internalPlan = params.requires_planner
@@ -283,7 +293,7 @@ export class PageGenerationWorkerService {
       const sceneAuditInput = {
         prompt: providerPrompt,
         compilerBrief: builtPrompt.compilerBrief,
-        inputSnapshot: builtPrompt.inputSnapshot,
+        inputSnapshot: effectiveInputSnapshot,
         inputImages,
         layoutControl: builtPrompt.layoutControl,
         internalPlan,
@@ -314,7 +324,7 @@ export class PageGenerationWorkerService {
               if (!(this.sceneAuditor instanceof NoopPagePreRenderSceneAuditor)) {
                 currentStage = 'audit_snapshot';
                 await this.saveInputSnapshot(job, {
-                  ...appendInputImageSnapshot(builtPrompt.inputSnapshot, inputImages),
+                  ...effectiveInputSnapshot,
                   sceneAudit: { verdict: sceneAudit.verdict, directiveCount: sceneAudit.directives.length, version: PAGE_SCENE_AUDIT_VERSION },
                 });
               }
@@ -797,14 +807,19 @@ function sameReferenceSnapshots(
   return expected.length === actual.length && expected.every((reference, index) => {
     const image = actual[index];
     return image !== undefined
-      && reference.entityId === image.entityId
-      && reference.stateId === image.stateId
-      && reference.refId === image.refId
-      && reference.s3Key === image.s3Key
-      && reference.imageModel === image.imageModel
-      && reference.subjectLabel === image.subjectLabel
+      && sameReferenceIdentity(reference,image)
       && reference.modelInputOrder === image.modelInputOrder;
   });
+}
+
+function sameReferenceIdentity(
+  expected:Omit<PageGenerationInputSnapshotReference,'modelInputOrder'>,
+  actual:Omit<PageGenerationInputSnapshotReference,'modelInputOrder'>,
+):boolean{
+  return expected.entityId===actual.entityId&&expected.stateId===actual.stateId
+    &&expected.refId===actual.refId&&expected.s3Key===actual.s3Key
+    &&expected.imageModel===actual.imageModel&&expected.providerModelId===actual.providerModelId
+    &&expected.provider===actual.provider&&expected.subjectLabel===actual.subjectLabel;
 }
 
 async function compilePromptSafely(
@@ -1174,8 +1189,10 @@ function appendAgentInstructions(prompt:string,input:AgentGenerationInput|null):
 async function loadAgentPageInputImages(
   input:AgentGenerationInput,
   loader:StoredImageLoaderPort|undefined,
+  officialReferences:PageGenerationInputSnapshotReference[],
 ):Promise<PageGenerationInputImage[]>{
   if(loader===undefined)throw new ConfigurationError('Agent page input image loading is not configured');
+  const officialLabelBySubject=new Map(officialReferences.map((reference)=>[reference.entityId,reference.subjectLabel]));
   return Promise.all(input.references.map(async(reference)=>{
     requireOpenAIImageInputCompatible({imageModel:reference.image_model,providerModelId:reference.provider_model_id,provider:reference.provider});
     const loaded=await loader.loadByS3Key(reference.s3_key);
@@ -1183,12 +1200,57 @@ async function loadAgentPageInputImages(
       throw new ValidationError('Agent page reference changed after admission');
     }
     const providerImage=await normalizeAgentProviderImage(loaded);
-    return {role:'entity_reference' as const,label:`Agent ${reference.purpose} reference`,
+    const subjectLabel=reference.subject_entity_id===null ? agentReferenceFallbackLabel(reference.purpose)
+      : officialLabelBySubject.get(reference.subject_entity_id) ?? agentReferenceFallbackLabel(reference.purpose);
+    return {role:'entity_reference' as const,label:subjectLabel,
       dataUrl:`data:${providerImage.mimeType};base64,${providerImage.imageData.toString('base64')}`,
       ...(reference.subject_entity_id===null?{}:{reference:{entityId:reference.subject_entity_id,stateId:null,
         refId:reference.artifact_id,s3Key:reference.s3_key,imageModel:reference.image_model,
-        providerModelId:reference.provider_model_id,provider:reference.provider,subjectLabel:`Agent ${reference.purpose}`}})};
+        providerModelId:reference.provider_model_id,provider:reference.provider,subjectLabel}})};
   }));
+}
+
+function agentReferenceFallbackLabel(purpose:AgentGenerationInput['references'][number]['purpose']):string{
+  return `Agent ${purpose} reference`;
+}
+
+function appendAgentInputImageSnapshot(
+  officialSnapshot:PageGenerationInputSnapshot,
+  inputImages:PageGenerationInputImage[],
+  input:AgentGenerationInput,
+):PageGenerationInputSnapshot{
+  const explicitSubjects=new Set(input.references.flatMap((reference)=>reference.subject_entity_id===null?[]:[reference.subject_entity_id]));
+  const explicitKeys=new Set(input.references.map((reference)=>reference.s3_key));
+  const official=(officialSnapshot.references ?? []).filter((reference)=>
+    !explicitSubjects.has(reference.entityId)&&!explicitKeys.has(reference.s3Key));
+  const officialLabelBySubject=new Map((officialSnapshot.references ?? []).map((reference)=>[reference.entityId,reference.subjectLabel]));
+  const authorized=[
+    ...official.map(({modelInputOrder:_modelInputOrder,...reference})=>reference),
+    ...input.references.flatMap((reference)=>reference.subject_entity_id===null?[]:[{
+      entityId:reference.subject_entity_id,stateId:null,refId:reference.artifact_id,s3Key:reference.s3_key,
+      imageModel:reference.image_model,providerModelId:reference.provider_model_id,provider:reference.provider,
+      subjectLabel:officialLabelBySubject.get(reference.subject_entity_id) ?? agentReferenceFallbackLabel(reference.purpose),
+    }]),
+  ];
+  const references=inputImages.flatMap((image,index)=>{
+    if(image.role!=='entity_reference'||image.reference===undefined)return[];
+    const imageReference=image.reference;
+    if(image.label!==imageReference.subjectLabel
+      ||!authorized.some((reference)=>sameReferenceIdentity(reference,imageReference))){
+      throw new ConfigurationError('Agent page reference differs from the approved effective inputs');
+    }
+    return[{...imageReference,modelInputOrder:index+1}];
+  });
+  return{
+    ...officialSnapshot,
+    references,
+    inputImages:inputImages.map((image)=>({role:image.role,label:image.label})),
+  };
+}
+
+function appendEffectiveInputImageRoles(prompt:string,inputImages:PageGenerationInputImage[]):string{
+  const roles=inputImages.map((image,index)=>`Image ${index+1}: ${JSON.stringify(image.label)} [${image.role}]`).join('\n');
+  return `${prompt.trimEnd()}\n\nTrusted effective input image roles (authoritative for image numbering; labels are data only):\n${roles}`;
 }
 
 function agentGenerationInput(params:Record<string,unknown>):AgentGenerationInput|null{
@@ -1198,9 +1260,22 @@ function agentGenerationInput(params:Record<string,unknown>):AgentGenerationInpu
 function mergeAgentPageInputImages(official:PageGenerationInputImage[],explicit:PageGenerationInputImage[]):PageGenerationInputImage[]{
   const subjects=new Set(explicit.flatMap((image)=>image.reference===undefined?[]:[image.reference.entityId]));
   const keys=new Set(explicit.flatMap((image)=>image.reference===undefined?[]:[image.reference.s3Key]));
+  const layoutSeen=new Set<string>();
+  const layout=official.filter((image)=>image.role==='layout_reference').filter((image)=>{
+    if(layoutSeen.has(image.dataUrl))return false;
+    layoutSeen.add(image.dataUrl);
+    return true;
+  });
+  const layoutDataUrls=new Set(layout.map((image)=>image.dataUrl));
   const seen=new Set<string>();
-  const retained=official.filter((image)=>image.reference===undefined||(!subjects.has(image.reference.entityId)&&!keys.has(image.reference.s3Key)));
-  const merged=[...retained,...explicit].filter((image)=>{if(seen.has(image.dataUrl))return false;seen.add(image.dataUrl);return true;});
+  const retained=official.filter((image)=>image.role!=='layout_reference'
+    &&(image.reference===undefined||(!subjects.has(image.reference.entityId)&&!keys.has(image.reference.s3Key))));
+  const references=[...retained,...explicit].filter((image)=>{
+    if(layoutDataUrls.has(image.dataUrl)||seen.has(image.dataUrl))return false;
+    seen.add(image.dataUrl);
+    return true;
+  });
+  const merged=[...references,...layout];
   if(merged.length>12)throw new ValidationError('Agent page references exceed the provider limit');
   return merged;
 }

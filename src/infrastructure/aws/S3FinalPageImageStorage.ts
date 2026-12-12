@@ -5,12 +5,14 @@ import type { GeneratedPageImage } from '../../domain/types/page.js';
 import { toSanitizedAwsErrorMessage } from './AwsErrorMessage.js';
 import { FINAL_PAGE_IMAGE_CACHE_CONTROL } from './S3ImageCacheControl.js';
 import { buildStoredImageUrl } from './S3StoredImageUrl.js';
+import { matchesAdoptedPageImageProof, type AdoptedPageImageProof } from '../../services/storage/PageImageSourceAccess.js';
 
 export interface FinalizePageImageInput {
   userId: string;
   pageId: string;
   sourceS3Key: string;
   generatedImage: GeneratedPageImage;
+  adoptedSourceProof?: AdoptedPageImageProof;
 }
 
 export interface FinalPageImageStoragePort {
@@ -42,7 +44,9 @@ export class S3FinalPageImageStorage implements FinalPageImageStoragePort {
   public async finalizePageImage(input: FinalizePageImageInput): Promise<GeneratedPageImage> {
     const extension = readExtension(input.sourceS3Key);
     const destinationKey = immutableFinalKey(input.userId, input.pageId, digest(input.sourceS3Key), extension);
-    ensureAllowedFinalPageSourceKey(input.sourceS3Key, input.userId, input.pageId, destinationKey);
+    if (!matchesAdoptedPageImageProof(input.adoptedSourceProof, { ...input, s3Key: input.sourceS3Key })) {
+      ensureAllowedFinalPageSourceKey(input.sourceS3Key, input.userId, input.pageId, destinationKey);
+    }
     if (isOwnedFinalPageKey(input.sourceS3Key, input.userId, input.pageId)) {
       return input.generatedImage;
     }
