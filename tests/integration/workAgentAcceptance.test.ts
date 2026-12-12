@@ -516,6 +516,56 @@ pgDescribe('work chat agent acceptance',()=>{
       expect(planCall).toHaveBeenCalledTimes(2);
     },60_000,
   );
+  it('8人のページ生成と同じ依頼の重複配信が重なっても各人の候補保存と課金は一度だけになる',async()=>{
+    const images=new MemoryAgentImages();
+    const store=vi.spyOn(images,'store');
+    const queueSend=vi.fn(async()=>({messageId:randomUUID()}));
+    const jobs:Array<{id:string;userId:string;pageId:string;workId:string}>=[];
+    // Approve through the real admission path, then race independent consumers.
+    // Only the planner, queue transport, storage and provider are simulated.
+    for(let i=0;i<8;i++){
+      const fixture=await seed(pool);
+      const plan:AgentPlan={kind:'propose',message:'候補を作ります。',summary:'ページの生成',impact:'対象ページ',operations:[
+        {id:'page',label:'ページ生成',dependsOn:[],command:{operation:'generate_page',target_id:fixture.pageId,
+          payload:{instructions:'主人公を描いて',source_artifact_ids:[],render_style:'color',source_candidate_items:[]}}},
+      ]};
+      const runtime=createWorkChatAgentRuntime({...env,WORK_CHAT_AGENT_ENABLED:true,GENERATION_ENABLED:true,
+        PAGE_GENERATION_ENABLED:true,ENTITY_GENERATION_ENABLED:true,GENERATION_QUOTES_ENABLED:true,
+        GENERATION_JOB_CANCELLATION_ENABLED:true,OPENAI_IMAGE_SUNBURST_ENABLED:true,
+        OPENAI_API_KEY:'local-test-no-provider-call',S3_BUCKET_IMAGES:'test-private',LOCAL_IMAGE_FALLBACK_ENABLED:false,
+        AWS_REGION:'ap-northeast-1',SQS_QUEUE_URL_GENERATION:'https://sqs.ap-northeast-1.amazonaws.com/123/old',
+        WORK_CHAT_AGENT_QUEUE_URL:'https://sqs.ap-northeast-1.amazonaws.com/123/agent'},database,'canonical',{
+          planner:{plan:async()=>plan,review:async()=>({passed:true,issues:[],correction:''})},
+          images,queue:{enqueueJob:queueSend,wakeWorker:async()=>{}},
+        })!;
+      const scope={actorUserId:fixture.userId,organizationId:null};
+      const sent=await runtime.application.send(scope,fixture.chatId,{client_request_id:randomUUID(),
+        text:'ページを生成して',attachment_ids:[],context:{page_id:fixture.pageId,panel_id:fixture.panelId}});
+      await runtime.processor.process(await claim(runtime.repository,sent.run.id));
+      const {proposal}=await runtime.application.getRun(scope,sent.run.id);
+      if(!proposal)throw new Error('Expected approval before image generation');
+      await runtime.application.decide(scope,proposal.id,{decision:'approve',expected_version:proposal.version,
+        proposal_digest:proposal.digest,idempotency_key:randomUUID()});
+      await runtime.processor.process(await claim(runtime.repository,sent.run.id));
+      const waiting=await runtime.application.getRun(scope,sent.run.id);
+      const id=waiting.steps.find(step=>step.operation==='generate_page')?.job_id;
+      if(!id)throw new Error('Expected a queued image candidate');
+      jobs.push({id,userId:fixture.userId,pageId:fixture.pageId,workId:fixture.workId});
+    }
+    expect(queueSend).toHaveBeenCalledTimes(8);
+    const rendered:RenderPageImageInput[]=[];
+    const results=await Promise.all([...jobs,jobs[0]!].map(job=>createPageWorker(database,images,rendered).processJob(job.id)));
+    expect(results.filter(result=>result.status==='processed' && result.jobStatus==='completed')).toHaveLength(8);
+    expect(results.filter(result=>result.status==='retry'||result.status==='skipped')).toHaveLength(1);
+    expect(rendered).toHaveLength(8);
+    expect(store).toHaveBeenCalledTimes(8);
+    for(const job of jobs){
+      expect(store.mock.calls.filter(([input])=>input.userId===job.userId && input.workId===job.workId)).toHaveLength(1);
+      expect(await billing(pool,job.userId)).toEqual({credits:27,debits:1,jobs:1});
+      expect(await officialKey(pool,job.pageId)).toBe('official/original.png');
+    }
+  },60_000);
+
 });
 
 class MemoryAgentImages implements AgentImageStoragePort{

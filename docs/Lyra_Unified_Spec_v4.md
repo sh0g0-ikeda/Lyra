@@ -673,12 +673,22 @@ state for prompt caching. Every request still carries its current instructions,
 authorizations, observations and nonempty attachments. No answers or approval
 decisions are reused.
 
-The production agent image worker can scale between zero and its original
-single protected task. A price preview or dispatch emits a content-free wake
-metric. A visible SQS message independently requests capacity. Scale-in needs
-20 idle minutes with visible, in-flight and delayed queue metrics available.
-Keep orchestration online. Recover fixed capacity by restoring minimum one
-before removing the scaling policies.
+The production agent image service may scale from zero to eight protected
+tasks on its dedicated queue. Each worker receives one message per poll.
+The 10-second preview/dispatch hint requests one additional task with a
+60-second cooldown. It never resets a busy service to one. The independent
+minute alarm requests one task per visible plus in-flight message, capped at
+eight, with a warm hint as a floor of one instead of another counted job.
+This is an approximate desired count. ECS task protection covers receipt
+and processing when surplus tasks retire. Delayed jobs block complete
+shutdown. Only 20 idle minutes with visible, in-flight and delayed metrics
+available and no warm hints may set desired count to zero.
+
+Keep orchestration, shared generation, admission limits and mobile contracts
+unchanged. Before enabling eight, verify regional Fargate headroom for both
+services and the always-on tasks, protection and per-poll limits. To revert,
+wait for protected work to finish and restore the previous 0–1 stack. Restore
+minimum one before removing the scaling policies altogether.
 
 Provision `WORK_CHAT_AGENT_QUEUE_URL` separately from `SQS_QUEUE_URL_GENERATION`,
 with scoped producer/consumer IAM and the existing generation visibility/timeout
