@@ -2,6 +2,7 @@ import { CopyObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { describe, expect, it } from 'vitest';
 import { ConfigurationError } from '../../../../src/domain/errors/index.js';
 import { S3FinalPageImageStorage } from '../../../../src/infrastructure/aws/S3FinalPageImageStorage.js';
+import { PostgresPageImageSourceAccess } from '../../../../src/services/storage/PageImageSourceAccess.js';
 
 class FakeS3Client {
   public calls: Array<CopyObjectCommand | PutObjectCommand> = [];
@@ -17,6 +18,21 @@ class FakeS3Client {
 }
 
 describe('S3FinalPageImageStorage', () => {
+  it('採用済みの証明がある画像だけをページ確定用にコピーする', async () => {
+    const client = new FakeS3Client();
+    const storage = new S3FinalPageImageStorage(client, { bucketName: 'lyra-images' });
+    const scope = { userId: 'user-1', pageId: 'page-1', organizationId: null,
+      s3Key: 'saved/user-1/agent/work-1/artifact-1/reference.png' };
+    const adoptedSourceProof = await new PostgresPageImageSourceAccess({ isCurrentAdoptedPageImage: async () => true }, true).authorize(scope);
+    const input = { userId: scope.userId, pageId: scope.pageId, sourceS3Key: scope.s3Key,
+      generatedImage: { s3Key: scope.s3Key, cdnUrl: null, generationMode: 'standard' as const, generatedAt: '2026-12-12T00:00:00Z' }, adoptedSourceProof };
+    await expect(storage.finalizePageImage(input)).resolves.toMatchObject({ s3Key: expect.stringMatching(/^saved\/user-1\/pages\/page-1_final\//u) });
+    expect(client.calls).toHaveLength(1);
+    await expect(storage.finalizePageImage({ ...input, pageId: 'other-page' })).rejects.toThrow(ConfigurationError);
+    await expect(storage.finalizePageImage({ ...input, sourceS3Key: scope.s3Key.replace('artifact-1', 'other') })).rejects.toThrow(ConfigurationError);
+    await expect(storage.finalizePageImage({ ...input, adoptedSourceProof: JSON.parse(JSON.stringify(adoptedSourceProof)) })).rejects.toThrow(ConfigurationError);
+    expect(client.calls).toHaveLength(1);
+  });
   it('session 画像を saved へ copy する', async () => {
     const client = new FakeS3Client();
     const storage = new S3FinalPageImageStorage(client, {

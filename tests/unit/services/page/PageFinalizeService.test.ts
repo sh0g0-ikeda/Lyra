@@ -18,6 +18,7 @@ import type { BalloonRepository } from '../../../../src/repositories/BalloonRepo
 import type { PageRepository } from '../../../../src/repositories/PageRepository.js';
 import { PageFinalizeService } from '../../../../src/services/page/PageFinalizeService.js';
 import type { PageBalloonComposerPort } from '../../../../src/services/page/PageBalloonComposer.js';
+import { PostgresPageImageSourceAccess } from '../../../../src/services/storage/PageImageSourceAccess.js';
 
 class FakePageRepository implements PageRepository {
   public context: PageGenerationContext | null = buildPageContext();
@@ -323,10 +324,27 @@ describe('PageFinalizeService', () => {
 
     await expect(service.confirmPage('user-1', 'page-1')).rejects.toMatchObject({
       code: 'CONFIGURATION_ERROR',
-      message: 'generated page image key is outside the owner scope',
     });
     expect(storage.lastCopyInput).toBeNull();
     expect(storage.lastStoredInput).toBeNull();
+  });
+
+  // The final copy may receive an adopted-source proof, but an unproven agent key
+  // must fail before either the copy or balloon-composition image read.
+  it('adopted agent画像はproofをcopyへ渡し拒否時はcopyもcomposeも行わない', async () => {
+    const pageRepository = new FakePageRepository();
+    pageRepository.context = buildPageContext({ generatedImage: { s3Key: 'saved/user-1/agent/work-1/artifact/reference.png', cdnUrl: null, generationMode: 'standard', generatedAt: '2026-12-12T00:00:00.000Z' } });
+    const storage = new FakeFinalPageImageStorage();
+    const sourceAccess = new PostgresPageImageSourceAccess({ isCurrentAdoptedPageImage: async () => true }, true);
+    const service = buildService({ pageRepository, storage, sourceAccess });
+    await service.confirmPage('user-1', 'page-1');
+    expect(storage.lastCopyInput?.adoptedSourceProof).toMatchObject({ kind: 'adopted_page_image' });
+
+    const rejectedStorage = new FakeFinalPageImageStorage();
+    const rejected = buildService({ pageRepository, storage: rejectedStorage, sourceAccess: new PostgresPageImageSourceAccess({ isCurrentAdoptedPageImage: async () => false }, true) });
+    await expect(rejected.confirmPage('user-1', 'page-1')).rejects.toMatchObject({ code: 'CONFIGURATION_ERROR' });
+    expect(rejectedStorage.lastCopyInput).toBeNull();
+    expect(rejectedStorage.lastStoredInput).toBeNull();
   });
 });
 
@@ -336,6 +354,7 @@ function buildService(overrides: {
   storedImageLoader?: FakeStoredImageLoader;
   balloonComposer?: FakePageBalloonComposer;
   storage?: FakeFinalPageImageStorage;
+  sourceAccess?: PostgresPageImageSourceAccess;
 } = {}): PageFinalizeService {
   return new PageFinalizeService(
     overrides.pageRepository ?? new FakePageRepository(),
@@ -343,6 +362,7 @@ function buildService(overrides: {
     overrides.storedImageLoader ?? new FakeStoredImageLoader(),
     overrides.balloonComposer ?? new FakePageBalloonComposer(),
     overrides.storage ?? new FakeFinalPageImageStorage(),
+    overrides.sourceAccess,
   );
 }
 

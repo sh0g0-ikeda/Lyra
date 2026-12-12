@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   EpisodeExportProcessingError,
 } from '../../../../src/domain/episodeExportProcessing.js';
@@ -18,6 +18,7 @@ import type {
 import {
   EpisodeExportWorkerService,
 } from '../../../../src/services/export/EpisodeExportWorkerService.js';
+import { PostgresPageImageSourceAccess } from '../../../../src/services/storage/PageImageSourceAccess.js';
 
 const jobId = '44444444-4444-4444-8444-444444444444';
 const leaseToken = '55555555-5555-4555-8555-555555555555';
@@ -172,6 +173,25 @@ describe('EpisodeExportWorkerService', () => {
       maxAttempts: 5,
       errorCode: 'EXPORT_ATTEMPTS_EXHAUSTED',
     });
+  });
+
+  // The worker keeps its fail-closed source wrapper: agent snapshots are loaded
+  // only after proof, and a missing proof never reaches the source loader.
+  it('adopted agent画像はproof後だけexport sourceに読み込み拒否時は永久失敗にする', async () => {
+    const repository = new FakeRepository();
+    for (const snapshot of repository.job!.pageSnapshot) snapshot.s3Key = `saved/${repository.job!.userId}/agent/work-1/${snapshot.pageId}/reference.png`;
+    const loader = new FakeLoader();
+    const authorize = vi.fn(async () => true);
+    await expect(buildService(repository, loader, new FakeBuilder(), new FakeStorage(), {}, new PostgresPageImageSourceAccess({ isCurrentAdoptedPageImage: authorize }, true)).processJob(jobId)).resolves.toMatchObject({ jobStatus: 'completed' });
+    expect(authorize).toHaveBeenCalledTimes(2);
+    expect(loader.keys).toHaveLength(2);
+
+    const rejectedRepository = new FakeRepository();
+    for (const snapshot of rejectedRepository.job!.pageSnapshot) snapshot.s3Key = `saved/${rejectedRepository.job!.userId}/agent/work-1/${snapshot.pageId}/reference.png`;
+    const rejectedLoader = new FakeLoader();
+    await expect(buildService(rejectedRepository, rejectedLoader, new FakeBuilder(), new FakeStorage(), {}, new PostgresPageImageSourceAccess({ isCurrentAdoptedPageImage: async () => false }, true)).processJob(jobId)).resolves.toMatchObject({ jobStatus: 'failed' });
+    expect(rejectedLoader.keys).toEqual([]);
+    expect(rejectedRepository.failed?.errorCode).toBe('EXPORT_SOURCE_INVALID');
   });
 });
 
@@ -331,6 +351,7 @@ function buildService(
   builder: FakeBuilder,
   storage: FakeStorage,
   overrides: { maxTotalSourceBytes?: number } = {},
+  sourceAccess?: PostgresPageImageSourceAccess,
 ): EpisodeExportWorkerService {
   return new EpisodeExportWorkerService(
     repository.asPort(),
@@ -344,6 +365,7 @@ function buildService(
       maxTotalSourceBytes: overrides.maxTotalSourceBytes,
       leaseTokenFactory: () => leaseToken,
     },
+    sourceAccess,
   );
 }
 

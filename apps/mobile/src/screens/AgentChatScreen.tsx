@@ -181,6 +181,7 @@ function AgentChatSession(): React.JSX.Element {
   const [undoPreview, setUndoPreview] = useState<AgentUndoPreview | null>(null);
   const [selectedUndoChanges, setSelectedUndoChanges] = useState<string[]>([]);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [busyActions, setBusyActions] = useState<Set<string>>(new Set());
   const [pendingUpload, setPendingUpload] = useState<PendingUpload | null>(
     null,
@@ -455,7 +456,9 @@ function AgentChatSession(): React.JSX.Element {
       chatId: string,
       work: (idempotencyKey: string) => Promise<T>,
       onSuccess?: (result: T) => boolean | void,
-      onError?: (error: unknown) => Promise<boolean> | boolean,
+      onError?: (
+        error: unknown,
+      ) => Promise<boolean | "reconciled"> | boolean | "reconciled",
     ): Promise<void> => {
       if (busyActionIds.current.has(operation)) return;
       busyActionIds.current.add(operation);
@@ -468,11 +471,17 @@ function AgentChatSession(): React.JSX.Element {
         idempotencyKeys.current.delete(operation);
         if (activeChatIdRef.current !== chatId) return;
         setActionError(null);
+        setActionNotice(null);
         const skipRefresh = onSuccess?.(result) === true;
         if (!skipRefresh) await refresh(chatId);
       } catch (error) {
         const handled = await onError?.(error);
-        if (activeChatIdRef.current === chatId)
+        if (activeChatIdRef.current === chatId) {
+          if (handled === "reconciled") {
+            setActionError(null);
+            return;
+          }
+          setActionNotice(null);
           setActionError(
             handled
               ? "この候補はすでに更新されています。会話を更新して別の候補を確認してください。"
@@ -480,6 +489,7 @@ function AgentChatSession(): React.JSX.Element {
               ? error.message
               : "通信に失敗しました。もう一度お試しください。",
           );
+        }
       } finally {
         busyActionIds.current.delete(operation);
         if (activeChatIdRef.current === chatId)
@@ -674,8 +684,10 @@ function AgentChatSession(): React.JSX.Element {
       preflightAdoptionKeyRefs.current.has(adoptionKey)
     )
       return;
+    setActionError(null);
+    setActionNotice(null);
     if (!canAdoptCandidateForRun(displayedRun)) {
-      setActionError("採用の準備中です。画像生成が完了するまでお待ちください。");
+      setActionNotice("採用の準備中です。画像生成が完了するまでお待ちください。");
       await refresh(chatId);
       return;
     }
@@ -685,8 +697,10 @@ function AgentChatSession(): React.JSX.Element {
     try {
       freshMessages = await agentApi.getMessages(chatId);
     } catch {
-      if (activeChatIdRef.current === chatId)
+      if (activeChatIdRef.current === chatId) {
+        setActionNotice(null);
         setActionError("採用の確認に失敗しました。もう一度お試しください。");
+      }
       return;
     } finally {
       preflightAdoptionKeyRefs.current.delete(adoptionKey);
@@ -702,11 +716,32 @@ function AgentChatSession(): React.JSX.Element {
       ...freshMessages.artifacts,
       ...freshMessages.runs.flatMap((run) => run.candidates),
     ].find((candidate) => candidate.id === artifact.id);
+    if (freshArtifact === undefined) {
+      setActionNotice(
+        "候補の状態を確認できません。会話を更新してからもう一度お試しください。",
+      );
+      await refresh(chatId);
+      return;
+    }
+    if (freshArtifact.status === "adopted") {
+      setActionError(null);
+      setActionNotice("この候補はすでに採用されています。会話を更新しました。");
+      await refresh(chatId);
+      return;
+    }
+    const freshCandidateNotice = candidateAdoptionNotice(
+      freshArtifact,
+      freshRun,
+    );
+    if (freshCandidateNotice !== null) {
+      setActionNotice(freshCandidateNotice);
+      await refresh(chatId);
+      return;
+    }
     if (
-      freshArtifact !== undefined &&
-      (freshArtifact.status !== "candidate" ||
+      freshArtifact.status !== "candidate" ||
         freshArtifact.revision !== artifact.revision ||
-        freshArtifact.target_revision !== artifact.target_revision)
+        freshArtifact.target_revision !== artifact.target_revision
     ) {
       setStaleAdoptionKeys((current) => new Set(current).add(adoptionKey));
       setActionError("この候補はすでに更新されています。会話を更新して別の候補を確認してください。");
@@ -714,7 +749,7 @@ function AgentChatSession(): React.JSX.Element {
       return;
     }
     if (!canAdoptCandidateForRun(freshRun)) {
-      setActionError("採用の準備中です。会話を更新して候補の状態を確認してください。");
+      setActionNotice("採用の準備中です。会話を更新して候補の状態を確認してください。");
       await refresh(chatId);
       return;
     }
@@ -736,6 +771,12 @@ function AgentChatSession(): React.JSX.Element {
             ...latestMessages.artifacts,
             ...latestMessages.runs.flatMap((run) => run.candidates),
           ].find((candidate) => candidate.id === artifact.id);
+          if (latestArtifact?.status === "adopted") {
+            if (activeChatIdRef.current === chatId)
+              setActionNotice("この候補はすでに採用されています。会話を更新しました。");
+            await refresh(chatId);
+            return "reconciled";
+          }
           const confirmedStale =
             latestArtifact !== undefined &&
             (latestArtifact.status !== "candidate" ||
@@ -1071,14 +1112,17 @@ function AgentChatSession(): React.JSX.Element {
           </Text>
         ) : null}
         {error !== null && error !== undefined ? (
-          <Text style={styles.error}>
+          <Text style={styles.error} accessibilityLiveRegion="polite">
             {error instanceof ApiError
               ? error.message
               : "OrihimeAIの会話を読み込めませんでした。"}
           </Text>
         ) : null}
         {actionError === null ? null : (
-          <Text style={styles.error}>{actionError}</Text>
+          <Text style={styles.error} accessibilityLiveRegion="polite">{actionError}</Text>
+        )}
+        {actionNotice === null ? null : (
+          <Text style={styles.notice}>{actionNotice}</Text>
         )}
         {!allowNew && !disabled ? (
           <Text style={styles.notice}>
@@ -1424,10 +1468,18 @@ const stepStatusLabel: Record<string, string> = {
 // Render persisted step receipts, including unexecuted steps after a partial
 // failure. A run-level terminal label alone cannot describe which edits remain.
 function RunProgress({ run }: { run: AgentRun }): React.JSX.Element {
+  const stepErrorTexts = new Set(
+    run.steps
+      .map((step) => step.error?.trim())
+      .filter((error): error is string => error !== undefined && error.length > 0),
+  );
+  const runError = run.error?.trim() ?? "";
   return (
     <>
-      {run.error === null ? null : (
-        <Text style={styles.error}>{run.error}</Text>
+      {runError.length === 0 || stepErrorTexts.has(runError) ? null : (
+        <Text style={styles.notice} accessibilityLiveRegion="polite">
+          {run.error}
+        </Text>
       )}
       {[...run.steps]
         .sort((left, right) => left.ordinal - right.ordinal)
@@ -1438,12 +1490,43 @@ function RunProgress({ run }: { run: AgentRun }): React.JSX.Element {
               {stepStatusLabel[step.status] ?? "状態を確認できません"}
             </Text>
             {step.error === null ? null : (
-              <Text style={styles.error}>{step.error}</Text>
+              <Text style={styles.notice} accessibilityLiveRegion="polite">
+                {step.error}
+              </Text>
             )}
           </View>
         ))}
     </>
   );
+}
+
+const terminalCandidateRunStatuses = new Set<AgentRun["status"]>([
+  "completed",
+  "partially_completed",
+  "failed",
+  "cancelled",
+]);
+
+function candidateAdoptionNotice(
+  artifact: AgentArtifact,
+  run: AgentRun | undefined,
+): string | null {
+  const terminal = run !== undefined && terminalCandidateRunStatuses.has(run.status);
+  if (artifact.image_url === null) {
+    return terminal
+      ? "この候補の生成は完了していません。画像は採用できません。"
+      : artifact.review === null
+        ? "画像を確認中です。確認が終わると採用できます。"
+        : "画像を準備中です。画像が表示されると採用できます。";
+  }
+  if (artifact.review === null) {
+    return terminal
+      ? "画像の確認を完了できませんでした。画像は採用できません。"
+      : "画像を確認中です。確認が終わると採用できます。";
+  }
+  if (artifact.target_revision === null)
+    return "採用先を確認中です。会話を更新して候補の状態を確認してください。";
+  return null;
 }
 
 function RunList({
@@ -1572,6 +1655,7 @@ function RunList({
         const readyForAdoption = canAdoptCandidateForRun(candidateRun);
         const stale = staleAdoptionKeys.has(adoptionKey);
         const preflighting = preflightingAdoptionKeys.has(adoptionKey);
+        const adoptionNotice = candidateAdoptionNotice(artifact, candidateRun);
         return <View key={artifact.id} style={styles.run}>
           {artifact.image_url ? (
             <Pressable
@@ -1596,11 +1680,11 @@ function RunList({
                 : "生成候補（正式画像にはまだ反映されていません）"}
             ・再生成 {artifact.regeneration_count} 回
           </Text>
-          {artifact.review === null ? (
-            <Text style={styles.error}>画像確認中のため採用できません</Text>
+          {adoptionNotice !== null ? (
+            <Text style={styles.notice}>{adoptionNotice}</Text>
           ) : (
-            artifact.review.issues.map((issue) => (
-              <Text key={issue} style={styles.error}>
+            artifact.review?.issues.map((issue) => (
+              <Text key={issue} style={styles.scopeWarning}>
                 確認事項: {issue}
               </Text>
             ))
@@ -1643,7 +1727,7 @@ function RunList({
 const styles = StyleSheet.create({
   root: { flex: 1, gap: spacing.sm },
   notice: { color: colors.muted, padding: spacing.md },
-  error: { color: "#ff9a9a", padding: spacing.md },
+  error: { color: colors.ink, padding: spacing.md },
   scopeWarning: { color: "#ffd479", fontWeight: "700", lineHeight: 20 },
   undoPanel: {
     borderColor: colors.primary,

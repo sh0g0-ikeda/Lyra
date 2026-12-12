@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type {
   PageAutofillContext,
   PageGenerationContext,
@@ -9,6 +9,7 @@ import type {
 import type { LoadedStoredImage, StoredImageLoaderPort } from '../../../../src/infrastructure/aws/S3StoredImageLoader.js';
 import type { PageRepository } from '../../../../src/repositories/PageRepository.js';
 import { PageExportService } from '../../../../src/services/page/PageExportService.js';
+import { PostgresPageImageSourceAccess } from '../../../../src/services/storage/PageImageSourceAccess.js';
 
 class FakePageRepository implements PageRepository {
   public page: PageSummary | null = buildPageSummary();
@@ -99,9 +100,25 @@ describe('PageExportService', () => {
 
     await expect(service.exportGeneratedImage('user-1', 'page-1')).rejects.toMatchObject({
       code: 'CONFIGURATION_ERROR',
-      message: 'generated page image key is outside the owner scope',
     });
     expect(loader.loadedKey).toBeNull();
+  });
+
+  // Agent-origin images are readable only after the injected access proof succeeds.
+  it('adopted agent画像はproof後にだけexportし拒否時はbytesを読まない', async () => {
+    const repository = new FakePageRepository();
+    repository.page = buildPageSummary({ generatedImage: { s3Key: 'saved/user-1/agent/work-1/artifact/reference.png', cdnUrl: null, generationMode: 'standard', generatedAt: '2026-12-12T00:00:00.000Z' } });
+    const loader = new FakeStoredImageLoader();
+    const authorize = vi.fn(async () => true);
+    const service = new PageExportService(repository, loader, undefined, new PostgresPageImageSourceAccess({ isCurrentAdoptedPageImage: authorize }, true));
+    await expect(service.exportGeneratedImage('user-1', 'page-1')).resolves.toMatchObject({ mimeType: 'image/png' });
+    expect(authorize).toHaveBeenCalledOnce();
+    expect(loader.loadedKey).toContain('/agent/');
+
+    const rejectedLoader = new FakeStoredImageLoader();
+    const rejected = new PageExportService(repository, rejectedLoader, undefined, new PostgresPageImageSourceAccess({ isCurrentAdoptedPageImage: async () => false }, true));
+    await expect(rejected.exportGeneratedImage('user-1', 'page-1')).rejects.toMatchObject({ code: 'CONFIGURATION_ERROR' });
+    expect(rejectedLoader.loadedKey).toBeNull();
   });
 });
 

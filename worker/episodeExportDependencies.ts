@@ -10,6 +10,9 @@ import {
 } from '../src/infrastructure/local/LocalFileEpisodeExportStorage.js';
 import { resolveLocalAssetConfig } from '../src/infrastructure/local/LocalAssetFiles.js';
 import { db } from '../src/lib/db.js';
+import type { AttestedRuntime } from '../src/lib/runtimeSchemaAttestation.js';
+import { PostgresPageImageSourceAccess } from '../src/services/storage/PageImageSourceAccess.js';
+import { PostgresAgentPageImageSourceRepository } from '../src/repositories/AgentPageImageSourceRepository.js';
 import { env } from '../src/lib/env.js';
 import {
   PostgresEpisodeExportJobRepository,
@@ -47,6 +50,7 @@ export interface EpisodeExportWorkerDependencyOverrides {
 
 export function resolveEpisodeExportWorkerDependencies(
   overrides: EpisodeExportWorkerDependencyOverrides = {},
+  runtime?: AttestedRuntime,
 ): ResolvedEpisodeExportWorkerDependencies {
   const repository =
     overrides.repository ?? new PostgresEpisodeExportJobRepository(db, db);
@@ -62,6 +66,8 @@ export function resolveEpisodeExportWorkerDependencies(
       sourceLoader,
       artifactBuilder,
       artifactStorage,
+      {},
+      new PostgresPageImageSourceAccess(new PostgresAgentPageImageSourceRepository(db), runtime?.capabilities.workChatAgent === true),
     );
 
   return {

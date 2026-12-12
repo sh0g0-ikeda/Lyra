@@ -16,7 +16,10 @@ import {
 import type {
   EpisodeExportJobRepository,
 } from '../../repositories/EpisodeExportJobRepository.js';
-import { ensurePageImageKeyForPage } from '../storage/StoredImageKeyPolicy.js';
+import {
+  authorizePageImageSource,
+  type PageImageSourceAccessPort,
+} from '../storage/PageImageSourceAccess.js';
 import type {
   EpisodeExportArtifactBuilderPort,
   EpisodeExportArtifactPage,
@@ -57,6 +60,7 @@ export class EpisodeExportWorkerService {
     private readonly artifactBuilder: EpisodeExportArtifactBuilderPort,
     private readonly artifactStorage: EpisodeExportArtifactStoragePort,
     options: EpisodeExportWorkerOptions = {},
+    private readonly pageImageSourceAccess?: PageImageSourceAccessPort,
   ) {
     this.options = validateOptions(options);
   }
@@ -158,11 +162,12 @@ export class EpisodeExportWorkerService {
       await this.heartbeat(job.id, leaseToken);
       try {
         assertImageDeliveryAllowed(snapshot, 'authorized_web');
-        ensurePageImageKeyForPage(
-          snapshot.s3Key,
-          snapshot.pageId,
-          'episode export source image key',
-        );
+        await authorizePageImageSource({
+          userId: job.userId,
+          pageId: snapshot.pageId,
+          organizationId: job.organizationId,
+          s3Key: snapshot.s3Key,
+        }, this.pageImageSourceAccess);
       } catch {
         throw permanentSourceFailure();
       }

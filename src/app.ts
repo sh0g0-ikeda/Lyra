@@ -1,4 +1,6 @@
 import {createWorkDeletionRuntime} from './infrastructure/work/WorkDeletionRuntime.js';
+import { PostgresPageImageSourceAccess } from './services/storage/PageImageSourceAccess.js';
+import { PostgresAgentPageImageSourceRepository } from './repositories/AgentPageImageSourceRepository.js';
 import { createPageGenerationWarmupRoutes } from './routes/pageGenerationWarmup.js';
 import { PageGenerationWarmupService } from './services/generation/PageGenerationWarmupService.js';
 import { resolveGenerationWorkerWarmService } from './infrastructure/aws/GenerationWorkerWarmRuntime.js';
@@ -957,6 +959,7 @@ function resolveDependencies(
     dependencies.organizationSafetyReportService ??
     new OrganizationSafetyReportService(new StructuredLogOrganizationSafetyReportSink());
   const agentImageStorageSchemaAvailable = dependencies.attestedRuntime?.capabilities.workChatAgent === true;
+  const pageImageSourceAccess = new PostgresPageImageSourceAccess(new PostgresAgentPageImageSourceRepository(db), agentImageStorageSchemaAvailable);
   const accountDeletionRepository = new PostgresAccountDeletionRepository(db, db, persistenceProfile, { agentImageStorageSchemaAvailable });
   const accountDeletionConfig = resolveAccountDeletionConfig(env);
   const accountDeletionService =
@@ -1306,12 +1309,13 @@ function resolveDependencies(
       resolveStoredPageImageLoader(),
       resolvePageBalloonComposer(),
       resolveFinalPageImageStorage(),
+      pageImageSourceAccess,
     );
   const pageExportService =
     dependencies.pageExportService ??
-    new PageExportService(pageRepository, resolveStoredPageImageLoader(), organizationService);
+    new PageExportService(pageRepository, resolveStoredPageImageLoader(), organizationService, pageImageSourceAccess);
   const pageThumbnailService = dependencies.pageThumbnailService ?? new PageThumbnailService(
-    pageRepository, resolveStoredPageImageLoader(), new SharpPageThumbnailRenderer(),
+    pageRepository, resolveStoredPageImageLoader(), new SharpPageThumbnailRenderer(), pageImageSourceAccess,
   );
   const pageQueryService =
     dependencies.pageQueryService ?? new PageQueryService(

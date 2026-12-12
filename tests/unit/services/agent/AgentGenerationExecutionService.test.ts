@@ -4,7 +4,9 @@ import type { AgentGenerationExecutionContext } from '../../../../src/services/a
 import type { PostgresAgentArtifactRepository } from '../../../../src/repositories/AgentArtifactRepository.js';
 import type { AgentArtifactService } from '../../../../src/services/agent/AgentArtifactService.js';
 import type { AgentGenerationService } from '../../../../src/services/agent/AgentGenerationService.js';
+import type { AgentPlannerPort } from '../../../../src/services/agent/AgentPlanner.js';
 import type { GenerationJob } from '../../../../src/domain/types/job.js';
+import type { GenerationQuotePlan } from '../../../../src/domain/types/generationQuote.js';
 import { canonicalHash } from '../../../../src/domain/agent/AgentPolicy.js';
 
 const id=(n:number)=>`00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
@@ -158,6 +160,35 @@ describe('AgentGenerationExecutionService',()=>{
     expect(setReview).toHaveBeenCalledTimes(1);
   });
 
+  // Design: image review may observe only the immutable snapshot accepted for
+  // this exact paid generation job. It must never rebuild context from a newer
+  // mutable page, silently omit saved composition/dialogue/cast, or add a
+  // previous-page image that the approved generation did not receive.
+  it('完了candidateの画像reviewに承認済み生成snapshotのページ文脈と実参照を渡す',async()=>{
+    const reviewer=vi.fn().mockResolvedValue({passed:true,issues:[],correction:''});
+    const service=build({
+      findByGenerationJob:vi.fn().mockResolvedValue(record()),get:vi.fn().mockResolvedValue(view()),
+      review:vi.fn().mockResolvedValue(view({review:{passed:true,issues:[]}})),
+      findJob:vi.fn().mockResolvedValue({id:id(21),status:'completed'}),reviewer,
+    });
+    await service.execute(context([{stepId:id(8),jobId:id(21),status:'completed',attemptNumber:0,purpose:'initial'}]));
+    expect(reviewer).toHaveBeenCalledWith(expect.objectContaining({
+      context:expect.objectContaining({target:{type:'page',id:id(6),inputRevision:'input'},page:expect.objectContaining({
+        compilerBrief:expect.stringContaining('二人を左右に配置'),previousPageImageSupplied:false,
+      })}),references:[expect.objectContaining({id:id(15),url:'https://example.invalid/signed-reference'})],
+    }));
+  });
+
+  it('承認済み生成snapshotがないlegacy jobはreview・再生成・追加課金せずfail closedする',async()=>{
+    const reviewer=vi.fn(),setReview=vi.fn();
+    const service=build({findByGenerationJob:vi.fn().mockResolvedValue(record()),get:vi.fn().mockResolvedValue(view()),
+      review:setReview,findJob:vi.fn().mockResolvedValue({id:id(21),status:'completed'}),reviewer,
+      reviewPlan:null});
+    await expect(service.execute(context([{stepId:id(8),jobId:id(21),status:'completed',attemptNumber:0,purpose:'initial'}])))
+      .rejects.toMatchObject({code:'IMAGE_REVIEW_CONTEXT_UNAVAILABLE',statusCode:409});
+    expect(reviewer).not.toHaveBeenCalled();expect(setReview).not.toHaveBeenCalled();
+  });
+
   it('再開時は同stepの未accept candidateとdurable quoteを再利用する',async()=>{
     const begin=vi.fn(),create=vi.fn(),accept=vi.fn().mockResolvedValue({jobId:id(21)});
     const pending={...record(),generationJobId:null,s3Key:null,sizeBytes:1,sourceArtifactIds:[id(15)]};
@@ -214,10 +245,12 @@ function build(overrides:Record<string,unknown>){
   const artifacts={get:overrides.get??vi.fn(),review:overrides.review??vi.fn(),listByIds:vi.fn().mockResolvedValue([])} as unknown as AgentArtifactService;
   const generation={begin:overrides.begin??vi.fn(),refreshExpired:overrides.refreshExpired??vi.fn(),accept:overrides.accept??vi.fn()} as unknown as AgentGenerationService;
   const findJob=(overrides.findJob??vi.fn()) as (jobId:string,userId:string,organizationId?:string|null)=>Promise<unknown>;
-  const review=(overrides.reviewer??vi.fn()) as (input:{instruction:string;imageUrl:string;references:Array<{id:string;url:string;label:string}>})=>Promise<{passed:boolean;issues:string[];correction:string}>;
+  const review=(overrides.reviewer??vi.fn()) as AgentPlannerPort['review'];
   const approvedBase=(overrides.approvedBase??generationBase()) as Awaited<ReturnType<AgentGenerationTargetRevisionPort['approved']>>;
   return new AgentGenerationExecutionService(repository,artifacts,generation,
-    {findByIdAndUserId:async(jobId,userId,organizationId)=>(await findJob(jobId,userId,organizationId)) as GenerationJob|null}, {review},
+    {findByIdAndUserId:async(jobId,userId,organizationId)=>(await findJob(jobId,userId,organizationId)) as GenerationJob|null},
+    {findAcceptedPlan:vi.fn().mockResolvedValue(Object.prototype.hasOwnProperty.call(overrides,'reviewPlan')?overrides.reviewPlan:pagePlan()),
+      signedUrl:vi.fn().mockResolvedValue('https://example.invalid/signed-reference')}, {review},
     {page:vi.fn().mockResolvedValue(overrides.pageTarget??{targetRevision:'target-r1',operation:'page_regenerate'}),entity:vi.fn().mockResolvedValue('entity-r1'),
       approved:(overrides.approved as AgentGenerationTargetRevisionPort['approved']|undefined)??vi.fn<AgentGenerationTargetRevisionPort['approved']>().mockResolvedValue(approvedBase),
       dependencyReferenceRevisions:vi.fn().mockResolvedValue(overrides.dependencyReferenceRevisions??{})},'gpt-image-2');
@@ -244,6 +277,16 @@ function generationBase(overrides:{targetRevision?:string;entities?:Array<{
   }]};
 }
 function record(){return{id:id(16),chatId:id(3),runId:id(4),stepId:id(8),generationJobId:id(21),actorUserId:id(1),organizationId:null,workId:id(2),
-  kind:'candidate',status:'candidate',purpose:'result',revision:1,targetType:'page',targetId:id(6),targetRevision:'target-r1',generationInputRevision:'input',sourceArtifactIds:[],regenerationCount:0,
+  kind:'candidate',status:'candidate',purpose:'result',revision:1,targetType:'page',targetId:id(6),targetRevision:'target-r1',generationInputRevision:'input',sourceArtifactIds:[id(15)],regenerationCount:0,
   provenance:{},review:null,s3Key:'candidate.png',thumbnailS3Key:null,mimeType:'image/png',sizeBytes:10,uploadState:'ready',clientRequestId:null,contentSha256:null,adoptionKey:null,createdAt:new Date(),retainedUntil:null};}
 function view(overrides:Record<string,unknown>={}){return{...record(),imageUrl:'https://example.invalid/candidate.png',thumbnailUrl:null,...overrides};}
+
+function pagePlan():GenerationQuotePlan{return{operation:'page_regenerate',targetId:id(6),workId:id(2),inputRevision:'input',
+  imageModel:'gpt-image-2',providerModelId:'gpt-image-2',quality:'medium',renderStyle:'color',referenceCount:1,amountCredits:3,
+  pricingVersion:'test',generationMode:'standard',jobParams:{},snapshot:{kind:'page',layoutConfig:{},prompt:{workId:id(2),
+    draftPrompt:'not sent to review',compilerBrief:'Panel 1\n- Composition beat: 二人を左右に配置',layoutControl:null,
+    inputSnapshot:{pageId:id(6),requestKind:'regenerate',generationMode:'standard',renderStyle:'color',panelCount:1,
+      panels:[{panelId:id(50),order:1,entityIds:[id(40)],entityNames:['ハル'],dialogue:[{entityId:id(40),speakerName:'ハル',type:'speech',position:'right',text:'おはよう'}]}],references:[]}},
+    agentInput:{version:1,instructions:'make it bright',references:[{artifact_id:id(15),purpose:'character',
+      s3_key:`saved/${id(1)}/agent/${id(2)}/${id(15)}/reference.png`,mime_type:'image/png',size_bytes:10,
+      subject_entity_id:id(40),image_model:'gpt-image-2',provider_model_id:'gpt-image-2',provider:'openai'}]}}};}

@@ -3,7 +3,10 @@ import { NotFoundError, ValidationError } from '../../domain/errors/index.js';
 import type { StoredImageLoaderPort } from '../../infrastructure/aws/S3StoredImageLoader.js';
 import type { PageRepository } from '../../repositories/PageRepository.js';
 import type { OrganizationServicePort } from '../organization/OrganizationService.js';
-import { ensureOwnedPageImageKey, ensurePageImageKeyForPage } from '../storage/StoredImageKeyPolicy.js';
+import {
+  authorizePageImageSource,
+  type PageImageSourceAccessPort,
+} from '../storage/PageImageSourceAccess.js';
 
 export interface ExportedPageImage {
   imageData: Buffer;
@@ -19,6 +22,7 @@ export class PageExportService implements PageExportServicePort {
     private readonly pageRepository: PageRepository,
     private readonly storedImageLoader: StoredImageLoaderPort,
     private readonly organizationService?: OrganizationServicePort,
+    private readonly pageImageSourceAccess?: PageImageSourceAccessPort,
   ) {}
 
   public async exportGeneratedImage(
@@ -37,11 +41,12 @@ export class PageExportService implements PageExportServicePort {
     }
 
     assertImageDeliveryAllowed(page.generatedImage, audience);
-    if (organizationId === null) {
-      ensureOwnedPageImageKey(page.generatedImage.s3Key, userId, pageId, 'generated page image key');
-    } else {
-      ensurePageImageKeyForPage(page.generatedImage.s3Key, pageId, 'generated page image key');
-    }
+    await authorizePageImageSource({
+      userId,
+      pageId,
+      organizationId,
+      s3Key: page.generatedImage.s3Key,
+    }, this.pageImageSourceAccess);
     const exportedImage = await this.storedImageLoader.loadByS3Key(page.generatedImage.s3Key);
     await this.recordEnterpriseExport(userId, pageId, organizationId);
     return exportedImage;

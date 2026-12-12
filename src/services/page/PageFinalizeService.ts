@@ -6,7 +6,10 @@ import type { PageRepository } from '../../repositories/PageRepository.js';
 import type { FinalPageImageStoragePort } from '../../infrastructure/aws/S3FinalPageImageStorage.js';
 import type { StoredImageLoaderPort } from '../../infrastructure/aws/S3StoredImageLoader.js';
 import type { PageBalloonComposerPort } from './PageBalloonComposer.js';
-import { ensureOwnedPageImageKey, ensurePageImageKeyForPage } from '../storage/StoredImageKeyPolicy.js';
+import {
+  authorizePageImageSource,
+  type PageImageSourceAccessPort,
+} from '../storage/PageImageSourceAccess.js';
 import { canonicalHash } from '../../domain/agent/AgentPolicy.js';
 
 export interface PageFinalizeServicePort {
@@ -31,6 +34,7 @@ export class PageFinalizeService implements PageFinalizeServicePort {
     private readonly storedImageLoader: StoredImageLoaderPort,
     private readonly pageBalloonComposer: PageBalloonComposerPort,
     private readonly finalPageImageStorage: FinalPageImageStoragePort,
+    private readonly pageImageSourceAccess?: PageImageSourceAccessPort,
   ) {}
 
   public async confirmPage(userId: string, pageId: string, organizationId: string | null = null): Promise<void> {
@@ -53,11 +57,13 @@ export class PageFinalizeService implements PageFinalizeServicePort {
 
     const generatedImage = requireGeneratedImage(page);
     assertImageDeliveryAllowed(generatedImage);
-    if (organizationId === null) {
-      ensureOwnedPageImageKey(generatedImage.s3Key, userId, pageId, 'generated page image key');
-    } else {
-      ensurePageImageKeyForPage(generatedImage.s3Key, pageId, 'generated page image key');
-    }
+    const adoptedSourceProof = await authorizePageImageSource({
+      userId,
+      pageId,
+      organizationId,
+      s3Key: generatedImage.s3Key,
+      workId: page.workId,
+    }, this.pageImageSourceAccess);
     const balloons = await this.balloonRepository.findBalloonsByPageIdAndUserId(pageId, userId, organizationId);
     const sourceFingerprint = confirmationSourceFingerprint(page, balloons);
     const finalizedImage = balloons.length === 0
@@ -66,6 +72,7 @@ export class PageFinalizeService implements PageFinalizeServicePort {
           pageId,
           sourceS3Key: generatedImage.s3Key,
           generatedImage,
+          ...(adoptedSourceProof === undefined ? {} : { adoptedSourceProof }),
         })
       : await this.composeAndStoreFinalImage(userId, pageId, generatedImage, balloons);
 

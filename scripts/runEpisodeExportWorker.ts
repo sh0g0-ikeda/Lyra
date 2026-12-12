@@ -3,7 +3,8 @@ import { ConfigurationError } from '../src/domain/errors/index.js';
 import {
   SqsEpisodeExportQueue,
 } from '../src/infrastructure/aws/SqsEpisodeExportQueue.js';
-import { closeDatabasePool } from '../src/lib/db.js';
+import { closeDatabasePool, db } from '../src/lib/db.js';
+import { attestRuntimeSchema } from '../src/lib/runtimeSchemaAttestation.js';
 import { env } from '../src/lib/env.js';
 import { resolveEpisodeExportQueueConfig } from '../src/lib/episodeExportRuntime.js';
 import { sanitizePersistedErrorMessage } from '../src/lib/errorSanitizer.js';
@@ -45,7 +46,7 @@ async function main(): Promise<void> {
   const sqsClient = new SQSClient(
     env.AWS_REGION === undefined ? {} : { region: env.AWS_REGION },
   );
-  const dependencies = resolveEpisodeExportWorkerDependencies();
+  const dependencies = resolveEpisodeExportWorkerDependencies({}, await attestRuntimeSchema(db));
   const dispatcher = new EpisodeExportDispatchService(
     dependencies.repository,
     new SqsEpisodeExportQueue(sqsClient, env.SQS_QUEUE_URL_EXPORT),

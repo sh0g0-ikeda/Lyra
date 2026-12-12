@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { describe, expect, it, afterEach } from 'vitest';
 import { LocalFileEntityImageStorage } from '../../../../src/infrastructure/local/LocalFileEntityImageStorage.js';
 import { LocalFileFinalPageImageStorage } from '../../../../src/infrastructure/local/LocalFileFinalPageImageStorage.js';
+import { PostgresPageImageSourceAccess } from '../../../../src/services/storage/PageImageSourceAccess.js';
 import { LocalFilePageImageStorage } from '../../../../src/infrastructure/local/LocalFilePageImageStorage.js';
 import { LocalFileStoredImageLoader } from '../../../../src/infrastructure/local/LocalFileStoredImageLoader.js';
 import {
@@ -19,6 +20,20 @@ afterEach(async () => {
 });
 
 describe('Local file storage adapters', () => {
+  it('採用済み画像を確定しても元画像を保持し、別ページへの証明の流用を拒否する', async () => {
+    const config = await createConfig();
+    const scope = { userId: 'user-1', pageId: 'page-1', organizationId: null, s3Key: 'saved/user-1/agent/work-1/artifact-1/reference.png' };
+    const imageData = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z1WQAAAAASUVORK5CYII=', 'base64');
+    await writeLocalAsset(config.rootDir, scope.s3Key, imageData);
+    const proof = await new PostgresPageImageSourceAccess({ isCurrentAdoptedPageImage: async () => true }, true).authorize(scope);
+    const storage = new LocalFileFinalPageImageStorage(config);
+    const generatedImage = { s3Key: scope.s3Key, cdnUrl: null, generationMode: 'standard' as const, generatedAt: '2026-12-12T00:00:00Z' };
+    const result = await storage.finalizePageImage({ userId: scope.userId, pageId: scope.pageId, sourceS3Key: scope.s3Key, generatedImage, adoptedSourceProof: proof });
+    const loader = new LocalFileStoredImageLoader(config);
+    expect((await loader.loadByS3Key(result.s3Key!)).imageData).toEqual(imageData);
+    expect((await loader.loadByS3Key(scope.s3Key)).imageData).toEqual(imageData);
+    await expect(storage.finalizePageImage({ userId: scope.userId, pageId: 'other', sourceS3Key: scope.s3Key, generatedImage, adoptedSourceProof: proof })).rejects.toThrow();
+  });
   it('page image を session 配下へ保存して読み戻せる', async () => {
     const config = await createConfig();
     const storage = new LocalFilePageImageStorage(config);
