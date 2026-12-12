@@ -41,6 +41,7 @@ export interface StructuredOpenAIRequest<T> {
   model: string;
   maxOutputTokens: number;
   minimumOutputTokens?: number;
+  promptCacheKey?: string;
   schemaName: string;
   jsonSchema: Record<string, unknown>;
   responseSchema: ZodType<T>;
@@ -69,6 +70,7 @@ export async function requestStructuredOpenAIResponse<T>(
       },
     },
     input: options.input,
+    ...(options.promptCacheKey === undefined ? {} : { prompt_cache_key: options.promptCacheKey }),
     ...(options.reasoningEffort === undefined ? {} : { reasoning: { effort: options.reasoningEffort } }),
   };
   const response = await options.client.postJson<OpenAICompilerResponse>('/responses', payload, options.minimumOutputTokens === undefined ? {} : {minimumOutputTokens:options.minimumOutputTokens})
